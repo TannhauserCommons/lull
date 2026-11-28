@@ -1,7 +1,8 @@
 // lull on a phone, by touch (projects `mobile` and `mobile-webkit`): the controls of the phone's own chrome are big
 // enough for a thumb (Apple's 44x44 pt), Now Playing's play key is whole and on top, the Search tab is ready to type in,
 // a row's menu opens without a mouse (its "…" visible, and a held touch), nothing waits for a hover a phone never
-// sends, axe finds nothing new at the phone's width, and a note never lands on Now Playing's transport. A test marked fixme('Mnn: ...') is a known problem by its id in the mobile audit; its fix removes the mark.
+// sends, axe finds nothing new at the phone's width, a note never lands on Now Playing's transport, and the header's
+// Back returns to the page before, where it was, without ever leaving lull. A test marked fixme('Mnn: ...') is a known problem by its id in the mobile audit; its fix removes the mark.
 // docs/context/quality.md#ui-gates.
 
 import { readFileSync } from 'node:fs';
@@ -328,4 +329,39 @@ test('the first like by touch says a heart can be held, once', async ({ page }) 
   await expect(page.locator('.toast', { hasText: /^Added to Liked songs\s*Undo/ })).toBeVisible();
   await expect(hinted).toBeVisible();
   await expect(page.locator('.toast', { hasText: 'Hold ♥' })).toHaveCount(1);
+});
+
+/* the friend's report that led to Back: a playlist scrolled down, an artist from one of its rows, then Back lands on the
+   playlist where it was, not on a fresh one. Only a page that is one thing in a section has it (not Home, not a tab) */
+test('Back in the header returns to the page before, where it was', async ({ page }) => {
+  await open(page, '/home');
+  const back = page.locator('.header__back');
+  await expect(back, 'Home has the wordmark, not Back').toBeHidden();
+  await go(page, `/playlist/${ids.longPlaylist}`);
+  await expect(back).toBeVisible();
+  await expect(page.locator('.header__brand [data-brand]'), 'Back stands in the wordmark\'s place').toBeHidden();
+  await page.evaluate(() => { document.querySelector('#view').scrollTop = 900; });
+  const artist = page.locator('#view a[href^="#/artist/"]:visible').first();
+  await artist.scrollIntoViewIfNeeded();
+  const top = await page.evaluate(() => document.querySelector('#view').scrollTop);
+  expect(top, 'the playlist is scrolled down').toBeGreaterThan(0);
+  await artist.tap();
+  await page.waitForFunction(() => App.current.path.startsWith('/artist/'));
+  await arrived(page);
+  await back.tap();
+  await page.waitForFunction((id) => App.current.path === '/playlist/' + id, ids.longPlaylist);
+  await arrived(page);
+  // the router puts back the row a third down the view to within a pixel (placeAnchor), not the scroll's own pixels
+  await expect.poll(async () => Math.abs(await page.evaluate(() => document.querySelector('#view').scrollTop) - top), 'where the playlist was')
+    .toBeLessThanOrEqual(1);
+});
+
+/* lull opened on an artist (a shared link) has nothing of its own behind it: Back opens the artist's section in its
+   place, never the page the tab showed before lull */
+test('Back on the first page lull opened goes to its section, not out of lull', async ({ page }) => {
+  await page.goto('about:blank');
+  await open(page, `/artist/${ids.artist}`);
+  await page.locator('.header__back').tap();
+  await page.waitForFunction(() => App.current && App.current.path === '/library');
+  expect(new URL(page.url()).hash).toBe('#/library');
 });

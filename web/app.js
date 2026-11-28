@@ -416,11 +416,12 @@
      a promise while some is still to load (App.needScript, App.needHub, App.needClassic), nothing once it is here. */
   App.route = function (pattern, render, opts) {
     var def = typeof render === 'function' ? Object.assign({ render: render }, opts || {}) : render;
-    var keys = [];
+    var keys = [], under = false;
     var re = new RegExp('^' + pattern.replace(/\/:(\w+)(\?)?/g, function (_, k, opt) {
-      keys.push(k); return opt ? '(?:/([^/]+))?' : '/([^/]+)';
+      keys.push(k); if (!opt) under = true; return opt ? '(?:/([^/]+))?' : '/([^/]+)';
     }) + '/?$');
-    def.pattern = pattern; def.re = re; def.keys = keys;
+    /* under: one thing in a section, named by its id (an album, an artist, a playlist), which has Back on a phone */
+    def.pattern = pattern; def.re = re; def.keys = keys; def.under = under && !!def.nav;
     routes = routes.filter(function (r) { return r.pattern !== pattern; });
     routes.push(def);
   };
@@ -447,7 +448,13 @@
     if (opts && opts.replace) history.replaceState(history.state, '', '#' + path); else location.hash = path;
     if (opts && opts.replace) renderRoute();
   };
-  App.back = function () { if (history.length > 1) history.back(); else App.go('/home'); };
+  /* the page before this one in lull (lullAt, below), or with none (lull opened here, by a shared link) the page's
+     section, in place of this entry: never a page before lull in the tab, which history.length counts too */
+  App.back = function () {
+    if (history.state && history.state.lullAt > 0) { history.back(); return; }
+    var nav = App.current.route && App.current.route.nav;
+    App.go(nav && App.routeOf('/' + nav) ? '/' + nav : '/home', { replace: true });
+  };
   /* re-render the current route (screens call this after their own state changes) */
   App.refresh = function () { renderRoute(true); };
 
@@ -731,6 +738,8 @@
 
     $('#app').setAttribute('data-view', (route && route.view) || 'page');
     $('#app').setAttribute('data-route', (route && route.nav) || '');     // design hook: .app[data-route="home"]
+    var under = !!(route && route.under);
+    $('#app').toggleAttribute('data-back', under); $('.header__back').hidden = !under;
     var title = route && route.title ? (typeof route.title === 'function' ? route.title(ctx) : route.title) : '';
     document.title = (title ? title + ' - ' : '') + App.product;
     /* title-bar hooks: .app[data-screen] = first path segment (album, playlist, now ...), .main[data-title] = the
