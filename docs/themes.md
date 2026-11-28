@@ -100,6 +100,7 @@ An `!important` in your theme can't beat one of lull's: an important declaration
 | `base.css` | `:root[data-motion="reduce"] *, :root[data-motion="reduce"] *::before, :root[data-motion="reduce"] *::after` | `animation`, `scroll-behavior`, `transition-property`, `transition-duration` | The listener's own reduced motion, the same. |
 | `components.css` | `.header :is(.kbd, .tray__label-long, .tray--full, .tray__word, [data-act="theme"])[data-fit-out], .header .nav-pill[data-fit-out] .nav-pill__label` | `display` | A part of the header that gave way leaves its row (section 5, Never patch a width band), so the row fits. |
 | `components.css` | `.header .tray--full[data-fit-out] ~ .tray--compact` | `display` | When the full status tray gives way, the compact one takes its place: the services' state stays one click away. |
+| `components.css` | `.app[data-back] .header__brand [data-brand]` | `display` | On a phone, a page with Back (`.app[data-back]`) shows the arrow, `.header__back`, in the wordmark's place, so the header keeps its width: the wordmark leaves whatever a design or theme gives its link. A theme that hides `.header__brand` hides the arrow with it, so show `.header__back` where your header has room. |
 | `components.css` | `.header .header__search[data-fit-out]` | `min-width` | The search that gave way gives up its room (down to 96 px), whatever least width a design gives the field, so the header fits. |
 | `components.css` | `.app[data-panel="strip"] .ctx > :not(.ctx__strip)` | `display` | The side panel collapsed to its strip hides its contents. |
 | `components.css` | `.app:is([data-nowcol="open"], [data-nowcol="strip"]) .main` | `margin-right` | The main area makes room for the Now column at its dragged width, so the column never covers the page. |
@@ -155,6 +156,7 @@ Go beyond tokens with any selector. These hooks are the theme API: they stay put
 | `[data-region]` | `rail`, `header`, `topnav`, `content`, `ctx` (queue, lyrics, activity), `playerbar`, `mini` (the phone's player; on a phone held sideways, a window under 500 px tall, it stands in for the player bar everywhere but Now Playing), `tabbar`, `lead` (Home's homeLead slot) |
 | `.app[data-screen]` | `home`, `search`, `now`, `library`, `liked`, `history`, `following`, `album`, `artist`, `tag`, `playlists`, `playlist`, `stats`, `settings`, `classic`... |
 | `.app[data-route]`, `.app[data-view]`, `.app[data-ctx]` | nav key; `page` or `now`; `docked`, `open`, `closed` |
+| `.app[data-back]` | on a page that is one thing in a section (an album, an artist, a playlist, a tag): on a phone its header shows Back, `.header__back`, in the wordmark's place |
 | `[data-act]`, `[data-nav]` | every control's action (`play`, `next`, `like`, `shuffle`...) and nav target (`home`, `library`...) |
 | `#pbar` / `#mini` `[data-status]`, `[data-playing]` | player state (`idle`, `finding`, `queued`, `buffering`, `stalled`, `choose`, `streaming`, `library`, `failed`, `jellyfin-error`, `ended`); the desktop app's mini player windows have it too, on `[data-dk-player]` |
 | `:root[data-player]`, `:root[data-playing]` | the same state and whether sound is playing, on the page's root, so anything anywhere can follow them (`:root[data-playing="true"] .my-moon`) without a `:has()` on the player |
@@ -722,7 +724,7 @@ Every class lull's CSS styles and every `data-*` attribute lull's markup sets, e
   - the live model's states and flags a theme names, by path with dashes (section 14): `data-clock-*`;
   - `--loop-<curve>-<n>` stepped easings and `--loop-play` (`paused` while `:root.is-still`) for a loop's timing and play-state; `--loop-fps` (a loop's changes a second, lull steps it) and `--loop-holds: no` (it shows progress) on a loop that names its rate instead (section 5, Drawing cheaply).
 - **The app:**
-  - `.app` with `data-screen`, `data-route`, `data-view`, `data-ctx`, `data-size`, `data-height`, `data-window-controls` (`own`, by the switch `--layout-window-controls`);
+  - `.app` with `data-screen`, `data-route`, `data-view`, `data-ctx`, `data-size`, `data-height`, `data-window-controls` (`own`, by the switch `--layout-window-controls`), `data-back` (the page has Back on a phone, `.header__back`);
   - `data-panel` (`strip`), `data-panel-split` and `data-two` (Queue and Lyrics as two panes), `data-nowcol` (`open` `strip`), `data-nowcol-ok`;
   - `.is-resizing` (a resize handle is being dragged);
   - the layout switches, `--layout-*` (section 5, Layout switches): custom properties a theme sets on `.app`, which lull's script reads.

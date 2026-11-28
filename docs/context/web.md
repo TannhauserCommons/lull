@@ -956,6 +956,11 @@ The hub serves every cover and photo at 96, 256, 512, 1024 and 2048 px, scaled d
   outside the render (as library.js `limits` does), give list items one of those attributes, and rewrite the URL in
   place with `history.replaceState(history.state, ...)` so the entry keeps its id.
   When the header's search field took focus from the page (`/`, a click), the control that had it is the one recorded.
+- **Back on a phone** (ADR-0105). A page that is one thing in a section (a route with a `nav` and a required `:param`: an album,
+  an artist, a playlist, a tag) sets `.app[data-back]`, and the phone's header shows `.header__back` in the wordmark's
+  place (the header keeps its width). It calls `App.back()`: the page before it in lull (`history.state.lullAt > 0`),
+  or, when lull was opened on this page (a shared link), its section in place of this entry, never a page before lull
+  in the tab.
   While it holds, a focused row a redraw replaces is focused again (focus fell to the page).
 - **Live values write only on change** (`setText`, `setAttr`, `setVar` in app.js section 9): the clock ticks four
   times a second, and an identical write still costs a style and layout pass.
