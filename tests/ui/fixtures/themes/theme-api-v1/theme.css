@@ -88,6 +88,7 @@
 .app[data-screen="home"] .has-art { --v1-has-art: 1; }
 .app[data-screen="home"] .header { --v1-header: 1; }
 .app[data-screen="home"] .header__search { --v1-header__search: 1; }
+.app[data-screen="album"] .header__back { --v1-header__back: 1; }
 .app[data-screen="home"] .ic { --v1-ic: 1; }
 .app[data-screen="home"] .ic-16 { --v1-ic-16: 1; }
 .app[data-screen="home"] .ic-24 { --v1-ic-24: 1; }
@@ -170,6 +171,7 @@
 .app[data-screen="home"] [data-region] { --v1-data-region: 1; }
 .app[data-screen="home"] [data-resize] { --v1-data-resize: 1; }
 .app[data-screen="home"][data-route] { --v1-data-route: 1; }
+.app[data-screen="album"][data-back] { --v1-data-back: 1; }
 .app[data-screen="home"] [data-saved] { --v1-data-saved: 1; }
 .app[data-screen="home"] [data-seek] { --v1-data-seek: 1; }
 :root[data-shell] .app[data-screen="home"] { --v1-data-shell: 1; }
