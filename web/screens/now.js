@@ -85,7 +85,7 @@
   function nowFacts(t) {
     var cp = P.playingCopy(), chip = ui.qualityChip(cp.format, { solid: true });
     switch (ps.status) {
-      case 'finding': return html`${chip}<span class="device__fact"><span class="spin-ring" aria-hidden="true"></span>${ps.peersFound}&nbsp;peers</span>`;
+      case 'finding': return html`${chip}<span class="device__fact"><span class="spin-ring" aria-hidden="true"></span>${ps.peersFound ? ps.peersFound + ' peers' : 'searching'}</span>`;
       case 'queued': return html`${chip}<span class="device__fact">${ps.queuePos ? 'queue #' + ps.queuePos : 'queued'}</span>`;
       case 'stalled': return html`${chip}<span class="device__fact">next ${rankOf(nextRank(), '/')}</span>`;
       case 'failed': return html`${screenBtn('retry', 'retry-search')}${screenBtn('pick source', 'pick-source')}`;
@@ -111,7 +111,7 @@
       var cp = P.playingCopy();
       return kv([['source', cp.name]].concat(cp.format ? [['format', cp.format]] : [], [['size', App.fmt.size(t.sizeMB)], ['state', ps.status === 'jellyfin-error' ? 'missing' : 'saved']]));
     }
-    if (!ps.peer) return kv([['source', 'soulseek'], ['state', stateText()], ['peers', ps.peersFound]]);
+    if (!ps.peer) return kv([['source', 'soulseek'], ['state', stateText()], ['peers', ps.peersFound || (ps.status === 'finding' ? 'searching' : 0)]]);
     var s = peerSource(t), last = ps.failedPeers[ps.failedPeers.length - 1];
     return kv([
       ['peer', ps.peer.name], ['rank', rankOf(ps.peer.rank)], ['speed', mbps(ps.status === 'stalled' ? 0 : ps.peer.speed)],
@@ -347,7 +347,7 @@
     switch (ps.status) {
       case 'library': return html`${icon('saved')}<span>Playing from <b>${P.playingCopy().name}</b></span>${ui.qualityChip(P.playingCopy().format, { solid: true })}`;
       case 'jellyfin-error': return html`${icon('warning')}<span><b>Library item unavailable.</b> ${ps.error || ''}</span><button class="btn btn--sm" data-act="try-soulseek" data-fk="src-try">Try Soulseek instead</button>`;
-      case 'finding': return html`${icon('soulseek')}<span>Finding a source, <b>${ps.peersFound}</b> peers answered</span>`;
+      case 'finding': return html`${icon('soulseek')}<span>Finding a source${ps.peersFound ? html`, <b>${ps.peersFound}</b> peers answered` : ''}</span>`;
       case 'choose': return html`${icon('warning')}<span><b>No copy meets your streaming minimum.</b> Pick one or skip.</span><button class="btn btn--sm" data-act="pick-source" data-fk="src-choose">Pick a copy</button>`;
       case 'queued': return html`${icon('clock')}<span>Queued at <b>${peerName()}</b>${ps.queuePos ? ', position ' + ps.queuePos : ''}</span>`;
       case 'failed': return html`${icon('warning')}<span><b>${P.statusText()}</b></span><button class="btn btn--sm" data-act="retry-search" data-fk="src-retry">Retry search</button>`;

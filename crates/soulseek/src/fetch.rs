@@ -1916,11 +1916,12 @@ impl Fetcher {
         stop: &mut watch::Receiver<bool>,
     ) -> Result<PathBuf, Stop> {
         let (give_way, soulseek_stop) = watch::channel(false);
-        let mut gave_way = false;
+        // Where Soulseek stood when it was given up on: the reason says what ran out.
+        let mut gave_way: Option<Progress> = None;
         let outcome = {
             let soulseek = self.soulseek(f, None, soulseek_stop);
             tokio::pin!(soulseek);
-            let slow = too_slow(f, wait);
+            let slow = too_slow(f.progress(), wait);
             tokio::pin!(slow);
             let mut stopping = false;
             loop {
@@ -1930,8 +1931,8 @@ impl Fetcher {
                         stopping = true;
                         give_way.send_replace(true);
                     }
-                    () = &mut slow, if !gave_way && !stopping => {
-                        gave_way = true;
+                    () = &mut slow, if gave_way.is_none() && !stopping => {
+                        gave_way = Some(f.now());
                         give_way.send_replace(true);
                     }
                 }
@@ -1940,15 +1941,12 @@ impl Fetcher {
         if *stop.borrow() {
             return Err(Stop::Cancelled);
         }
-        let why = match outcome {
-            Ok(path) => return Ok(path),
-            Err(Stop::Cancelled) if !gave_way => return Err(Stop::Cancelled),
-            Err(Stop::Cancelled) => format!(
-                "no Soulseek peer started sending within {} s",
-                wait.map_or(0, |w| w.as_secs())
-            ),
-            Err(Stop::Failed(why)) => why,
-            Err(Stop::HandedOver) => return Err(Stop::HandedOver),
+        let why = match (outcome, &gave_way) {
+            (Ok(path), _) => return Ok(path),
+            (Err(Stop::Cancelled), None) => return Err(Stop::Cancelled),
+            (Err(Stop::Cancelled), Some(at)) => too_slow_why(at, wait.unwrap_or_default()),
+            (Err(Stop::Failed(why)), _) => why,
+            (Err(Stop::HandedOver), _) => return Err(Stop::HandedOver),
         };
         if !youtube_after {
             return Err(Stop::Failed(why));
@@ -1965,7 +1963,7 @@ impl Fetcher {
         if !self.may_start(f, &copy) {
             f.on_youtube.store(false, Ordering::Relaxed);
             let rules = self.rules_of(f);
-            if gave_way {
+            if gave_way.is_some() {
                 tracing::info!(track = %f.track.id, "YouTube's copy is below the streaming minimum: Soulseek goes on");
                 return self.soulseek(f, None, stop.clone()).await;
             }
@@ -2732,17 +2730,41 @@ fn best_first<K: Ord>(mut entries: Vec<Entry>, rank: impl Fn(&Entry) -> K) -> Ve
     entries
 }
 
-/// `fallback`: resolves once `wait` has passed and no peer is sending (still finding, queued, or
-/// between peers). Never without a `wait`.
-async fn too_slow(f: &Fetch, wait: Option<Duration>) {
+/// `fallback`: resolves once `wait` has passed since the song's copies were known and no peer is
+/// sending (queued, between peers, or `keepLooking` searching again). Never without a `wait`.
+///
+/// The search that first finds the copies doesn't count: one queued behind others in slskd, or a
+/// looser second one, would otherwise use up the wait before any peer was asked, and the song
+/// would turn to YouTube while hundreds of peers share it. That search ends on its own
+/// (`search.rs`), and one that finds no copy fails the attempt at once, so YouTube still follows
+/// without waiting.
+async fn too_slow(mut progress: watch::Receiver<Progress>, wait: Option<Duration>) {
     let Some(wait) = wait else {
         return std::future::pending().await;
     };
+    let _ = progress
+        .wait_for(|p| p.status != Status::Finding || p.peers_found > 0)
+        .await;
     tokio::time::sleep(wait).await;
-    let mut progress = f.progress();
     let _ = progress
         .wait_for(|p| matches!(p.status, Status::Finding | Status::Queued | Status::Fallback))
         .await;
+}
+
+/// Why `too_slow` gave Soulseek up, from where it stood then: peers asked that never sent, or
+/// copies found that none of which passes the streaming minimum (`keepLooking` still searching).
+fn too_slow_why(at: &Progress, wait: Duration) -> String {
+    let s = wait.as_secs();
+    let asking = at.source.as_ref().filter(|_| at.status == Status::Queued);
+    let mut peers: Vec<&str> = at.failed_peers.iter().map(|p| p.peer.as_str()).collect();
+    peers.extend(asking.map(|s| s.user.as_str()));
+    peers.sort_unstable();
+    peers.dedup();
+    match peers.len() {
+        0 => format!("no Soulseek copy that meets your streaming minimum turned up within {s} s"),
+        1 => format!("the Soulseek peer asked didn't start sending within {s} s"),
+        n => format!("none of the {n} Soulseek peers asked started sending within {s} s"),
+    }
 }
 
 /// Whether the song's first bytes are here to play: what the player's response waits for.
@@ -2914,6 +2936,66 @@ mod tests {
         assert_eq!(
             both("no peer shares this song right now", "rate limited"),
             "no peer shares this song right now, and YouTube: rate limited"
+        );
+    }
+
+    /// The skip seen live: a search queued in slskd plus a looser one used up `fallback`'s 10 s
+    /// before any peer was asked, while 300 peers shared the song.
+    #[tokio::test(start_paused = true)]
+    async fn the_fallback_wait_counts_from_when_the_copies_are_known_not_from_the_search() {
+        let wait = Duration::from_secs(10);
+        let (tx, rx) = watch::channel(Progress::new(Status::Finding));
+        let slow = tokio::spawn(too_slow(rx, Some(wait)));
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert!(!slow.is_finished(), "a search still running uses up none of the wait");
+
+        tx.send_modify(|p| p.peers_found = 77);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        tx.send_modify(|p| p.status = Status::Queued);
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        assert!(!slow.is_finished(), "the peers asked get the whole wait");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(slow.is_finished(), "no peer sending once it's up: YouTube's turn");
+
+        let (tx, rx) = watch::channel(Progress::new(Status::Queued));
+        let slow = tokio::spawn(too_slow(rx, Some(wait)));
+        tx.send_modify(|p| p.status = Status::Streaming);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(!slow.is_finished(), "a peer sending is never given up on");
+    }
+
+    #[test]
+    fn giving_soulseek_up_says_whether_peers_were_asked() {
+        let wait = Duration::from_secs(10);
+        let failed = |peer: &str| FailedPeer {
+            peer: peer.into(),
+            at: 0,
+        };
+        let looking = Progress {
+            peers_found: 4,
+            ..Progress::new(Status::Finding)
+        };
+        assert_eq!(
+            too_slow_why(&looking, wait),
+            "no Soulseek copy that meets your streaming minimum turned up within 10 s"
+        );
+        let asking = Progress {
+            source: Some(peer_copy("a", "mp3", 1)),
+            ..Progress::new(Status::Queued)
+        };
+        assert_eq!(
+            too_slow_why(&asking, wait),
+            "the Soulseek peer asked didn't start sending within 10 s"
+        );
+        let between = Progress {
+            failed_peers: vec![failed("a"), failed("a"), failed("b")],
+            source: Some(peer_copy("c", "mp3", 1)),
+            ..Progress::new(Status::Queued)
+        };
+        assert_eq!(
+            too_slow_why(&between, wait),
+            "none of the 3 Soulseek peers asked started sending within 10 s",
+            "a peer asked for two of its copies counts once"
         );
     }
 
