@@ -1,0 +1,214 @@
+//! A song's start, hedged (ADR-0019): the copy chosen is asked as ever, and while no peer has
+//! sent a byte, the next copy that passes the streaming minimum is asked every `HEDGE_AFTER`, up
+//! to `IN_FLIGHT` at once, each from a distinct peer. The first byte wins: the other asks are
+//! cancelled at once (a sending one counts against its peer's day, `lanes.rs`), and the winner's
+//! running leg goes to `Fetcher::legs`, as the race's does. Each ask keeps the first-byte timeout.
+
+use std::time::{Duration, Instant};
+
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
+use lull_core::model::SourceRef;
+use lull_core::youtube;
+use tokio::sync::watch;
+
+use super::super::lanes::{Claim, Priority};
+use super::super::{FailedPeer, Fetch, Fetcher, MAX_ATTEMPTS, Status, Stop, stopped};
+use super::{Counts, Lane, LaneEnd, Mode, Skipped, Winner};
+use crate::sources::Source;
+
+/// A second peer is asked when the first has sent nothing this long: a little over the median
+/// time real peers took to send (ADR-0018's measurements), so about half of starts ask one.
+const HEDGE_AFTER: Duration = Duration::from_secs(2);
+/// Asks at once, across the start.
+const IN_FLIGHT: usize = 3;
+
+/// How one ask ended.
+enum Asked {
+    /// Its first byte came.
+    Sent(Box<Lane>),
+    /// It gave way: no byte in time, refused or dropped.
+    Gave(Box<Source>, String),
+    /// Another ask won first.
+    Over,
+}
+
+impl Fetcher {
+    /// Starts the song on `first` (claimed), hedged with the next copies while none sends.
+    /// Every peer asked joins `tried`, each ask counts in `asks`. None: every ask gave way,
+    /// each recorded in the fetch's failed peers.
+    pub(in super::super) async fn hedge(
+        &self,
+        f: &Fetch,
+        first: Source,
+        claim: Claim,
+        tried: &mut Vec<SourceRef>,
+        asks: &mut usize,
+        stop: &mut watch::Receiver<bool>,
+    ) -> Result<Option<Winner>, Stop> {
+        let began = Instant::now();
+        let counts = Counts::default();
+        let (over, _) = watch::channel(false);
+        let mut asking = vec![first.clone()];
+        self.show_asking(f, &asking, true);
+        let mut flying = FuturesUnordered::new();
+        flying.push(self.ask_peer(
+            f,
+            first,
+            claim,
+            Priority::Start,
+            over.subscribe(),
+            stop.clone(),
+            &counts,
+        ));
+        let mut hedge_at = tokio::time::Instant::now() + HEDGE_AFTER;
+        let mut won: Option<Box<Lane>> = None;
+        let mut error: Option<Stop> = None;
+        loop {
+            let may_hedge = won.is_none() && error.is_none() && flying.len() < IN_FLIGHT && *asks < MAX_ATTEMPTS;
+            tokio::select! {
+                done = flying.next() => match done {
+                    None => break,
+                    Some(Ok(Asked::Sent(lane))) if won.is_none() && error.is_none() => {
+                        won = Some(lane);
+                        over.send_replace(true);
+                    }
+                    // Two sent together, or the fetch is ending: this one didn't win.
+                    Some(Ok(Asked::Sent(lane))) => self.cancel_lane(*lane, &counts, true).await,
+                    Some(Ok(Asked::Gave(source, why))) => {
+                        tracing::info!(peer = %source.user, reason = why, "a start's ask gave way");
+                        asking.retain(|s| s.user != source.user);
+                        self.update(f, |p| {
+                            p.failed_peers.push(FailedPeer { peer: source.user.clone(), at: 0 });
+                            p.error = Some(why);
+                        });
+                        self.show_asking(f, &asking, false);
+                    }
+                    Some(Ok(Asked::Over)) => {}
+                    Some(Err(stop)) => {
+                        error.get_or_insert(stop);
+                        over.send_replace(true);
+                    }
+                },
+                () = tokio::time::sleep_until(hedge_at), if may_hedge => {
+                    hedge_at = tokio::time::Instant::now() + HEDGE_AFTER;
+                    if let Some((source, claim)) = self.hedge_candidate(f, tried) {
+                        tried.push(source.source_ref());
+                        *asks += 1;
+                        asking.push(source.clone());
+                        self.show_asking(f, &asking, false);
+                        let (hedge_over, hedge_stop) = (over.subscribe(), stop.clone());
+                        flying.push(self.ask_peer(f, source, claim, Priority::Hedge, hedge_over, hedge_stop, &counts));
+                    }
+                }
+            }
+        }
+        self.update(f, |p| p.asking.clear());
+        tracing::info!(
+            asked = counts.asked.load(std::sync::atomic::Ordering::Relaxed),
+            cancelled = counts.cancelled.load(std::sync::atomic::Ordering::Relaxed),
+            winner = won.as_ref().map(|l| l.source.user.as_str()),
+            took_ms = began.elapsed().as_millis() as u64,
+            "a start's asks"
+        );
+        match (error, won) {
+            (Some(e), won) => {
+                if let Some(lane) = won {
+                    self.cancel_lane(*lane, &counts, true).await;
+                }
+                Err(e)
+            }
+            (None, Some(lane)) => Ok(Some(lane.winner())),
+            (None, None) => Ok(None),
+        }
+    }
+
+    /// One ask: a lane of the hub's budget, the request, and its tending until the first byte.
+    #[allow(clippy::too_many_arguments)]
+    async fn ask_peer(
+        &self,
+        f: &Fetch,
+        source: Source,
+        claim: Claim,
+        priority: Priority,
+        mut over: watch::Receiver<bool>,
+        mut stop: watch::Receiver<bool>,
+        counts: &Counts,
+    ) -> Result<Asked, Stop> {
+        let permit = tokio::select! {
+            permit = self.lanes.acquire(priority) => permit,
+            _ = over.wait_for(|o| *o) => return Ok(Asked::Over),
+            () = stopped(&mut stop) => return Err(Stop::Cancelled),
+        };
+        let user = source.user.clone();
+        let mut lane = match self.open_lane(f, source.clone(), claim, permit).await {
+            Ok(lane) => lane,
+            Err(Skipped::Peer(why)) => return Ok(Asked::Gave(Box::new(source), format!("{user}: {why}"))),
+            Err(Skipped::Race(stop)) => return Err(stop),
+        };
+        counts.asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        match self.tend(f, &mut lane, Mode::Hedge, &mut over, &mut stop).await {
+            LaneEnd::Passed => Ok(Asked::Sent(Box::new(lane))),
+            LaneEnd::Silent | LaneEnd::Slow => {
+                let why = format!(
+                    "{user} sent no byte in {} s",
+                    self.rules.get().first_byte_timeout().as_secs()
+                );
+                self.cancel_lane(lane, counts, true).await;
+                Ok(Asked::Gave(Box::new(source), why))
+            }
+            // The peer dropped the request: not lull's cancel.
+            LaneEnd::Failed(why) => {
+                self.cancel_lane(lane, counts, false).await;
+                Ok(Asked::Gave(Box::new(source), why))
+            }
+            LaneEnd::Over => {
+                self.cancel_lane(lane, counts, true).await;
+                Ok(Asked::Over)
+            }
+            LaneEnd::Stopped => {
+                self.cancel_lane(lane, counts, true).await;
+                Err(Stop::Cancelled)
+            }
+        }
+    }
+
+    /// The next copy to hedge with, claimed: the first in the profile's order that passes the
+    /// streaming minimum within its cap, from a peer not asked yet that may be raced (`polite`).
+    /// Never searches or waits: the start's own choice (`next_source`) does.
+    fn hedge_candidate(&self, f: &Fetch, tried: &[SourceRef]) -> Option<(Source, Claim)> {
+        let (copies, _) = self.untried(f, tried, &self.rules_of(f));
+        copies
+            .into_iter()
+            .filter(|r| r.meets && !r.above_max)
+            .filter(|r| !youtube::is_youtube(&r.source.source_ref()) && self.lanes.polite(&r.source.user))
+            .find_map(|r| {
+                let claim = self.lanes.claim(&r.source.user, &r.source.path)?;
+                Some((r.source, claim))
+            })
+    }
+
+    /// Shows the start waiting on the peers `asking`, the first asked first. `fresh`: the start
+    /// begins, so the copy a reader had is no longer the one coming (`attempt`).
+    fn show_asking(&self, f: &Fetch, asking: &[Source], fresh: bool) {
+        self.update(f, |p| {
+            p.asking = asking.iter().map(|s| s.user.clone()).collect();
+            let Some(first) = asking.first() else {
+                p.status = Status::Fallback;
+                return;
+            };
+            if fresh {
+                p.attempt += 1;
+                p.ranges = Default::default();
+                p.path = None;
+                p.speed = 0;
+                p.choices.clear();
+                p.error = None;
+            }
+            p.below = !first.meets(&f.profile.minimum, f.track.duration);
+            p.source = Some(first.clone());
+            p.status = Status::Queued;
+            p.queue_pos = None;
+        });
+    }
+}

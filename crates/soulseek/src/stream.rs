@@ -280,6 +280,7 @@ mod tests {
             path: Some("song.mp3".into()),
             error: None,
             failed_peers: Vec::new(),
+            asking: Vec::new(),
             peers_found: 1,
             below: false,
             choices: Vec::new(),

@@ -19,6 +19,8 @@ pub(super) const CANCELS_A_DAY: u32 = 3;
 pub(super) enum Priority {
     /// The song playing starts, or is picked.
     Start,
+    /// A second or third ask of a song's start, while the first is silent (ADR-0019).
+    Hedge,
     /// A better copy raced for the song playing.
     Race,
     /// A preload, or a copy fetched for later.

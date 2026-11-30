@@ -171,16 +171,123 @@ async fn a_silent_peer_gives_way_after_the_listeners_start_timeout() -> Result<(
         rules,
         vec![
             peer("silent", Behaviour::Silent, 9.0, &[on("Album")]),
+            peer("quiet", Behaviour::Silent, 5.0, &[on("Album")]),
+            peer("hushed", Behaviour::Silent, 1.0, &[on("Album")]),
+        ],
+    )
+    .await?;
+    let _ = first_byte(&h, Duration::from_secs(6)).await?;
+    let first = h.fake.requests().into_iter().next();
+    let held = first
+        .as_ref()
+        .and_then(|r| r.ended.map(|e| e.duration_since(r.at).as_secs_f64()))
+        .unwrap_or(f64::MAX);
+    assert_eq!(first.map(|r| r.user).as_deref(), Some("silent"));
+    assert!(
+        (2.5..4.5).contains(&held),
+        "the silent request was let go after {held:.1} s: the 3 s timeout, not the 6 s default"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_start_whose_first_peer_sends_asks_no_other() -> Result<()> {
+    let h = hub(
+        Rules::default(),
+        vec![
+            peer("fast", Behaviour::Sends(FAST), 9.0, &[on("Album")]),
+            peer("other", Behaviour::Sends(FAST), 1.0, &[on("Album")]),
+        ],
+    )
+    .await?;
+    let (_f, at) = first_byte(&h, Duration::from_secs(10)).await?;
+    assert!(at.is_some(), "the song started");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(h.asked(), ["fast"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_silent_first_peer_is_hedged_after_two_seconds_and_let_go_when_the_second_sends() -> Result<()> {
+    let h = hub(
+        Rules::default(),
+        vec![
+            peer("silent", Behaviour::Silent, 9.0, &[on("Album")]),
             peer("fast", Behaviour::Sends(FAST), 1.0, &[on("Album")]),
         ],
     )
     .await?;
-    let (_f, at) = first_byte(&h, Duration::from_secs(20)).await?;
-    let at = at.map(|d| d.as_secs_f64()).unwrap_or(f64::MAX);
-    assert_eq!(h.asked().first().map(String::as_str), Some("silent"));
+    let (f, at) = first_byte(&h, Duration::from_secs(10)).await?;
+    let at = at.map_or(f64::MAX, |d| d.as_secs_f64());
+    let r = h.fake.requests();
+    assert_eq!(h.asked(), ["silent", "fast"]);
+    let hedged = r[1].at.duration_since(r[0].at).as_secs_f64();
     assert!(
-        at < 5.5,
-        "the song started {at:.1} s in: the 3 s timeout, not the 6 s default"
+        (1.8..3.0).contains(&hedged),
+        "the second peer was asked {hedged:.1} s after the first"
     );
+    assert!(at < 4.5, "the song started {at:.1} s in");
+    assert!(r[0].cancelled, "the silent ask is cancelled once the second sends");
+    let p = f.now();
+    assert_eq!(
+        p.source.map(|s| s.user).as_deref(),
+        Some("fast"),
+        "the song plays the copy that sent"
+    );
+    assert!(
+        p.failed_peers.is_empty(),
+        "a peer let go because another won didn't fail"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_start_asks_at_most_three_distinct_peers_at_once_and_five_in_all() -> Result<()> {
+    let peers: Vec<Answer> = (0..7)
+        .map(|i| {
+            peer(
+                &format!("silent{i}"),
+                Behaviour::Silent,
+                9.0 - f64::from(i),
+                &[on("Album")],
+            )
+        })
+        .collect();
+    let h = hub(Rules::default(), peers).await?;
+    let (f, at) = first_byte(&h, Duration::from_secs(25)).await?;
+    assert!(at.is_none(), "no silent peer starts the song");
+    let _ = tokio::time::timeout(Duration::from_secs(10), f.progress().wait_for(|p| p.ended())).await;
+    let r = h.fake.requests();
+    let mut users: Vec<&str> = r.iter().map(|q| q.user.as_str()).collect();
+    assert_eq!(users.len(), 5, "MAX_ATTEMPTS asks in all: {users:?}");
+    users.dedup();
+    assert_eq!(users.len(), 5, "each a distinct peer");
+    for q in &r {
+        let flying = r
+            .iter()
+            .filter(|o| o.at <= q.at && o.ended.is_none_or(|e| e > q.at))
+            .count();
+        assert!(flying <= 3, "{flying} asks in flight when {} was asked", q.user);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_peer_cancelled_three_times_today_is_not_asked_as_a_hedge() -> Result<()> {
+    let h = hub(
+        Rules::default(),
+        vec![
+            peer("silent", Behaviour::Silent, 9.0, &[on("Album")]),
+            peer("tired", Behaviour::Sends(FAST), 5.0, &[on("Album")]),
+            peer("fast", Behaviour::Sends(FAST), 1.0, &[on("Album")]),
+        ],
+    )
+    .await?;
+    for _ in 0..super::lanes::CANCELS_A_DAY {
+        h.fetcher.lanes.cancelled("tired");
+    }
+    let (_f, at) = first_byte(&h, Duration::from_secs(10)).await?;
+    assert!(at.is_some(), "the song started");
+    assert_eq!(h.asked(), ["silent", "fast"]);
     Ok(())
 }
