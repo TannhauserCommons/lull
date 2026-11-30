@@ -317,3 +317,60 @@ async fn an_ask_let_go_for_the_winner_leaves_the_song_its_fallbacks() -> Result<
     assert_eq!(p.source.map(|s| s.user).as_deref(), Some("fast"));
     Ok(())
 }
+
+/// Plays the song, and once its first byte is here a reader asks for the middle: how many
+/// requests `user` got by the time the middle arrived (None: it never did).
+async fn seek_to_the_middle(h: &Hub, user: &str) -> Result<Option<usize>> {
+    let (f, at) = first_byte(h, Duration::from_secs(15)).await?;
+    if at.is_none() {
+        return Ok(None);
+    }
+    let middle = (SIZE / 2) as u64;
+    let _waiting = f.ask_for(middle);
+    let asked = Instant::now();
+    while !f.now().ranges.has(middle) {
+        if asked.elapsed() > Duration::from_secs(20) {
+            return Ok(None);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Ok(Some(h.fake.requests_of(user).len()))
+}
+
+#[tokio::test]
+async fn a_seek_the_running_leg_reaches_soon_keeps_the_leg() -> Result<()> {
+    let h = hub(
+        Rules::default(),
+        vec![peer("fast", Behaviour::Sends(FAST), 9.0, &[on("Album")])],
+    )
+    .await?;
+    assert_eq!(seek_to_the_middle(&h, "fast").await?, Some(1), "asked {:?}", h.asked());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_seek_right_after_a_hedged_start_keeps_the_winners_leg() -> Result<()> {
+    let h = hub(
+        Rules::default(),
+        vec![
+            peer("silent", Behaviour::Silent, 9.0, &[on("Album")]),
+            peer("fast", Behaviour::Sends(FAST), 1.0, &[on("Album")]),
+        ],
+    )
+    .await?;
+    assert_eq!(seek_to_the_middle(&h, "fast").await?, Some(1), "asked {:?}", h.asked());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_seek_is_judged_on_the_bytes_that_came_not_on_slskds_early_average() -> Result<()> {
+    // Early in a transfer slskd's averageSpeed lags far behind the bytes (seen on the hub: a peer
+    // sending 2.6 MB/s was restarted for a seek a second in, and refused the new request).
+    let h = hub(
+        Rules::default(),
+        vec![peer("fast", Behaviour::Sends(FAST), 9.0, &[on("Album")]).reports(20_000.0)],
+    )
+    .await?;
+    assert_eq!(seek_to_the_middle(&h, "fast").await?, Some(1), "asked {:?}", h.asked());
+    Ok(())
+}
