@@ -124,6 +124,8 @@ test('the Search tab puts the cursor in the search field, from another page and 
   await expect(page.locator('input[aria-hidden="true"][type="search"]'), 'the stand-in for the keyboard is gone').toHaveCount(0);
   await page.keyboard.type('amber');
   await expect(field).toHaveValue('amber');
+  // once the words have reached the address (a pause in typing), as a person's second tap always comes
+  await page.waitForFunction(() => location.hash === '#/search?q=amber');
   await field.blur();
   await tab.tap();
   await expect(field, 'pressed again on search').toBeFocused();

@@ -5138,7 +5138,8 @@
   /* The Search tab opens the keyboard, as phone apps do. iOS opens it only for a focus made inside the tap itself, and the
      search page's field is not drawn yet when the tap comes from another page: the tap focuses a stand-in field, and the
      page's own field takes the focus as it arrives (the keyboard stays up between two fields). Already on search, the
-     tap focuses the field at once. */
+     tap focuses the field at once and stays on the search: the tab's link is the bare #/search, and following it would
+     open a fresh one once the words have reached the address (#/search?q=...). */
   function wireSearchTab() {
     var standIn = null, timer = null;
     function drop() { clearTimeout(timer); if (standIn) { standIn.remove(); standIn = null; } }
@@ -5148,7 +5149,8 @@
       drop(); return true;
     }
     document.addEventListener('click', function (e) {
-      if (e.defaultPrevented || !e.target.closest('[data-region="tabbar"] [data-nav="search"]') || focusField()) return;
+      if (e.defaultPrevented || !e.target.closest('[data-region="tabbar"] [data-nav="search"]')) return;
+      if (focusField()) { e.preventDefault(); return; }
       drop();
       standIn = document.createElement('input');
       standIn.type = 'search'; standIn.tabIndex = -1; standIn.setAttribute('aria-hidden', 'true');
