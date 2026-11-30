@@ -1458,10 +1458,10 @@ async fn r30_a_seek_before_the_first_byte_keeps_the_six_second_rule() -> Result<
         "R30 the next peer's bytes after {at:.1} s, over 8.5 (silent asked {} times, from {from:?})",
         silent.len()
     );
-    let landed = Instant::now() + SECS(10);
-    while !f.now().ranges.has(byte) && Instant::now() < landed {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(f.now().ranges.has(byte), "R30 the seek's byte never arrived");
+    // ripfast's leg reaches the byte well within the same peer's jump limit: it runs on.
+    let p = ended(&f, SECS(40)).await?;
+    assert!(p.ranges.has(byte), "R30 the seek's byte never arrived");
+    let from: Vec<u64> = h.fake.requests_of("ripfast").iter().map(|r| r.offset).collect();
+    assert_eq!(from, [0], "R30 ripfast's sending leg was not restarted at the seek");
     Ok(())
 }

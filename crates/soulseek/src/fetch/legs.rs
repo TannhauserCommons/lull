@@ -123,6 +123,20 @@ pub(super) struct Leg {
     sending: Option<(Instant, u64)>,
     /// When slskd said it finished, while it hasn't yet said where it put the file.
     landing: Option<Instant>,
+    /// When lull first found bytes of this leg on disk: its own count of the rate starts there.
+    first_byte: Option<Instant>,
+}
+
+impl Leg {
+    /// Bytes a second the leg has brought, by lull's own count since its first byte; 0 before
+    /// one. Files are looked at every `COPY_TICK`, so the first bytes came within the tick before.
+    /// slskd's averageSpeed is no guide this early: it lagged a peer sending 2.6 MB/s so far that
+    /// a seek a second in restarted the leg, and the peer refused the new request.
+    fn rate(&self) -> u64 {
+        let Some(at) = self.first_byte else { return 0 };
+        let secs = (at.elapsed() + COPY_TICK).as_secs_f64();
+        (self.front.saturating_sub(self.start) as f64 / secs) as u64
+    }
 }
 
 /// A copy the race (`race.rs`) already has running: its file with what arrived, and the leg that
@@ -320,6 +334,7 @@ impl Fetcher {
             was_running: false,
             sending: None,
             landing: None,
+            first_byte: None,
         })
     }
 
@@ -395,7 +410,7 @@ impl Fetcher {
                 self.end_leg(source, &mut leg, t.as_ref()).await;
                 return Ok(Ended::Joined);
             }
-            let speed = t.as_ref().map_or(0, |t| t.average_speed.max(0.0) as u64);
+            let speed = leg.rate();
             let waiting = f.asked().map(|(byte, since)| (byte, since.elapsed()));
             // A reader far ahead: another peer with the same file starts there, beside this
             // leg; with none, this peer starts over there, when that is worth its slot.
@@ -662,6 +677,9 @@ impl Fetcher {
         let n = file.read(&mut buf).await.map_err(|e| io(path, e))?;
         bring(copy, leg.front, &buf[..n], from).await?;
         leg.front += n as u64;
+        if n > 0 {
+            leg.first_byte.get_or_insert_with(Instant::now);
+        }
         Ok(())
     }
 
@@ -989,7 +1007,7 @@ mod tests {
 
     use super::super::{Fetch, Fetcher, Status};
     use crate::cache::{Cache, Entry};
-    use crate::fake_slskd::{Fake, Peer};
+    use crate::fake_slskd::{Answer, Behaviour, Fake, Peer};
     use crate::peers::Peers;
     use crate::ranges::Ranges;
     use crate::rules::Current;
@@ -1168,11 +1186,20 @@ mod tests {
         Ok(())
     }
 
-    /// A slow peer (by slskd's report) sending a 2 MB song over about three seconds, and a reader
-    /// that waits for 1.5 MB in: a minute and more away at that speed.
-    async fn seek_ahead(peer: Peer) -> Result<(Fake, Arc<Fetch>, Vec<u8>)> {
+    /// Each request crawls for its first two seconds (5 KB/s), then sends 700 KB/s: a reader that
+    /// asks for 1.5 MB in early on is minutes away at the rate the leg has shown.
+    const SLOW_START: Behaviour = Behaviour::Slowly {
+        queued: Duration::ZERO,
+        slow_for: Duration::from_secs(2),
+        slow: 100,
+        then: 14_000,
+    };
+
+    /// A peer sending a 2 MB song as `sends` says, and a reader that waits for 1.5 MB in once
+    /// the first bytes are here.
+    async fn seek_ahead(peer: Peer, sends: Behaviour) -> Result<(Fake, Arc<Fetch>, Vec<u8>)> {
         let bytes = song(2_000_000);
-        seek_ahead_among(HashMap::from([(REMOTE.to_owned(), bytes.clone())]), &[], peer)
+        seek_ahead_among(HashMap::from([(REMOTE.to_owned(), bytes.clone())]), &[], peer, sends)
             .await
             .map(|(fake, f)| (fake, f, bytes))
     }
@@ -1182,9 +1209,14 @@ mod tests {
         files: HashMap<String, Vec<u8>>,
         others: &[&str],
         peer: Peer,
+        sends: Behaviour,
     ) -> Result<(Fake, Arc<Fetch>)> {
         let size = files.get(REMOTE).map_or(0, Vec::len) as u64;
-        let fake = Fake::start(files, peer)
+        let answers = std::iter::once("peer")
+            .chain(others.iter().copied())
+            .map(|user| Answer::new(user, sends, &[(REMOTE, None)]))
+            .collect();
+        let fake = Fake::start_peers(files, peer, answers)
             .await
             .map_err(|e| Error::internal(e.to_string()))?;
         let (fetcher, _) = fetcher(&fake).await?;
@@ -1205,7 +1237,7 @@ mod tests {
         fetcher.sources.add(HashMap::from([(track().id, all)]));
         let f = fetcher.play(track(), Some(pick)).await?;
         let mut rx = f.progress();
-        rx.wait_for(|p| p.received() > 100_000)
+        rx.wait_for(|p| p.received() > 0)
             .await
             .map_err(|_| Error::internal("gone"))?;
         let ask = f.ask_for(1_500_000);
@@ -1220,12 +1252,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_reader_far_ahead_of_the_transfer_gets_the_peer_started_there_and_the_gap_fills_after() -> Result<()> {
-        let (fake, f, bytes) = seek_ahead(Peer {
-            per_tick: 14_000,
-            reported: Some(10_000.0),
-            overwrite: false,
-            settles: Duration::from_millis(200),
-        })
+        let (fake, f, bytes) = seek_ahead(
+            Peer {
+                per_tick: 14_000,
+                reported: None,
+                overwrite: false,
+                settles: Duration::from_millis(200),
+            },
+            SLOW_START,
+        )
         .await?;
         let starts = fake.starts();
         assert_eq!(
@@ -1235,7 +1270,7 @@ mod tests {
         );
         assert_eq!(starts[..2], [0, 1_500_000]);
         assert!(
-            starts[2] > 100_000 && starts[2] < 1_500_000,
+            starts[2] > 0 && starts[2] < 1_500_000,
             "the gap fills from where the first leg stopped: {starts:?}"
         );
         let path = f.now().path.ok_or_else(|| Error::internal("no file"))?;
@@ -1245,12 +1280,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_reader_the_transfer_reaches_soon_doesnt_restart_the_peer() -> Result<()> {
-        let (fake, _, _) = seek_ahead(Peer {
-            per_tick: 14_000,
-            reported: Some(10_000_000.0),
-            overwrite: false,
-            settles: Duration::from_millis(200),
-        })
+        let (fake, _, _) = seek_ahead(
+            Peer {
+                per_tick: 14_000,
+                reported: None,
+                overwrite: false,
+                settles: Duration::from_millis(200),
+            },
+            Behaviour::Sends(14_000),
+        )
         .await?;
         assert_eq!(
             fake.starts(),
@@ -1262,12 +1300,15 @@ mod tests {
 
     #[tokio::test]
     async fn an_slskd_that_starts_over_from_zero_still_delivers_the_whole_song_and_stops_jumps() -> Result<()> {
-        let (fake, f, bytes) = seek_ahead(Peer {
-            per_tick: 14_000,
-            reported: Some(10_000.0),
-            overwrite: true,
-            settles: Duration::from_millis(200),
-        })
+        let (fake, f, bytes) = seek_ahead(
+            Peer {
+                per_tick: 14_000,
+                reported: None,
+                overwrite: true,
+                settles: Duration::from_millis(200),
+            },
+            SLOW_START,
+        )
         .await?;
         let path = f.now().path.ok_or_else(|| Error::internal("no file"))?;
         assert_eq!(std::fs::read(&path).map_err(|e| Error::internal(e.to_string()))?, bytes);
@@ -1355,10 +1396,11 @@ mod tests {
             &["peer2"],
             Peer {
                 per_tick: 14_000,
-                reported: Some(10_000.0),
+                reported: None,
                 overwrite: false,
                 settles: Duration::from_millis(200),
             },
+            SLOW_START,
         )
         .await?;
         assert_eq!(
@@ -1387,10 +1429,11 @@ mod tests {
             &["peer2"],
             Peer {
                 per_tick: 14_000,
-                reported: Some(10_000.0),
+                reported: None,
                 overwrite: false,
                 settles: Duration::from_millis(200),
             },
+            SLOW_START,
         )
         .await?;
         assert_eq!(fake.starts_of("peer2"), [1_500_000]);
