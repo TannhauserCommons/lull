@@ -291,3 +291,29 @@ async fn a_peer_cancelled_three_times_today_is_not_asked_as_a_hedge() -> Result<
     assert_eq!(h.asked(), ["silent", "fast"]);
     Ok(())
 }
+
+#[tokio::test]
+async fn an_ask_let_go_for_the_winner_leaves_the_song_its_fallbacks() -> Result<()> {
+    let one = [on("Album")];
+    let h = hub(
+        Rules::default(),
+        vec![
+            peer("silent", Behaviour::Silent, 9.0, &one),
+            peer("drops", Behaviour::Drops(FAST, 300_000), 8.0, &one),
+            peer("quiet", Behaviour::Silent, 7.0, &one),
+            peer("hushed", Behaviour::Silent, 6.0, &one),
+            peer("mute", Behaviour::Silent, 5.0, &one),
+            peer("fast", Behaviour::Sends(FAST), 1.0, &one),
+        ],
+    )
+    .await?;
+    let f = h.fetcher.play(track(), None).await?;
+    let p = tokio::time::timeout(Duration::from_secs(40), f.progress().wait_for(|p| p.ended()))
+        .await
+        .map_err(|_| Error::internal("the fetch never ended"))?
+        .map_err(|_| Error::internal("gone"))?
+        .clone();
+    assert_eq!(p.status, super::Status::Done, "{:?}; asked {:?}", p.error, h.asked());
+    assert_eq!(p.source.map(|s| s.user).as_deref(), Some("fast"));
+    Ok(())
+}
