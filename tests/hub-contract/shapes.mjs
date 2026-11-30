@@ -115,7 +115,7 @@ export const READS = [
       radioWhenQueueEnds: 'boolean', prefetchCount: 'number',
     },
     sources: {
-      maxPeerQueue: 'number', stallTimeout: 'number',
+      maxPeerQueue: 'number', stallTimeout: 'number', firstByteTimeout: 'number',
       presets: [{ id: 'string', name: 'string', stream: { below: 'string', maxKbps: 'number', minimum, pick: 'string' } }],
       devices: dict('string'),
       save: { autoUpgrade: 'boolean', below: 'string', minimum, pick: 'string', upgradeEveryH: 'number' },

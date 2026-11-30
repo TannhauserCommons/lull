@@ -35,6 +35,10 @@ pub struct Rules {
     pub max_peer_queue: u32,
     /// Seconds without new bytes before falling back to the next copy.
     pub stall_timeout: u32,
+    /// Seconds a peer lull chose (a song's start, a preload, a race's lane) gets to send its
+    /// first byte, queued or not, before the next is asked (ADR-0018).
+    #[serde(default = "first_byte_s")]
+    pub first_byte_timeout: u32,
     /// When YouTube plays instead of, or before, a Soulseek copy (docs/context/youtube.md).
     #[serde(default)]
     pub youtube: youtube::Settings,
@@ -45,6 +49,10 @@ pub struct Rules {
 
 fn on() -> bool {
     true
+}
+
+fn first_byte_s() -> u32 {
+    6
 }
 
 fn builtins() -> Vec<Preset> {
@@ -60,6 +68,7 @@ impl Default for Rules {
             save: SaveProfile::default(),
             max_peer_queue: 20,
             stall_timeout: 15,
+            first_byte_timeout: first_byte_s(),
             youtube: youtube::Settings::default(),
             switch_to_better: true,
         }
@@ -90,6 +99,10 @@ impl Rules {
 
     pub fn stall_timeout(&self) -> Duration {
         Duration::from_secs(u64::from(self.stall_timeout))
+    }
+
+    pub fn first_byte_timeout(&self) -> Duration {
+        Duration::from_secs(u64::from(self.first_byte_timeout))
     }
 
     /// The streaming profile of the preset `device` uses, its kind told by the request's
