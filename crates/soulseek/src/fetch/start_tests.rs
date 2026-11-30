@@ -1,0 +1,162 @@
+//! A song's start against the stand-in slskd (`fake_slskd`): which peers it asks, in what order,
+//! and when its first byte comes.
+//!
+//! Real time, as the race's tests (ADR-0018): tokio's paused clock would fire every timeout at
+//! once while lull waits on the stand-in's sockets. Every candidate copy is 2 MB for a 200 s song.
+
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use lull_core::events::Bus;
+use lull_core::ids::{AlbumId, ArtistId, TrackId};
+use lull_core::model::{SourceRef, Track};
+use lull_core::seams::Youtube;
+use lull_core::status::Status as Services;
+use lull_core::youtube::{Found, Want};
+use lull_core::{Error, Result};
+use tokio::time::Instant;
+
+use super::{Fetch, Fetcher};
+use crate::cache::Cache;
+use crate::fake_slskd::{Answer, Behaviour, Fake, Peer};
+use crate::peers::Peers;
+use crate::rules::{Current, Rules};
+use crate::search::Searches;
+use crate::sources::Sources;
+
+const SIZE: usize = 2_000_000;
+/// 200 KB/s a 20 ms tick: well ahead of the song.
+const FAST: usize = 4_096;
+
+struct NoYoutube;
+
+#[async_trait]
+impl Youtube for NoYoutube {
+    async fn find(&self, _: &Track, _: Want) -> Result<Option<Found>> {
+        Ok(None)
+    }
+    async fn download(&self, _: &SourceRef, _: &std::path::Path) -> Result<()> {
+        Err(Error::unavailable("youtube", "not in tests"))
+    }
+}
+
+fn track() -> Track {
+    Track {
+        id: TrackId("t-song".into()),
+        title: "Song".into(),
+        artist_id: ArtistId("ar-1".into()),
+        artist: "Artist".into(),
+        album_id: AlbumId("al-1".into()),
+        album: "Album".into(),
+        year: None,
+        no: Some(1),
+        disc: None,
+        duration: Some(200),
+        tags: Vec::new(),
+        saved: false,
+        file: None,
+    }
+}
+
+/// The song as a 320 MP3 on one of the peer's albums.
+fn on(album: &str) -> String {
+    format!("Music\\Artist\\{album}\\01 - Song.mp3")
+}
+
+/// A peer's own bytes for a path: different peers' files differ, as they do.
+fn bytes_of(user: &str, path: &str) -> Vec<u8> {
+    let seed = user
+        .bytes()
+        .chain(path.bytes())
+        .fold(7u8, |a, b| a.wrapping_mul(31).wrapping_add(b));
+    (0..SIZE).map(|i| seed.wrapping_add((i % 251) as u8)).collect()
+}
+
+/// A peer sharing `paths`, behaving `b`, its answer reporting `mbps` MB/s (the order ranking
+/// gives peers nobody measured).
+fn peer(user: &str, b: Behaviour, mbps: f64, paths: &[String]) -> Answer {
+    let files: Vec<(&str, Option<u32>)> = paths.iter().map(|p| (p.as_str(), Some(320))).collect();
+    Answer::new(user, b, &files).says((mbps * 1_000_000.0) as u64)
+}
+
+struct Hub {
+    fake: Fake,
+    fetcher: Fetcher,
+}
+
+impl Hub {
+    /// The peers asked, in order, one entry a request.
+    fn asked(&self) -> Vec<String> {
+        self.fake.requests().into_iter().map(|r| r.user).collect()
+    }
+}
+
+async fn hub(rules: Rules, answers: Vec<Answer>) -> Result<Hub> {
+    let mut files = HashMap::new();
+    for a in &answers {
+        for (path, _) in &a.files {
+            files.insert(format!("{}|{path}", a.user), bytes_of(&a.user, path));
+        }
+    }
+    let unused = Peer {
+        per_tick: FAST,
+        overwrite: false,
+        reported: None,
+        settles: Duration::ZERO,
+    };
+    let fake = Fake::start_peers(files, unused, answers)
+        .await
+        .map_err(|e| Error::internal(e.to_string()))?;
+    let db = lull_core::db::Db::memory()?;
+    db.migrate(&crate::MIGRATIONS)?;
+    let bus = Bus::new();
+    let cache = Cache::new(db.clone(), Services::new(bus.clone()), fake.root.clone(), u64::MAX / 2);
+    let peers = Peers::load(db.clone()).await?;
+    let preferred = ["flac", "mp3", "opus", "ogg", "m4a"].map(String::from).to_vec();
+    let sources = Sources::new(peers.clone(), preferred);
+    let searches = Searches::new(fake.slskd.clone(), bus.clone(), db, sources.clone());
+    let fetcher = Fetcher::new(
+        fake.slskd.clone(),
+        Arc::new(RwLock::new(fake.layout.clone())),
+        cache,
+        peers,
+        sources,
+        searches,
+        bus,
+        Current::from(rules),
+        Arc::new(NoYoutube),
+    );
+    Ok(Hub { fake, fetcher })
+}
+
+/// Plays the song and waits for its first byte; how long that took from the play, or None by
+/// `within`.
+async fn first_byte(h: &Hub, within: Duration) -> Result<(Arc<Fetch>, Option<Duration>)> {
+    let opened = Instant::now();
+    let f = h.fetcher.play(track(), None).await?;
+    while !f.now().ranges.has(0) {
+        if opened.elapsed() > within {
+            return Ok((f, None));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Ok((f, Some(opened.elapsed())))
+}
+
+#[tokio::test]
+async fn a_peer_that_sent_nothing_is_not_asked_for_its_other_copies() -> Result<()> {
+    let h = hub(
+        Rules::default(),
+        vec![
+            peer("silent", Behaviour::Silent, 9.0, &[on("Album"), on("Best Of")]),
+            peer("fast", Behaviour::Sends(FAST), 1.0, &[on("Album")]),
+        ],
+    )
+    .await?;
+    let (_f, at) = first_byte(&h, Duration::from_secs(20)).await?;
+    assert!(at.is_some(), "the song started");
+    assert_eq!(h.asked(), ["silent", "fast"], "the silent peer is asked once");
+    Ok(())
+}

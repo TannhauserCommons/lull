@@ -47,6 +47,8 @@ mod race;
 // Acceptance tests for ADR-0018 (the better-copy race): the verifier's, never the builder's to edit.
 #[cfg(test)]
 mod race_tests;
+#[cfg(test)]
+mod start_tests;
 
 use crate::cache::{Cache, Entry, Pin};
 use crate::files;
@@ -2437,15 +2439,17 @@ impl Fetcher {
         }
     }
 
-    /// Untried copies in the profile's order, and how many were left out for a long queue. Not
-    /// one another preset's fetch of the song is transferring (`held_elsewhere`).
+    /// Copies of peers not tried yet, in the profile's order, and how many were left out for a
+    /// long queue. Not one another preset's fetch of the song is transferring (`held_elsewhere`).
+    /// A peer that didn't deliver one copy isn't asked for its others: one that never connected
+    /// or kept us queued does the same with the next, which cost a start 6 s more each time.
     fn untried(&self, f: &Fetch, tried: &[SourceRef], rules: &Rules) -> (Vec<Ranked>, Skipped) {
         let held = self.held_elsewhere(f);
         let untried = self
             .sources
             .ordered(&f.track, rules, f.purpose)
             .into_iter()
-            .filter(|r| !tried.iter().any(|t| r.source.is(t)));
+            .filter(|r| !tried.iter().any(|t| t.user == r.source.user));
         let (copies, mut skipped) = usable(untried);
         let before = copies.len();
         let copies: Vec<Ranked> = copies
