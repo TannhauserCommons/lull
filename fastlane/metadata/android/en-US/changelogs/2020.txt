@@ -1,0 +1,8 @@
+* A song's start asks a second peer when the first is silent
+* The start timeout is a setting, 6 s by default
+* An ask let go for a hedged start's winner isn't a failed peer
+* A peer that didn't deliver isn't asked for its other copies
+* Fallback's wait counts from when the song's copies are known
+* A free slot with a long queue no longer ranks as idle
+* A double tap or double-click runs a song row once
+* Starlight's new releases show their play key on a touch screen
