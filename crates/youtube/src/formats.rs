@@ -40,8 +40,30 @@ pub struct Stream {
     /// Exact bytes; `filesize_approx` is not good enough for byte ranges.
     pub filesize: Option<u64>,
     pub protocol: Option<String>,
-    pub has_drm: Option<bool>,
+    /// Whether the stream has, or may have, DRM.
+    #[serde(default, deserialize_with = "drm")]
+    pub has_drm: bool,
     pub format_note: Option<String>,
+}
+
+/// yt-dlp's `has_drm` is `true`, `false` or `"maybe"`: an HLS stream that yt-dlp flags as
+/// possibly DRM-protected and would test-download first. lull can't test it, so it treats
+/// "maybe" as DRM.
+fn drm<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw {
+        Known(bool),
+        Word(String),
+    }
+    match Option::<Raw>::deserialize(d)? {
+        None => Ok(false),
+        Some(Raw::Known(drm)) => Ok(drm),
+        Some(Raw::Word(word)) if word == "maybe" => Ok(true),
+        Some(Raw::Word(word)) => Err(serde::de::Error::custom(format!(
+            "has_drm is {word:?}, expected true, false or \"maybe\""
+        ))),
+    }
 }
 
 /// The stream picked: its copy and exact size.
@@ -99,7 +121,7 @@ fn usable(s: &Stream) -> bool {
         && s.acodec.as_deref().is_some_and(|a| a != "none")
         && s.protocol.as_deref() == Some("https")
         && s.filesize.is_some_and(|n| n > 0)
-        && s.has_drm != Some(true)
+        && !s.has_drm
         && !s.format_id.ends_with("-drc")
         && !s.format_id.is_empty()
         && s.format_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
@@ -131,7 +153,7 @@ mod tests {
             abr: Some(abr),
             filesize: Some(size),
             protocol: Some("https".into()),
-            has_drm: Some(false),
+            has_drm: false,
             format_note: None,
         }
     }
@@ -212,8 +234,30 @@ mod tests {
         assert_eq!(choose(&i, Want::Stream { max_kbps: 0 }, Format::Opus), None);
         let mut i = info();
         for s in &mut i.formats {
-            s.has_drm = Some(true);
+            s.has_drm = true;
         }
         assert_eq!(choose(&i, Want::Save, Format::Aac), None);
+    }
+
+    /// yt-dlp marks HLS streams it suspects of DRM `"maybe"`: the upload is still read, that
+    /// stream is not taken, and a value yt-dlp doesn't document fails loudly.
+    #[test]
+    fn a_maybe_drm_stream_is_read_and_left_out() -> Result<(), serde_json::Error> {
+        let json = |drm: &str| {
+            format!(
+                r#"{{"id":"v","formats":[
+                {{"format_id":"141","ext":"m4a","vcodec":"none","acodec":"mp4a.40.2","abr":256,
+                  "filesize":9000000,"protocol":"https","has_drm":{drm}}},
+                {{"format_id":"140","ext":"m4a","vcodec":"none","acodec":"mp4a.40.2","abr":129.5,
+                  "filesize":5152490,"protocol":"https","has_drm":false}}]}}"#
+            )
+        };
+        let info: Info = serde_json::from_str(&json(r#""maybe""#))?;
+        let pick = choose(&info, Want::Save, Format::Aac).map(|c| c.copy.format);
+        assert_eq!(pick, Some("140".into()));
+        let info: Info = serde_json::from_str(&json("null"))?;
+        assert!(info.formats.first().is_some_and(|s| !s.has_drm));
+        assert!(serde_json::from_str::<Info>(&json(r#""perhaps""#)).is_err());
+        Ok(())
     }
 }
