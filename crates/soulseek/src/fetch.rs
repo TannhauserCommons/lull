@@ -82,7 +82,8 @@ const MEASURE_MIN: u64 = 1_000_000;
 /// A peer that hasn't accepted the request by now is skipped.
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 /// A listener's own pick (and a save's named copy) keeps today's patience: a peer may keep it
-/// queued this long. Anything lull chose itself gives way sooner (`race::FIRST_BYTE`, ADR-0018).
+/// queued this long. Anything lull chose itself gives way sooner (`Rules::first_byte_timeout`,
+/// ADR-0018).
 const PATIENT_QUEUE: Duration = Duration::from_secs(30);
 /// No new bytes for this long shows as stalled; Settings › Sources' stall timeout falls back.
 const STALL_NOTICE: Duration = Duration::from_secs(5);
@@ -118,7 +119,8 @@ const RETIRE_WAIT: Duration = Duration::from_secs(60);
 /// How long a request may wait for its first byte before the next peer is asked (ADR-0018).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Patience {
-    /// A copy lull chose (a song's start, a preload): no byte in `race::FIRST_BYTE` gives way.
+    /// A copy lull chose (a song's start, a preload): no byte within `Rules::first_byte_timeout`
+    /// gives way.
     Brisk,
     /// The listener's own pick, or a copy a save named: 20 s to accept, `PATIENT_QUEUE` queued.
     Patient,

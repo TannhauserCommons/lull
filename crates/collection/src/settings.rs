@@ -94,6 +94,8 @@ pub(crate) struct Sources {
     max_peer_queue: u32,
     /// Seconds without data before falling back to the next peer, 5-60.
     stall_timeout: u32,
+    /// Seconds a peer lull chose gets to send its first byte before the next is asked, 3-30.
+    first_byte_timeout: u32,
     /// YouTube as a second source; soulseek and youtube read it (docs/context/youtube.md).
     youtube: youtube::Settings,
     /// Switch the playing song to a better copy once one is ready (docs/context/streaming.md#better-copies).
@@ -108,6 +110,7 @@ impl Default for Sources {
             save: SaveProfile::default(),
             max_peer_queue: 20,
             stall_timeout: 15,
+            first_byte_timeout: 6,
             youtube: youtube::Settings::default(),
             switch_to_better: true,
         }
@@ -230,6 +233,11 @@ impl Prefs {
                 "sources.stallTimeout",
                 (5..=60).contains(&s.stall_timeout),
                 "5 to 60 seconds",
+            ),
+            (
+                "sources.firstByteTimeout",
+                (3..=30).contains(&s.first_byte_timeout),
+                "3 to 30 seconds",
             ),
             (
                 "sources.youtube.waitS",

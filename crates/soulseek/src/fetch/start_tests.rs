@@ -160,3 +160,27 @@ async fn a_peer_that_sent_nothing_is_not_asked_for_its_other_copies() -> Result<
     assert_eq!(h.asked(), ["silent", "fast"], "the silent peer is asked once");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_silent_peer_gives_way_after_the_listeners_start_timeout() -> Result<()> {
+    let rules = Rules {
+        first_byte_timeout: 3,
+        ..Rules::default()
+    };
+    let h = hub(
+        rules,
+        vec![
+            peer("silent", Behaviour::Silent, 9.0, &[on("Album")]),
+            peer("fast", Behaviour::Sends(FAST), 1.0, &[on("Album")]),
+        ],
+    )
+    .await?;
+    let (_f, at) = first_byte(&h, Duration::from_secs(20)).await?;
+    let at = at.map(|d| d.as_secs_f64()).unwrap_or(f64::MAX);
+    assert_eq!(h.asked().first().map(String::as_str), Some("silent"));
+    assert!(
+        at < 5.5,
+        "the song started {at:.1} s in: the 3 s timeout, not the 6 s default"
+    );
+    Ok(())
+}

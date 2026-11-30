@@ -115,7 +115,7 @@ const state = {
   settings: {
     playback: { gapless: true, crossfade: 0, normalisation: 'off', loudnessTarget: -14, volumeStep: 5, radioWhenQueueEnds: false, prefetchCount: 2 },
     sources: {
-      maxPeerQueue: 20, stallTimeout: 15,
+      maxPeerQueue: 20, stallTimeout: 15, firstByteTimeout: 6,
       presets: [
         { id: 'desktop', name: 'Desktop', stream: { below: 'playBest', maxKbps: 0, minimum: { formats: [], kbps: 192, losslessOnly: false }, pick: 'fastest' } },
         { id: 'phone', name: 'Phone', stream: { below: 'playBest', maxKbps: 320, minimum: { formats: ['m4a', 'aac', 'mp3', 'ogg', 'opus'], kbps: 192, losslessOnly: false }, pick: 'fastest' } },

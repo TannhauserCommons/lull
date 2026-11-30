@@ -1,14 +1,16 @@
 //! The better-copy race (ADR-0018): the mechanics beneath `Fetch`. Given rounds of candidate
 //! copies (a quality band each, in the order to ask), it runs up to `LANES_PER_ROUND` lanes at
-//! once, each a request to a distinct peer. A lane with no byte `FIRST_BYTE` after its request
-//! gives its place to the next candidate; one that has sent for `JUDGE_AFTER` passes when the
+//! once, each a request to a distinct peer. A lane with no byte within the first-byte timeout
+//! of its request (`Rules::first_byte_timeout`, 6 s unless the listener set another) gives its
+//! place to the next candidate; one that has sent for `JUDGE_AFTER` passes when the
 //! bytes of its last `JUDGE_WINDOW` are at least `OUTRUN` times what the song plays in that time
 //! (lull's own count, never slskd's or the peer's figure); one that has sent for `SLOW_AFTER`
 //! without passing gives way too. The first to pass wins and the others are cancelled at once,
 //! their partial files forgotten. A round asks at most `ROUND_PEERS` peers; when it fails the
 //! next (lower) round runs. When no round has a sender, one queue is kept.
 //!
-//! It knows nothing of settings: `plan.rs` reads the device's preset and hands it the rounds.
+//! Of the settings it reads only the timeouts; `plan.rs` reads the device's preset and hands it
+//! the rounds.
 //! The winner's running leg goes to `Fetcher::legs`, which carries on and never asks again.
 
 use std::collections::VecDeque;
@@ -31,8 +33,6 @@ use crate::sources::Source;
 pub(super) const LANES_PER_ROUND: usize = 3;
 /// Peers a round asks in all.
 pub(super) const ROUND_PEERS: usize = 6;
-/// A request with no byte this long after it was made gives way (queued remotely or not).
-pub(super) const FIRST_BYTE: Duration = Duration::from_secs(6);
 /// A lane is judged once it has sent this long...
 const JUDGE_AFTER: Duration = Duration::from_secs(3);
 /// ...by the bytes of its last this long.
@@ -142,7 +142,7 @@ impl Lane {
 enum LaneEnd {
     /// It outran the song, or all of it arrived.
     Passed,
-    /// No byte in `FIRST_BYTE`.
+    /// No byte within the first-byte timeout.
     Silent,
     /// It sent for `SLOW_AFTER` without passing.
     Slow,
@@ -156,7 +156,7 @@ enum LaneEnd {
 /// How a lane is held to account.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
-    /// In a round: no byte in `FIRST_BYTE` ends it.
+    /// In a round: no byte within the first-byte timeout ends it.
     Round,
     /// The kept queue: it waits for its turn as long as the song plays.
     Kept,
@@ -496,7 +496,10 @@ impl Fetcher {
             if lane.passes(now) {
                 return LaneEnd::Passed;
             }
-            if mode == Mode::Round && lane.first_byte.is_none() && now.duration_since(lane.asked) > FIRST_BYTE {
+            if mode == Mode::Round
+                && lane.first_byte.is_none()
+                && now.duration_since(lane.asked) > rules.first_byte_timeout()
+            {
                 return LaneEnd::Silent;
             }
             // The kept queue stays on as long as the song plays; a round's lane gives way.

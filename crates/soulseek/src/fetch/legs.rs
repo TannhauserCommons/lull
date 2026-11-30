@@ -15,7 +15,6 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::watch;
 
 use super::lanes::Permit;
-use super::race::FIRST_BYTE;
 use super::{
     BUFFERED, FASTER_BY, Fetch, Fetcher, MEASURE_MIN, PATIENT_QUEUE, POLL, Patience, SLOW_AFTER, SLOWER_THAN,
     STALL_NOTICE, START_TIMEOUT, Skip, Status, Stop, reason, stopped,
@@ -373,13 +372,15 @@ impl Fetcher {
                 lane.take();
             }
             // A request that isn't the listener's own gives way when no byte has come in
-            // `FIRST_BYTE`, queued or not (ADR-0018); a pick or a save keeps its patience below.
-            if patience == Patience::Brisk && leg.front == leg.start && leg.begun.elapsed() > FIRST_BYTE {
+            // the first-byte timeout, queued or not (ADR-0018); a pick or a save keeps its
+            // patience below.
+            let first_byte = rules.first_byte_timeout();
+            if patience == Patience::Brisk && leg.front == leg.start && leg.begun.elapsed() > first_byte {
                 self.end_leg(source, &mut leg, t.as_ref()).await;
                 return Err(Ok(Skip::Unavailable(format!(
                     "{} sent no byte in {} s",
                     source.user,
-                    FIRST_BYTE.as_secs()
+                    first_byte.as_secs()
                 ))));
             }
             if copy.seeks_in_one.is_none() {

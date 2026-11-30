@@ -409,6 +409,7 @@
     save: [['saveBestUpgrade', 'Save the best, upgrade later'], ['wait', 'Wait for one'], ['ask', 'Ask me']]
   };
   fmtRange['sources.stallTimeout'] = function (v) { return v + ' s'; };
+  fmtRange['sources.firstByteTimeout'] = function (v) { return v + ' s'; };
   effects['sources.save.minimum.losslessOnly'] = function (v) { $$('[data-when="save-kbps"]').forEach(function (r) { r.hidden = !!v; }); };
   effects['sources.save.autoUpgrade'] = function (v) { $$('[data-when="upgrade"]').forEach(function (r) { r.hidden = !v; }); };
   /* the streaming rows edit a source preset (screens/presets.js, App.presets: loaded with this section) */
@@ -456,6 +457,7 @@
       : html`<p class="sys-note">${icon('info', null, 'ic-16')}<span>Streaming and saving rules need a newer hub. Update lull on the server and they show up here.</span></p>`}
       ${group('peers')}
       ${row('Longest peer queue', 'Skip peers with more people waiting than this.', stepper('sources.maxPeerQueue', 'Longest peer queue', 0, 50, 5, 'waiting'))}
+      ${lookup('sources.firstByteTimeout') != null ? row('Start timeout', 'If a peer hasn\'t started sending this long after it was asked, ask the next one.', range('sources.firstByteTimeout', 'Start timeout, seconds', 3, 30, 1)) : ''}
       ${row('Stall timeout', 'If a peer stops sending for this long, switch to the next copy.', range('sources.stallTimeout', 'Stall timeout, seconds', 5, 60, 5))}
       ${lookup('sources.switchToBetter') != null ? switchRow('sources.switchToBetter', 'Switch to a better copy while a song plays',
         'When a song starts on a lesser copy (from YouTube, below your minimum, or a slower peer after one failed), the server keeps fetching the best one. Once it is ready, the song moves over to it at a quiet moment, lined up so you don\'t hear a jump. If the two can\'t be lined up, the better copy plays from the next play instead.') : ''}
