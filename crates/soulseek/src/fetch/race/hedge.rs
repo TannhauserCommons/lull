@@ -1,6 +1,6 @@
 //! A song's start, hedged (ADR-0019): the copy chosen is asked as ever, and while no peer has
-//! sent a byte, the next copy that passes the streaming minimum is asked every `HEDGE_AFTER`, up
-//! to `IN_FLIGHT` at once, each from a distinct peer. The first byte wins: the other asks are
+//! sent a byte, the next copy that passes the streaming minimum is asked `HEDGE_AFTER` after the
+//! latest request went out, up to `IN_FLIGHT` at once, each from a distinct peer. The first byte wins: the other asks are
 //! cancelled at once (a sending one counts against its peer's day, `lanes.rs`), and the winner's
 //! running leg goes to `Fetcher::legs`, as the race's does. Each ask keeps the first-byte timeout.
 
@@ -23,6 +23,11 @@ const HEDGE_AFTER: Duration = Duration::from_secs(2);
 /// Asks at once, across the start.
 const IN_FLIGHT: usize = 3;
 
+/// The asks' requests so far: how many were made or refused, and when the latest was made. The
+/// next hedge counts from a request slskd made, not from the moment lull chose the copy (making
+/// room and opening the file come first).
+type Requests = watch::Sender<(usize, Option<tokio::time::Instant>)>;
+
 /// How one ask ended.
 enum Asked {
     /// Its first byte came.
@@ -35,8 +40,9 @@ enum Asked {
 
 impl Fetcher {
     /// Starts the song on `first` (claimed), hedged with the next copies while none sends.
-    /// Every peer asked joins `tried`, each ask counts in `asks`. None: every ask gave way,
-    /// each recorded in the fetch's failed peers.
+    /// Every peer asked joins `tried`. Each ask counts in `asks`, except one let go because
+    /// another sent first: it didn't fail, so it leaves the song its fallbacks. None: every ask
+    /// gave way, each recorded in the fetch's failed peers.
     pub(in super::super) async fn hedge(
         &self,
         f: &Fetch,
@@ -49,6 +55,8 @@ impl Fetcher {
         let began = Instant::now();
         let counts = Counts::default();
         let (over, _) = watch::channel(false);
+        let (requests, mut requested) = watch::channel((0, None));
+        let mut dispatched = 1;
         let mut asking = vec![first.clone()];
         self.show_asking(f, &asking, true);
         let mut flying = FuturesUnordered::new();
@@ -60,11 +68,14 @@ impl Fetcher {
             over.subscribe(),
             stop.clone(),
             &counts,
+            &requests,
         ));
-        let mut hedge_at = tokio::time::Instant::now() + HEDGE_AFTER;
         let mut won: Option<Box<Lane>> = None;
         let mut error: Option<Stop> = None;
         loop {
+            let (settled, latest) = *requested.borrow_and_update();
+            // Every ask sent has its request made (or refused) before the next is considered.
+            let hedge_at = latest.filter(|_| settled == dispatched).map(|at| at + HEDGE_AFTER);
             let may_hedge = won.is_none() && error.is_none() && flying.len() < IN_FLIGHT && *asks < MAX_ATTEMPTS;
             tokio::select! {
                 done = flying.next() => match done {
@@ -84,21 +95,26 @@ impl Fetcher {
                         });
                         self.show_asking(f, &asking, false);
                     }
-                    Some(Ok(Asked::Over)) => {}
+                    Some(Ok(Asked::Over)) => *asks = asks.saturating_sub(1),
                     Some(Err(stop)) => {
                         error.get_or_insert(stop);
                         over.send_replace(true);
                     }
                 },
-                () = tokio::time::sleep_until(hedge_at), if may_hedge => {
-                    hedge_at = tokio::time::Instant::now() + HEDGE_AFTER;
-                    if let Some((source, claim)) = self.hedge_candidate(f, tried) {
-                        tried.push(source.source_ref());
-                        *asks += 1;
-                        asking.push(source.clone());
-                        self.show_asking(f, &asking, false);
-                        let (hedge_over, hedge_stop) = (over.subscribe(), stop.clone());
-                        flying.push(self.ask_peer(f, source, claim, Priority::Hedge, hedge_over, hedge_stop, &counts));
+                _ = requested.changed() => {}
+                () = sleep_until(hedge_at), if may_hedge => {
+                    match self.hedge_candidate(f, tried) {
+                        Some((source, claim)) => {
+                            tried.push(source.source_ref());
+                            *asks += 1;
+                            dispatched += 1;
+                            asking.push(source.clone());
+                            self.show_asking(f, &asking, false);
+                            let (hedge_over, hedge_stop) = (over.subscribe(), stop.clone());
+                            flying.push(self.ask_peer(f, source, claim, Priority::Hedge, hedge_over, hedge_stop, &counts, &requests));
+                        }
+                        // None to hedge with now: look again in a while (a search may add some).
+                        None => requests.send_modify(|(_, at)| *at = Some(tokio::time::Instant::now())),
                     }
                 }
             }
@@ -134,6 +150,7 @@ impl Fetcher {
         mut over: watch::Receiver<bool>,
         mut stop: watch::Receiver<bool>,
         counts: &Counts,
+        requests: &Requests,
     ) -> Result<Asked, Stop> {
         let permit = tokio::select! {
             permit = self.lanes.acquire(priority) => permit,
@@ -141,7 +158,14 @@ impl Fetcher {
             () = stopped(&mut stop) => return Err(Stop::Cancelled),
         };
         let user = source.user.clone();
-        let mut lane = match self.open_lane(f, source.clone(), claim, permit).await {
+        let opened = self.open_lane(f, source.clone(), claim, permit).await;
+        requests.send_modify(|(settled, at)| {
+            *settled += 1;
+            if opened.is_ok() {
+                *at = Some(tokio::time::Instant::now());
+            }
+        });
+        let mut lane = match opened {
             Ok(lane) => lane,
             Err(Skipped::Peer(why)) => return Ok(Asked::Gave(Box::new(source), format!("{user}: {why}"))),
             Err(Skipped::Race(stop)) => return Err(stop),
@@ -210,5 +234,13 @@ impl Fetcher {
             p.status = Status::Queued;
             p.queue_pos = None;
         });
+    }
+}
+
+/// Sleeps until `at`; with none, for ever.
+async fn sleep_until(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }
