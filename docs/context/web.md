@@ -799,7 +799,8 @@ at the size they are drawn, below), so it never fades in twice. Opened from:
 - the player bar's cover and the Now column's (`ui.coverZoom(trackId)`, an expand button inside `.cover-zoom`, shown
   on hover and keyboard focus; hidden on touch screens, which have no hover);
 - "View cover" (`App.coverItem(kind, id)`) in the player's "…" (Now Playing's too) and every song, album and playlist
-  menu, so also by right-click. A song row's cover keeps its click for the row (select, double-click to play).
+  menu, so also by right-click. A song row's cover keeps its click for the row (select, double-click
+  to play; a tap on a touch screen plays).
 
 ## Imports
 
@@ -842,6 +843,11 @@ fields and selected text keep the browser's menu (copy, paste), and so does ever
 reaches from the last one picked, and Shift with Up or Down does the same from the keyboard. With more than one
 selected, the row's "…" and right-click open `App.itemMenus.songs(ids, anchor)` (play next, queue, add to playlist,
 save, like, download) and dragging carries them all; `App.selectedIds(row)` is the list.
+
+**Running a row.** A row does what its title button does (`activateRow`, app.js section 11): a song list's plays the
+song in the list's order, the queue's jumps to it. A double-click runs it, and so does a tap on a touch screen, which
+has no double-click, Ctrl or Shift: a tap never selects there, and a long press opens the menu. Enter runs it from the
+keyboard.
 
 ## Adding to playlists
 

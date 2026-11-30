@@ -718,20 +718,16 @@
     App.announce(t.title + ' plays next');
   }
   App.on('row:delete', function (d) { if (d.row.closest('.now-q')) removeRow(+d.row.getAttribute('data-qi')); });
-  /* The queue's rows (the panel's and Now Playing's up-next preview) act on the queue itself, so these capture handlers
-     answer before the generic list ones, which would replace the queue (double-click, Enter) or add a copy (Shift+Enter).
-     Enter or a double-click jumps to the song, Shift+Enter moves it to play next. */
+  /* The queue's rows (the panel's and Now Playing's up-next preview) act on the queue itself, so this capture handler
+     answers before the generic list one, which would replace the queue (Enter) or add a copy (Shift+Enter). Enter jumps
+     to the song, Shift+Enter moves it to play next; a double-click or a tap runs the row's title (now-q-jump, app.js
+     activateRow). */
   document.addEventListener('keydown', function (e) {
     var row = e.target.closest && e.target.closest('.now-q__row');
     if (!row || e.target !== row || e.key !== 'Enter') return;
     e.preventDefault(); e.stopPropagation();
     var qi = +row.getAttribute('data-qi');
     if (e.shiftKey) playNextRow(qi); else jumpTo(qi);
-  }, true);
-  document.addEventListener('dblclick', function (e) {
-    var row = e.target.closest && e.target.closest('.now-q__row');
-    if (!row || e.target.closest('button, a')) return;
-    e.stopPropagation(); jumpTo(+row.getAttribute('data-qi'));
   }, true);
   /* drag to reorder inside the queue, with pointer events rather than native drag and drop: the row follows the
      pointer and the rows it passes slide out of its way, all by transforms, so nothing is laid out again until the
