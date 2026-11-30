@@ -165,6 +165,9 @@ pub struct Progress {
     pub path: Option<PathBuf>,
     pub error: Option<String>,
     pub failed_peers: Vec<FailedPeer>,
+    /// The peers a song's start has asked that haven't sent yet, the first asked first
+    /// (ADR-0019): `source` is the first of them.
+    pub asking: Vec<String>,
     pub peers_found: usize,
     /// The source doesn't pass the streaming minimum (`playBest`, or the listener's pick).
     pub below: bool,
@@ -198,6 +201,7 @@ impl Progress {
             path: None,
             error: None,
             failed_peers: Vec::new(),
+            asking: Vec::new(),
             peers_found: 0,
             below: false,
             choices: Vec::new(),
@@ -2264,20 +2268,40 @@ impl Fetcher {
             false => Patience::Patient,
         };
         let mut tried: Vec<SourceRef> = Vec::new();
-        for _ in 0..MAX_ATTEMPTS {
-            let next = self.next_source(f, pick.as_ref(), &tried, &mut stop).await?;
+        // Peers asked: a hedged start asks several in one go (ADR-0019).
+        let mut asks = 0;
+        while asks < MAX_ATTEMPTS {
+            let mut next = self.next_source(f, pick.as_ref(), &tried, &mut stop).await?;
             tried.push(next.source_ref());
+            asks += 1;
             // A copy a race (or another fetch's start) holds is not taken: the claim is kept for
             // the whole transfer, so no lane rewrites or deletes the file this fetch plays. The
             // listener's own pick and a save's named copy are theirs and go ahead regardless.
-            let claim = self.lanes.claim(&next.user, &next.path);
+            let mut claim = self.lanes.claim(&next.user, &next.path);
             if claim.is_none() && patience == Patience::Brisk && !youtube::is_youtube(&next.source_ref()) {
                 tracing::debug!(peer = %next.user, "a copy another fetch holds is passed over");
                 continue;
             }
+            // A song's start asks a second peer while the first is silent (ADR-0019); what sends
+            // first carries on below as the copy.
+            let mut started = None;
+            if self.hedges(f, patience, &next).await
+                && let Some(claimed) = claim.take()
+            {
+                match self
+                    .hedge(f, next.clone(), claimed, &mut tried, &mut asks, &mut stop)
+                    .await?
+                {
+                    Some(winner) => {
+                        next = winner.source;
+                        started = Some(winner.started);
+                    }
+                    None => continue,
+                }
+            }
             // Counted across sources (YouTube included): a reader of an older attempt has the
-            // wrong file.
-            let attempt = f.now().attempt + 1;
+            // wrong file. A hedged start counted its own when it began.
+            let attempt = f.now().attempt + u32::from(started.is_none());
             // A copy named for this fetch (the listener's pick, a save's) is kept however slow;
             // otherwise the fastest copy left is what a slow one could give way to.
             let faster = match pick {
@@ -2296,15 +2320,17 @@ impl Fetcher {
                     Ok(path) => Ok(path),
                 }
             } else {
-                // The request is a lane of the hub's budget until its first byte (saves aside).
+                // The request is a lane of the hub's budget until its first byte (saves aside); a
+                // hedged start's winner has sent.
                 let lane = match f.purpose {
+                    _ if started.is_some() => None,
                     Purpose::Stream => Some(tokio::select! {
                         lane = self.lanes.acquire(priority_of(f)) => lane,
                         () = stopped(&mut stop) => return Err(Stop::Cancelled),
                     }),
                     Purpose::Save => None,
                 };
-                self.legs(f, attempt, &next, faster, patience, None, lane, &mut stop)
+                self.legs(f, attempt, &next, faster, patience, started, lane, &mut stop)
                     .await
             };
             drop(claim);
@@ -2334,6 +2360,17 @@ impl Fetcher {
         Err(Stop::Failed(format!(
             "{MAX_ATTEMPTS} peers tried, none delivered the song"
         )))
+    }
+
+    /// Whether the start on `next` is hedged (ADR-0019): a playing song's start on a copy lull
+    /// chose, from a peer. Not a preload or a side fetch (nobody waits on them), nor a copy whose
+    /// first bytes are already here from an earlier fetch: it plays them at once.
+    async fn hedges(&self, f: &Fetch, patience: Patience, next: &Source) -> bool {
+        if patience != Patience::Brisk || priority_of(f) != Priority::Start || youtube::is_youtube(&next.source_ref()) {
+            return false;
+        }
+        let partial = self.cache.partial(&f.track.id, &next.source_ref()).await;
+        !partial.is_ok_and(|e| e.and_then(|e| e.ranges).is_some_and(|r| r.has(0)))
     }
 
     /// The listener's pick first, then the first untried copy in the profile's order that
@@ -2761,9 +2798,10 @@ async fn too_slow(mut progress: watch::Receiver<Progress>, wait: Option<Duration
 /// copies found that none of which passes the streaming minimum (`keepLooking` still searching).
 fn too_slow_why(at: &Progress, wait: Duration) -> String {
     let s = wait.as_secs();
-    let asking = at.source.as_ref().filter(|_| at.status == Status::Queued);
+    let queued = at.source.as_ref().filter(|_| at.status == Status::Queued);
     let mut peers: Vec<&str> = at.failed_peers.iter().map(|p| p.peer.as_str()).collect();
-    peers.extend(asking.map(|s| s.user.as_str()));
+    peers.extend(queued.map(|s| s.user.as_str()));
+    peers.extend(at.asking.iter().map(String::as_str));
     peers.sort_unstable();
     peers.dedup();
     match peers.len() {

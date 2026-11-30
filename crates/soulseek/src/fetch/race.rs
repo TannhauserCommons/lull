@@ -29,6 +29,8 @@ use super::{Fetch, Fetcher, OUTRUN, POLL, SLOW_AFTER, Stop, reason, stopped};
 use crate::slskd::{Phase, Transfer};
 use crate::sources::Source;
 
+mod hedge;
+
 /// Lanes a round runs at once.
 pub(super) const LANES_PER_ROUND: usize = 3;
 /// Peers a round asks in all.
@@ -126,6 +128,25 @@ impl Lane {
         got as f64 >= OUTRUN * self.needs * JUDGE_WINDOW.as_secs_f64()
     }
 
+    /// The lane as the copy that won, its leg running, for `legs` to carry on.
+    fn winner(self) -> Winner {
+        let Lane {
+            source,
+            copy,
+            leg,
+            claim,
+            ..
+        } = self;
+        Winner {
+            source,
+            started: Started {
+                copy,
+                leg: Some(leg),
+                claim: Some(claim),
+            },
+        }
+    }
+
     fn sending_for(&self, now: Instant) -> Option<Duration> {
         self.first_byte.map(|at| now.duration_since(at))
     }
@@ -140,7 +161,7 @@ impl Lane {
 
 /// How a lane ended.
 enum LaneEnd {
-    /// It outran the song, or all of it arrived.
+    /// It outran the song, or all of it arrived (a start's: its first byte came).
     Passed,
     /// No byte within the first-byte timeout.
     Silent,
@@ -160,6 +181,8 @@ enum Mode {
     Round,
     /// The kept queue: it waits for its turn as long as the song plays.
     Kept,
+    /// A song's start (`hedge`): its first byte wins; none within the first-byte timeout ends it.
+    Hedge,
 }
 
 struct Ctx<'a> {
@@ -250,19 +273,7 @@ impl Fetcher {
                     self.cancel_lane(*lane, &counts, true).await;
                 }
                 done(report, &counts, won_at, Some(lane.source.user.clone()));
-                let Lane {
-                    source,
-                    copy,
-                    leg,
-                    claim,
-                    ..
-                } = lane;
-                let started = Started {
-                    copy,
-                    leg: Some(leg),
-                    claim: Some(claim),
-                };
-                Ok(Raced::Won(Box::new(Winner { source, started })))
+                Ok(Raced::Won(Box::new(lane.winner())))
             }
             Ok(None) => {
                 done(report, &counts, None, None);
@@ -476,6 +487,9 @@ impl Fetcher {
                 if mode == Mode::Kept {
                     f.keeps_running.store(true, Ordering::Relaxed);
                 }
+                if mode == Mode::Hedge {
+                    return LaneEnd::Passed;
+                }
             }
             if lane.polled.elapsed() >= POLL {
                 lane.polled = now;
@@ -496,7 +510,7 @@ impl Fetcher {
             if lane.passes(now) {
                 return LaneEnd::Passed;
             }
-            if mode == Mode::Round
+            if mode != Mode::Kept
                 && lane.first_byte.is_none()
                 && now.duration_since(lane.asked) > rules.first_byte_timeout()
             {
@@ -547,23 +561,7 @@ impl Fetcher {
         let (_hold, mut over) = watch::channel(false);
         let counts = Counts::default();
         match self.tend(f, &mut lane, Mode::Kept, &mut over, stop).await {
-            LaneEnd::Passed => {
-                let Lane {
-                    source,
-                    copy,
-                    leg,
-                    claim,
-                    ..
-                } = lane;
-                Ok(Winner {
-                    source,
-                    started: Started {
-                        copy,
-                        leg: Some(leg),
-                        claim: Some(claim),
-                    },
-                })
-            }
+            LaneEnd::Passed => Ok(lane.winner()),
             LaneEnd::Failed(why) => {
                 self.cancel_lane(lane, &counts, false).await;
                 Err(Stop::Failed(why))
