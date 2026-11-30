@@ -847,7 +847,10 @@ save, like, download) and dragging carries them all; `App.selectedIds(row)` is t
 **Running a row.** A row does what its title button does (`activateRow`, app.js section 11): a song list's plays the
 song in the list's order, the queue's jumps to it. A double-click runs it, and so does a tap on a touch screen, which
 has no double-click, Ctrl or Shift: a tap never selects there, and a long press opens the menu. Enter runs it from the
-keyboard.
+keyboard. A row runs once per press: a mouse's second click (the platform's click count) and, by touch, a tap inside the
+row a tap ran within a double tap's time (300 ms, Android's; WebKit on a phone counts no taps) do nothing. Run again, a
+song list's would end the song it started as a skip and build the queue anew, and the queue's would start the song that
+slid into the place of the one it jumped to. A tap on another row is the next choice and runs.
 
 ## Adding to playlists
 

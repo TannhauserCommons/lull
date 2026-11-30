@@ -1,6 +1,6 @@
 // lull on a phone, by touch (projects `mobile` and `mobile-webkit`): the controls of the phone's own chrome are big
 // enough for a thumb (Apple's 44x44 pt), Now Playing's play key is whole and on top, the Search tab is ready to type in,
-// a row's menu opens without a mouse (its "…" visible, and a held touch), a tap on a row plays it, nothing waits for a
+// a row's menu opens without a mouse (its "…" visible, and a held touch), a tap on a row plays it (a double tap once), nothing waits for a
 // hover a phone never sends nor hides from one while taking its taps, axe finds nothing new at the phone's width, a
 // note never lands on Now Playing's transport, and the header's Back returns to the page before, where it was, without ever leaving lull. A test marked fixme('Mnn: ...') is a known problem by its id in the mobile audit; its fix removes the mark.
 // docs/context/quality.md#ui-gates.
@@ -152,13 +152,27 @@ async function invisibleTargets() {
   return [...new Set(out)];
 }
 
+/* Two taps on the same spot within a double tap's time are one press (app.js, a row runs once per press). The page's
+   clock is held, so taps meant as one fall within that time however long the machine takes between them, and moved on
+   before a tap meant as a person's next */
+async function holdClock(page) {
+  const t = await page.evaluate(() => Date.now());
+  await page.clock.setFixedTime(t);
+  return (ms) => page.clock.setFixedTime(t + ms);
+}
+const middle = async (loc) => { const b = await loc.boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
+const playingId = (page) => page.evaluate(() => App.player.currentId());
+const entries = (page) => page.evaluate(() => App.player.state.queue.map((q) => q.uid).join());
+
 /* a phone has no double-click, Ctrl or Shift: a tap on a song row runs it, as a double-click does with a mouse, and
    selects nothing. A listener's report (2026-11): a tap on a playlist song's cover only outlined the row */
 test('a tap on a song row plays it in its list, from its cover or its edge', async ({ page }) => {
   await open(page, `/playlist/${ids.playlist}`);
   const rows = page.locator('#view .trow[data-track-id]');
+  const later = await holdClock(page);
   for (const [n, where] of [[2, 'cover'], [3, 'edge']]) {
     const row = rows.nth(n), id = await row.getAttribute('data-track-id');
+    await later(n * 1000);   // each tap a person's own, never a double tap's second on the spot the first one ran
     await row.evaluate((el) => el.scrollIntoView({ block: 'center' }));   // clear of the player bar and tab bar
     if (where === 'cover') await row.locator('.trow__art').tap();
     else {
@@ -182,6 +196,42 @@ test('a tap on a queue row jumps to it, from its cover', async ({ page }) => {
   await row.locator('.trow__art').tap();
   await expect.poll(() => page.evaluate(() => App.player.currentId())).toBe(id);
   expect(await page.evaluate(() => App.player.state.queue.length), 'the same queue').toBe(length);
+});
+
+/* a row runs once per press: a double tap's second tap lands where the first one ran. In a list it would end the song it
+   started as a skip and build the queue anew; in the queue, where the song has moved to the top, it would start the song
+   that slid under the finger */
+test('a double tap on a song row plays it once, and a tap on another row then plays that one', async ({ page }) => {
+  await open(page, `/playlist/${ids.playlist}`);
+  const rows = page.locator('#view .trow[data-track-id]');
+  await rows.nth(2).evaluate((el) => el.scrollIntoView({ block: 'center' }));   // clear of the player bar and tab bar
+  const [first, next] = [rows.nth(2), rows.nth(3)];
+  const id = await first.getAttribute('data-track-id'), nextId = await next.getAttribute('data-track-id');
+  await holdClock(page);
+  const at = await middle(first.locator('.trow__art'));
+  await page.touchscreen.tap(at.x, at.y);
+  await expect.poll(() => playingId(page)).toBe(id);
+  const queue = await entries(page);
+  await page.touchscreen.tap(at.x, at.y);
+  expect(await entries(page), 'the same play of the same queue, not a skip and a new one').toBe(queue);
+  await next.locator('.trow__art').tap();
+  await expect.poll(() => playingId(page), 'a tap on the next row at once is a choice of its own').toBe(nextId);
+});
+
+test('a double tap on a queue row jumps to it, and a tap there after a double tap\'s time plays the song now there', async ({ page }) => {
+  await withSong(page, 'lull', '/now?tab=queue');
+  const later = await holdClock(page);
+  const row = page.locator('#view .now-q__row[data-sortable]').nth(2), id = await row.getAttribute('data-track-id');
+  const at = await middle(row.locator('.trow__art'));
+  await page.touchscreen.tap(at.x, at.y);
+  await expect.poll(() => playingId(page)).toBe(id);
+  await page.touchscreen.tap(at.x, at.y);
+  expect(await playingId(page), 'the second tap is the same press, not one on the song that took the row\'s place').toBe(id);
+  await later(1000);
+  const there = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y).closest('.now-q__row').getAttribute('data-track-id'), at);
+  expect(there, 'another song is under the finger').not.toBe(id);
+  await page.touchscreen.tap(at.x, at.y);
+  await expect.poll(() => playingId(page)).toBe(there);
 });
 
 /* the Search tab readies the field for typing: the keyboard's stand-in gone, the words typed reaching it, and pressed

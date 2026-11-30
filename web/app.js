@@ -4689,7 +4689,7 @@
     if (touching) activateRow(r);
     else selectRows(r, e.shiftKey ? 'range' : e.ctrlKey || e.metaKey ? 'add' : 'one');
   });
-  // a touch's double tap (Android sends dblclick for one) has already run the row with each of its taps
+  // a touch's double tap (Android sends dblclick for one) has run the row with its first tap
   document.addEventListener('dblclick', function (e) {
     var r = e.target.closest('.trow[data-track-id]'); if (!r || touching || e.target.closest('button, a')) return;
     activateRow(r);
@@ -4702,6 +4702,23 @@
     if (!fn) { console.warn('No action registered for', title.getAttribute('data-act')); return; }
     fn(title);
   }
+  /* A row runs once per press. The second tap of a double tap, or the second click of a double-click on a title, lands
+     where a row has just run: run again, it would end the song it started as a skip (a mark against it in taste) and
+     build its queue anew, and in the queue, where that song has moved to the top, it would start whichever song slid
+     under the finger. So a press on a row's own surface or its title does nothing when it is a second: with a mouse,
+     when the platform counts it so (detail, at the person's own double-click speed); by touch, when it lands inside the
+     row a tap ran within a double tap's time, since WebKit on a phone counts no taps. A tap on another row is the next
+     choice. */
+  var TAP_AGAIN_MS = 300, tapRan = null;     // Android's double-tap timeout (ViewConfiguration.DOUBLE_TAP_TIMEOUT)
+  document.addEventListener('click', function (e) {
+    var r = e.target.closest && e.target.closest('.trow[data-track-id]'); if (!r) return;
+    var key = e.target.closest('button, a, input');
+    if (key && !key.classList.contains('trow__title')) return;      // its other keys: Like, the "…", the artist
+    var again = touching ? tapRan && Date.now() - tapRan.at < TAP_AGAIN_MS && inside(tapRan.box, e) : e.detail > 1;
+    if (again) { e.stopPropagation(); e.preventDefault(); return; }
+    if (touching) tapRan = { at: Date.now(), box: r.getBoundingClientRect() };
+  }, true);
+  function inside(box, e) { return e.clientX >= box.left && e.clientX < box.right && e.clientY >= box.top && e.clientY < box.bottom; }
 
   /* =====================================================================
      12. Keyboard shortcuts (ignored while typing; disabled inside the Webamp stage)
