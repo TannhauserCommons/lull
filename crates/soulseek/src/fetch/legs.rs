@@ -587,7 +587,7 @@ impl Fetcher {
     }
 
     /// Another peer with the same file the copy can come from (ADR-0014, Which peer): the same
-    /// size and kind, a free slot in its search answer, no stall on record, not tried for this copy.
+    /// size and kind, a free slot and no queue in its search answer, no stall on record, not tried for this copy.
     fn other_peer(&self, f: &Fetch, source: &Source, copy: &Copy) -> Option<Source> {
         let rules = self.rules_of(f);
         self.sources
@@ -596,7 +596,7 @@ impl Fetcher {
             .filter(|r| {
                 r.peer != source.user
                     && r.size_bytes == source.size
-                    && r.free_slot
+                    && r.source.starts_promptly()
                     && !r.stalled_before
                     && !copy.shunned.contains(&r.peer)
             })
@@ -740,9 +740,9 @@ impl Fetcher {
     }
 
     /// The same peer may be asked to start over elsewhere: legs may, the peer said it had a free
-    /// slot, and no leg of this copy has waited in its queue.
+    /// slot and no queue, and no leg of this copy has waited in its queue.
     fn jumps_allowed(&self, source: &Source, copy: &Copy) -> bool {
-        self.seeks_ahead(copy) && source.free_slot && !copy.queued
+        self.seeks_ahead(copy) && source.starts_promptly() && !copy.queued
     }
 
     /// Stops a leg in slskd and removes its record and its file: what it brought is in lull's.

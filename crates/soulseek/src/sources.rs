@@ -83,6 +83,12 @@ impl Source {
         }
     }
 
+    /// A free slot and nobody waiting: the only peer a request is expected to start at at once.
+    /// A free slot beside a queue is a claim from one moment that the queue contradicts.
+    pub fn starts_promptly(&self) -> bool {
+        self.free_slot && self.queue == 0
+    }
+
     /// Busy, with more people waiting than the listener allows: never picked automatically.
     pub fn queue_too_long(&self, max: u32) -> bool {
         !self.free_slot && self.queue > max

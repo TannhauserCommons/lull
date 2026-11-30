@@ -142,7 +142,7 @@ The score runs from 0 to 100 and is the sum of four factors (`rank.rs`):
 | format | Up to 40 by position in `LULL_PREFERRED_FORMATS`, minus 8 per step down. Lossy formats are scaled by bitrate over 320 kbps; hi-res lossless takes ×0.95. A format not in the list gets 0. |
 | speed | Up to 30, full at 3.3 MB/s, by the rate lull expects (below) |
 | slot | 15 with a free upload slot, else 4 |
-| queue | 15 with a free slot, else 15 − 2 × queue length |
+| queue | 15 − 2 × queue length, for a free slot too (a free slot with an empty queue earns the full 15) |
 
 A peer that stalled on lull in the last 7 days loses 25 points (`factors.stalled`) and is flagged `stalledBefore`; a finished transfer from it clears the record. `preferred` marks the first preferred format.
 
