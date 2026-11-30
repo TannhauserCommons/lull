@@ -4666,7 +4666,8 @@
   });
   /* selecting rows: a click selects one, Ctrl (Cmd on a Mac) adds or drops one, Shift reaches from the last one
      picked; Shift with Up or Down does the same from the keyboard. The "…", a right-click and dragging then act on all
-     of them (App.selectedIds) */
+     of them (App.selectedIds). A touch screen has no Ctrl, Shift or double-click, so a tap there runs the row instead
+     (activateRow), and a long press opens its menu */
   var selFrom = null;
   function selectRows(row, how) {
     var rows = $$('.trow[data-track-id]', row.parentElement);
@@ -4685,13 +4686,22 @@
   document.addEventListener('click', function (e) {
     var r = e.target.closest && e.target.closest('.trow[data-track-id]');
     if (!r || e.target.closest('button, a, input')) return;
-    selectRows(r, e.shiftKey ? 'range' : e.ctrlKey || e.metaKey ? 'add' : 'one');
+    if (touching) activateRow(r);
+    else selectRows(r, e.shiftKey ? 'range' : e.ctrlKey || e.metaKey ? 'add' : 'one');
   });
-  // double-click a row plays it
+  // a touch's double tap (Android sends dblclick for one) has already run the row with each of its taps
   document.addEventListener('dblclick', function (e) {
-    var r = e.target.closest('.trow[data-track-id]'); if (!r || e.target.closest('button, a')) return;
-    playRow(r.getAttribute('data-track-id'), r);
+    var r = e.target.closest('.trow[data-track-id]'); if (!r || touching || e.target.closest('button, a')) return;
+    activateRow(r);
   });
+  /* a row does what its title does, which each list names: a song list's plays the song in the list's order, the
+     queue's jumps to it */
+  function activateRow(r) {
+    var title = $('.trow__title[data-act]', r); if (!title) return;
+    var fn = actions[title.getAttribute('data-act')];
+    if (!fn) { console.warn('No action registered for', title.getAttribute('data-act')); return; }
+    fn(title);
+  }
 
   /* =====================================================================
      12. Keyboard shortcuts (ignored while typing; disabled inside the Webamp stage)

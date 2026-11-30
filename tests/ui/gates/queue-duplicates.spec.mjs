@@ -32,10 +32,10 @@ test('a double-click on the second copy of a song in a list starts at the second
     const list = document.createElement('ol');
     list.id = 'dup-list';
     list.setAttribute('data-ids', [a, b, a].join(','));
-    list.innerHTML = [a, b, a].map((id) => `<li class="trow" data-track-id="${id}"><span>row</span></li>`).join('');
+    list.innerHTML = [a, b, a].map((id) => String(App.ui.trackRow(id))).join('');   // the app's own rows, which run their title
     document.body.append(list);
   }, [a, b]);
-  await page.locator('#dup-list li').nth(2).dblclick();
+  await page.locator('#dup-list li').nth(2).dblclick({ position: { x: 3, y: 20 } });   // the row's own padding, not its title
   expect(await at(page)).toEqual({ i: 2, n: 3 });
 });
 

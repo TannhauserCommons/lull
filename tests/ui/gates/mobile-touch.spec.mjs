@@ -1,8 +1,8 @@
 // lull on a phone, by touch (projects `mobile` and `mobile-webkit`): the controls of the phone's own chrome are big
 // enough for a thumb (Apple's 44x44 pt), Now Playing's play key is whole and on top, the Search tab is ready to type in,
-// a row's menu opens without a mouse (its "…" visible, and a held touch), nothing waits for a hover a phone never
-// sends, axe finds nothing new at the phone's width, a note never lands on Now Playing's transport, and the header's
-// Back returns to the page before, where it was, without ever leaving lull. A test marked fixme('Mnn: ...') is a known problem by its id in the mobile audit; its fix removes the mark.
+// a row's menu opens without a mouse (its "…" visible, and a held touch), a tap on a row plays it, nothing waits for a
+// hover a phone never sends, axe finds nothing new at the phone's width, a note never lands on Now Playing's
+// transport, and the header's Back returns to the page before, where it was, without ever leaving lull. A test marked fixme('Mnn: ...') is a known problem by its id in the mobile audit; its fix removes the mark.
 // docs/context/quality.md#ui-gates.
 
 import { readFileSync } from 'node:fs';
@@ -112,6 +112,38 @@ for (const design of designs) {
     await expect(page.locator('.menu, [role="menu"]').first()).toBeVisible();
   });
 }
+
+/* a phone has no double-click, Ctrl or Shift: a tap on a song row runs it, as a double-click does with a mouse, and
+   selects nothing. A listener's report (2026-11): a tap on a playlist song's cover only outlined the row */
+test('a tap on a song row plays it in its list, from its cover or its edge', async ({ page }) => {
+  await open(page, `/playlist/${ids.playlist}`);
+  const rows = page.locator('#view .trow[data-track-id]');
+  for (const [n, where] of [[2, 'cover'], [3, 'edge']]) {
+    const row = rows.nth(n), id = await row.getAttribute('data-track-id');
+    await row.evaluate((el) => el.scrollIntoView({ block: 'center' }));   // clear of the player bar and tab bar
+    if (where === 'cover') await row.locator('.trow__art').tap();
+    else {
+      // the row's own padding, beside its cover: the row itself, no button or link in it
+      const b = await row.boundingBox(), at = { x: 3, y: b.height / 2 };
+      expect(await row.evaluate((el, p) => { const r = el.getBoundingClientRect(); return document.elementFromPoint(r.left + p.x, r.top + p.y) === el; }, at)).toBe(true);
+      await row.tap({ position: at });
+    }
+    await expect.poll(() => page.evaluate(() => App.player.currentId()), `a tap on the row's ${where}`).toBe(id);
+    expect(await page.evaluate(() => App.player.state.index), 'where it is in the playlist').toBe(n);
+  }
+  await expect(page.locator('#view .trow.is-selected'), 'a tap selects nothing').toHaveCount(0);
+});
+
+/* the queue's row runs its own way: a tap plays that song next in the same queue (now-q-jump), never replaces the queue
+   with the song. The cover is the touch handle for dragging the row; a tap that doesn't move is a tap */
+test('a tap on a queue row jumps to it, from its cover', async ({ page }) => {
+  await withSong(page, 'lull', '/now?tab=queue');
+  const length = await page.evaluate(() => App.player.state.queue.length);
+  const row = page.locator('#view .now-q__row[data-sortable]').nth(1), id = await row.getAttribute('data-track-id');
+  await row.locator('.trow__art').tap();
+  await expect.poll(() => page.evaluate(() => App.player.currentId())).toBe(id);
+  expect(await page.evaluate(() => App.player.state.queue.length), 'the same queue').toBe(length);
+});
 
 /* the Search tab readies the field for typing: the keyboard's stand-in gone, the words typed reaching it, and pressed
    again on search, the cursor back after the words */
