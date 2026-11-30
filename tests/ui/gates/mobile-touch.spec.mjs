@@ -1,8 +1,8 @@
 // lull on a phone, by touch (projects `mobile` and `mobile-webkit`): the controls of the phone's own chrome are big
 // enough for a thumb (Apple's 44x44 pt), Now Playing's play key is whole and on top, the Search tab is ready to type in,
 // a row's menu opens without a mouse (its "…" visible, and a held touch), a tap on a row plays it, nothing waits for a
-// hover a phone never sends, axe finds nothing new at the phone's width, a note never lands on Now Playing's
-// transport, and the header's Back returns to the page before, where it was, without ever leaving lull. A test marked fixme('Mnn: ...') is a known problem by its id in the mobile audit; its fix removes the mark.
+// hover a phone never sends nor hides from one while taking its taps, axe finds nothing new at the phone's width, a
+// note never lands on Now Playing's transport, and the header's Back returns to the page before, where it was, without ever leaving lull. A test marked fixme('Mnn: ...') is a known problem by its id in the mobile audit; its fix removes the mark.
 // docs/context/quality.md#ui-gates.
 
 import { readFileSync } from 'node:fs';
@@ -111,6 +111,45 @@ for (const design of designs) {
     await more.tap();
     await expect(page.locator('.menu, [role="menu"]').first()).toBeVisible();
   });
+
+  /* a control drawn invisible until a hover (opacity 0) still takes a tap on a phone, which never hovers to show it: the
+     tap meant for the cover under it plays or opens something nobody saw. Starlight's new releases hid their play key so
+     (2026-11) */
+  test(`nothing a tap reaches is invisible / ${design}`, async ({ page }) => {
+    await withSong(page, design, '/home');
+    const unseen = [];
+    for (const route of ['/home', '/library', `/playlist/${ids.playlist}`, `/album/${ids.album}`, `/artist/${ids.artist}`, '/now?tab=queue']) {
+      await go(page, route);
+      unseen.push(...(await page.evaluate(invisibleTargets)).map((x) => `${route}: ${x}`));
+    }
+    expect(unseen, 'controls a tap reaches that are drawn invisible').toEqual([]);
+  });
+}
+
+/* every button and link whose middle a tap reaches (elementFromPoint: so not hidden, not pointer-events: none, not under
+   something else) while it and what holds it draw at an opacity under 5%, over the page's first six screens as it
+   scrolls (a long list's rows past them are drawn by the same code) */
+async function invisibleTargets() {
+  const out = [], view = document.querySelector('#view');
+  const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  // still fading in as it scrolls in (an animation that ends, on it or what holds it), not drawn invisible
+  const arriving = (el) => { for (let e = el; e; e = e.parentElement) if (e.getAnimations().some((a) => a.playState !== 'finished' && a.effect && a.effect.getComputedTiming().endTime !== Infinity)) return true; return false; };
+  for (let screen = 0; screen < 6; screen++) {
+    for (const el of document.querySelectorAll('button, a[href], [role="button"]')) {
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height || r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) continue;
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (!hit || !el.contains(hit)) continue;
+      let o = 1; for (let e = el; e; e = e.parentElement) o *= +getComputedStyle(e).opacity;
+      if (o < 0.05 && !arriving(el)) out.push(`${el.tagName.toLowerCase()}.${[...el.classList].slice(0, 2).join('.')}[${el.getAttribute('data-act') || el.getAttribute('aria-label') || ''}]`);
+    }
+    const top = view.scrollTop;
+    view.scrollTop += innerHeight * 0.8;
+    if (view.scrollTop === top) break;
+    await frame();
+  }
+  view.scrollTop = 0;
+  return [...new Set(out)];
 }
 
 /* a phone has no double-click, Ctrl or Shift: a tap on a song row runs it, as a double-click does with a mouse, and

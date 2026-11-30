@@ -1196,6 +1196,8 @@
 :root[data-design="starlight"] .disc-card[data-region="new"] .tile .tile__play .ic { width: 13px; height: 13px; }
 :root[data-design="starlight"] .disc-card[data-region="new"] .tile:is(:focus-within) .tile__play { opacity: 1; }
 @media (hover: hover) { :root[data-design="starlight"] .disc-card[data-region="new"] .tile:is(:hover) .tile__play { opacity: 1; } }
+/* a touch screen has no hover to show it, and a hidden button there still takes the taps meant for the cover */
+@media (hover: none) { :root[data-design="starlight"] .disc-card[data-region="new"] .tile .tile__play { opacity: 1; } }
 :root[data-design="starlight"] .disc-card[data-region="new"] .tile__title { font-size: .875rem; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 :root[data-design="starlight"] .disc-card[data-region="new"] .tile__by { font-size: .72rem; letter-spacing: .05em; }
 :root[data-design="starlight"] .disc-card[data-region="new"] .tile__meta { margin: 2px 0 0; font-size: .6875rem; }
