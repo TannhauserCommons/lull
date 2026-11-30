@@ -61,11 +61,9 @@ pub fn factors(offer: &Offer, preferred: &[String], max_kbps: u32) -> Factors {
             .round()
             .min(SPEED_MAX) as u8,
         slot: if offer.free_slot { SLOT_FREE } else { SLOT_BUSY },
-        queue: if offer.free_slot {
-            QUEUE_MAX
-        } else {
-            QUEUE_MAX.saturating_sub(offer.queue.saturating_mul(2).min(u32::from(QUEUE_MAX)) as u8)
-        },
+        // A free slot is a claim made at one moment: a peer that also reports people queued is
+        // not idle, so the queue counts whether or not the slot is free.
+        queue: QUEUE_MAX.saturating_sub(offer.queue.saturating_mul(2).min(u32::from(QUEUE_MAX)) as u8),
         stalled: if offer.stalled_before {
             -(STALL_PENALTY as i8)
         } else {
@@ -194,6 +192,35 @@ mod tests {
             ..offer("flac")
         };
         assert_eq!(factors(&swamped, &prefs(), 0).queue, 0);
+    }
+
+    #[test]
+    fn a_free_slot_does_not_hide_a_long_queue() {
+        let queued = |free_slot, queue| Offer {
+            free_slot,
+            queue,
+            ..offer("mp3")
+        };
+        let p = prefs();
+        let (idle, long) = (queued(true, 0), queued(true, 457));
+        assert_eq!(
+            factors(&idle, &p, 0).queue,
+            QUEUE_MAX,
+            "free slot and empty queue: full points"
+        );
+        assert!(score(&idle) > score(&long));
+        assert_eq!(
+            factors(&long, &p, 0).queue,
+            factors(&queued(false, 457), &p, 0).queue,
+            "the queue is read the same for a free slot and a busy peer"
+        );
+        // A somewhat faster reported speed does not make up for the queue (November Rain: 92 vs 88).
+        let boasting = Offer {
+            speed: 2_400_000,
+            ..queued(true, 457)
+        };
+        let humble = queued(true, 0);
+        assert!(score(&humble) > score(&boasting));
     }
 
     #[test]

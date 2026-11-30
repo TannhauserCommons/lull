@@ -178,12 +178,12 @@ impl Report {
     }
 }
 
-/// The order lanes ask peers in: a free slot first, then the speed lull measured, then what the
-/// peer reports, which only breaks ties (ADR-0015); a peer that stalled before goes last.
+/// The order lanes ask peers in: a free slot and no queue first, then the speed lull measured, then
+/// what the peer reports, which only breaks ties (ADR-0015); a peer that stalled before goes last.
 fn lane_order(a: &Ranked, b: &Ranked) -> std::cmp::Ordering {
     let measured = |r: &Ranked| if r.speed_measured { r.speed } else { 0.0 };
-    (a.stalled_before, !a.free_slot)
-        .cmp(&(b.stalled_before, !b.free_slot))
+    (a.stalled_before, !a.source.starts_promptly())
+        .cmp(&(b.stalled_before, !b.source.starts_promptly()))
         .then(measured(b).total_cmp(&measured(a)))
         .then(b.source.upload_speed.cmp(&a.source.upload_speed))
 }
