@@ -41,6 +41,14 @@ test('a double-click on a queue row jumps to its song and keeps the queue', asyn
   expect(new Set(after)).toEqual(new Set(before));
   expect(await page.evaluate(() => App.player.current().id), 'the double-clicked song plays').toBe(before[3]);
 });
+// its title jumps with the first click, and the song moves to the top: the second click is the same press, not one on
+// the song that took its place
+test('a double-click on a queue row\'s title jumps to its song', async ({ page }) => {
+  await openQueue(page);
+  const before = await queueIds(page);
+  await row(page, 3).locator('.trow__title').dblclick();
+  expect(await page.evaluate(() => App.player.current().id), 'the double-clicked song plays').toBe(before[3]);
+});
 test.describe('phone', () => {
 test.use({ viewport: { width: 390, height: 844 } });
 test('a double-click on an up-next row of Now Playing jumps to its song and keeps the queue', async ({ page }) => {
