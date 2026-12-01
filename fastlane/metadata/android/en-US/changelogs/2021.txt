@@ -1,0 +1,1 @@
+* A seek is judged on the leg's own rate, not slskd's early average
