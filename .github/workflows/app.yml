@@ -207,7 +207,9 @@ jobs:
             /opt/cargo/.crates2.json
           key: ${{ steps.cargo.outputs.cache-primary-key }}
       # Gradle's downloads (its distribution and the libraries the APK builds with), never what it built: both
-      # builds still compile everything. Saved only by main, per build (the clean one uses the wrapper).
+      # builds still compile everything. Saved only by main, per build (the clean one uses the wrapper). A build whose
+      # own was evicted (the repository's caches outgrow GitHub's 10 GB) starts from the other's: the same libraries,
+      # which Maven Central otherwise serves a runner with 429s.
       - id: gradle
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -216,7 +218,9 @@ jobs:
             /opt/gradle/wrapper/dists
             /github/home/.cache/gradlew-fdroid
           key: android-gradle-${{ matrix.build }}-${{ hashFiles('app/gen/android/**/*.gradle.kts', 'app/gen/android/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: android-gradle-${{ matrix.build }}-
+          restore-keys: |
+            android-gradle-${{ matrix.build }}-
+            android-gradle-
       # A tag signs with the release keystore; android-apk.sh makes a throwaway key otherwise. Its path is the
       # container's RUNNER_TEMP, which `runner.temp` (the host's) is not.
       - name: Release keystore

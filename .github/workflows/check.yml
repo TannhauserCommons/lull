@@ -514,7 +514,9 @@ jobs:
             /opt/cargo/.crates.toml
             /opt/cargo/.crates2.json
           key: ${{ steps.cargo.outputs.cache-primary-key }}
-      # Gradle's downloads, never what it built; saved per build by a run on main.
+      # Gradle's downloads, never what it built; saved per build by a run on main. A build whose own was evicted
+      # (the repository's caches outgrow GitHub's 10 GB) starts from the other's: the same libraries, which Maven
+      # Central otherwise serves a runner with 429s.
       - id: gradle
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -523,7 +525,9 @@ jobs:
             /opt/gradle/wrapper/dists
             /github/home/.cache/gradlew-fdroid
           key: android-gradle-${{ matrix.build }}-${{ hashFiles('app/gen/android/**/*.gradle.kts', 'app/gen/android/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: android-gradle-${{ matrix.build }}-
+          restore-keys: |
+            android-gradle-${{ matrix.build }}-
+            android-gradle-
       - name: mise run android:apk
         run: mise run android:apk ${{ matrix.build }}
       - if: ${{ steps.gradle.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' }}
