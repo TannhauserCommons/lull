@@ -145,7 +145,11 @@
    Search
    ===================================================================== */
 .disc-q { display: none; margin-bottom: var(--sp-4); }
-@media (max-width: 639px) { .disc-q { display: block; } .disc-q .input { padding-right: var(--sp-4); } }
+@media (max-width: 639px) {
+  .disc-q { display: block; }
+  .disc-q .input { padding-right: var(--sp-4); }
+  .disc-q:has(.search-field__clear:not([hidden])) .input { padding-right: 48px; }
+}
 .disc-filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); margin-bottom: var(--sp-5); }
 .disc-filters[hidden] { display: none; }
 .disc-filters__group { display: flex; flex-wrap: wrap; gap: var(--sp-2); }

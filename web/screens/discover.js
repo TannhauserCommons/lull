@@ -658,6 +658,7 @@
         ${icon('search')}
         <label class="vh" for="disc-q">Search artists, albums and songs</label>
         <input class="input" id="disc-q" type="search" maxlength="200" value="${q}" placeholder="Artists, albums, songs" autocomplete="off" spellcheck="false" enterkeyhint="search">
+        <span class="search-field__end"><button class="btn-icon btn-icon--bare btn-icon--sm search-field__clear" data-act="disc-q-clear" aria-label="Clear search" data-tip="Clear" ${q ? '' : raw('hidden')}>${icon('close', null, 'ic-16')}</button></span>
       </div>
       <div class="disc-filters" role="group" aria-label="Search view" data-filters ${q ? '' : raw('hidden')}>
         <span class="disc-split">${ui.filterPill('Side by side', { act: 'disc-split', pressed: App.layout.get().searchSplit, icon: 'split' })}</span>
@@ -963,13 +964,16 @@
     paint('sub', subline());
     paint('results', q ? resultsBody() : emptySearchBody());
   }
+  /* the phone field's clear button shows while the field holds words, as the header field's does */
+  function syncQueryClear() { var i = $('#disc-q'), c = $('[data-act="disc-q-clear"]'); if (i && c) c.hidden = !i.value; }
+  function clearQuery() { var i = $('#disc-q'); if (!i) return; i.value = ''; syncQueryClear(); setQuery(''); }
   function mountSearch(ctx) {
     var input = $('#disc-q'), t = null;
     if (input) {
-      ctx.on(input, 'input', function () { clearTimeout(t); t = setTimeout(function () { setQuery(input.value); }, TYPE_PAUSE_MS); });
+      ctx.on(input, 'input', function () { syncQueryClear(); clearTimeout(t); t = setTimeout(function () { setQuery(input.value); }, TYPE_PAUSE_MS); });
       ctx.on(input, 'keydown', function (e) {
         if (e.key === 'Enter') { clearTimeout(t); setQuery(input.value); startSoulseek(S.seq); input.blur(); }
-        if (e.key === 'Escape' && input.value) { e.stopPropagation(); input.value = ''; setQuery(''); }
+        if (e.key === 'Escape' && input.value) { e.stopPropagation(); clearQuery(); }
       });
     }
     /* Enter in the header's field submits too: Soulseek is asked at once */
@@ -996,6 +1000,8 @@
     var q = S.q; S.q = null; search(q); startSoulseek(S.seq);
     paint('results', resultsBody()); App.announce('Searching again');
   });
+  /* the cursor stays in the field, ready for the next words (the keyboard stays up on a phone) */
+  App.action('disc-q-clear', function () { var i = $('#disc-q'); if (!i) return; clearQuery(); i.focus(); });
   App.action('disc-clear', function () {
     var h = $('#header-search'); if (h) h.value = '';
     var i = $('#disc-q'); if (i) i.value = '';
