@@ -100,10 +100,13 @@ for (const design of designs) {
     await pick.hover();
     await pick.locator('.disc-pick__play').click();
     await page.waitForFunction(() => App.player.state.playing && App.player.state.pos > 0.3);
-    await page.evaluate(() => App.player.pause());   // the clock still: the lead's time reads the same twice
+    // the clock still: the lead's time reads the same twice. The place must be where the pause put it: the browser's
+    // output once reported it again a task later, so the time Home drew afresh could be a second on (lull#113)
+    const stopped = await page.evaluate(() => { App.player.pause(); return App.player.state.pos; });
     const live = await drawn();
     if (design === 'glasshouse') expect(live, "Glasshouse's media window shows the song").toContain(title);
     await page.evaluate(() => App.refresh());
     expect(live, 'the lead as Home draws it afresh').toBe(await drawn());
+    expect(await page.evaluate(() => App.player.state.pos), 'the paused place, where the pause put it').toBe(stopped);
   });
 }
