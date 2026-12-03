@@ -849,6 +849,38 @@ async fn the_built_in_packs_are_served_as_sound_and_json_and_the_sounds_as_they_
     Ok(())
 }
 
+/// #213: a stopped hub writes nothing more. A crate's task that was mid-step when the hub cancelled it still
+/// reached its next database call, and that write landed after `stop` returned (the namesakes test saw
+/// `discovery_state` change between its two dumps).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stopped_hub_writes_nothing_more() -> Result<(), BoxError> {
+    async fn rows(db: &Db) -> Result<i64, BoxError> {
+        Ok(db
+            .call(|c| Ok(c.query_row("SELECT count(*) FROM late", [], |r| r.get(0))?))
+            .await?)
+    }
+    let (hub, dir) = test_hub().await?;
+    let ctx = hub.ctx().await;
+    ctx.db
+        .call(|c| Ok(c.execute_batch("CREATE TABLE late (n INTEGER)")?))
+        .await?;
+    let (writer, started) = (ctx.db.clone(), tokio::sync::oneshot::channel());
+    ctx.spawn(async move {
+        let _ = started.0.send(());
+        // Mid-step, not at an await, when the hub cancels it.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let _ = writer.call(|c| Ok(c.execute("INSERT INTO late VALUES (1)", [])?)).await;
+    });
+    started.1.await?;
+    hub.stop().await;
+    let db = Db::open(&dir.join("data"))?;
+    let at_stop = rows(&db).await?;
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    assert_eq!(rows(&db).await?, at_stop, "a write landed after the hub stopped");
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
+
 /// ADR-0035's tables exist only while its switch is on, so with it off the database is what it was.
 #[tokio::test]
 async fn the_namesakes_tables_exist_only_with_their_switch_on() -> Result<(), BoxError> {

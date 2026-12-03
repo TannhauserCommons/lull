@@ -23,8 +23,8 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-# `Ctx::shutdown`: background tasks end when the hub restarts or stops its crates.
-tokio-util = "0.7.20"
+# `Ctx::shutdown`: background tasks end when the hub restarts or stops its crates; `rt` is its TaskTracker, which `Ctx::stop` waits on.
+tokio-util = { version = "0.7.20", features = ["rt"] }
 tracing.workspace = true
 
 [dev-dependencies]

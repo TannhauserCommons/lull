@@ -85,7 +85,8 @@ impl Hub {
         let mut wiring = self.wiring.write().await;
         tracing::info!(reason, "restarting the crates");
         wiring.ctx.bus.publish("hub.restarting", json!({ "reason": reason }));
-        wiring.ctx.shutdown.cancel();
+        // Nothing of the old crates runs or writes once the new ones start, as `Ctx::spawn` promises.
+        wiring.ctx.stop().await;
         let config = configure(&self.env, &self.db).await?;
         *wiring = Wiring::start(config, self.db.clone(), self.restarts.clone()).await?;
         Ok(())
@@ -93,7 +94,7 @@ impl Hub {
 
     /// Stops the crates for good (the hub is exiting).
     pub async fn stop(&self) {
-        self.wiring.read().await.ctx.shutdown.cancel();
+        self.wiring.read().await.ctx.stop().await;
     }
 }
 
