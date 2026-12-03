@@ -298,9 +298,11 @@ test.describe('a theme that sets switches', () => {
       const side = await page.evaluate(() => {
         const row = document.getElementById('pbar-now'), acts = row.querySelector('.pbar__acts');
         const others = [...row.querySelectorAll('[data-fit]')].filter((p) => p !== acts && p.closest('#pbar-now') === row && !p.closest('.pbar__acts'));
-        return { acts: acts.hasAttribute('data-fit-out'), out: others.filter((p) => p.hasAttribute('data-fit-out')).length, all: others.length, gave: row.getAttribute('data-fit-gave') };
+        // a chip lull's CSS hides at this width (the source badge under 1100 px) takes no room and never gives way
+        const shown = others.filter((p) => !p.hasAttribute('data-fit-out') && p.getClientRects().length > 0).length;
+        return { acts: acts.hasAttribute('data-fit-out'), out: others.filter((p) => p.hasAttribute('data-fit-out')).length, shown, gave: row.getAttribute('data-fit-gave') };
       });
-      if (side.acts) expect(side, `${w} px: Like and Save gave way only after every chip`).toEqual({ acts: true, out: side.all, all: side.all, gave: expect.stringContaining('9') });
+      if (side.acts) expect(side, `${w} px: Like and Save gave way only after every chip on screen`).toMatchObject({ acts: true, shown: 0, gave: expect.stringContaining('9') });
       else if (side.out) before++;
     }
     expect(before, 'widths at which a chip gave way and Like and Save stayed').toBeGreaterThan(0);
