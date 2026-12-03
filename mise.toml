@@ -59,9 +59,10 @@ run = "docker build -t lull:dev ."
 
 [tasks."web:dist"]
 description = "Minify web/ and pre-compress it, as the image (and the app build) ships it: web:dist [out dir]"
+usage = 'arg "[out]" default="web-dist" help="the folder to write, web-dist when left out"'
 run = [
   "npm ci --prefix scripts/web-dist --ignore-scripts --no-audit --no-fund",
-  "node scripts/web-dist/build.mjs web {{arg(i=0, default='web-dist')}}",
+  "node scripts/web-dist/build.mjs web {{usage.out}}",
 ]
 
 [tasks.budgets]
@@ -143,7 +144,8 @@ run = "sh scripts/ci/image-publish.sh"
 
 [tasks."main:dispatch"]
 description = "Start a workflow on main after a landing (main.yml): main:dispatch pages.yml"
-run = "sh scripts/ci/main-dispatch.sh {{arg(i=0)}}"
+usage = 'arg "<workflow>" help="the workflow file to start on main, as pages.yml"'
+run = "sh scripts/ci/main-dispatch.sh {{usage.workflow}}"
 
 [tasks.icons]
 description = "Render every packaged app icon (desktop, web, store, Android) from the masters in design/assets"
@@ -151,15 +153,18 @@ run = "sh scripts/icons/build.sh"
 
 [tasks.ship]
 description = "Open a pull request for HEAD as the App and wait for check / gate on it: ship <topic>"
-run = "sh scripts/ship.sh {{arg(i=0)}}"
+usage = 'arg "<topic>" help="the branch to push HEAD to, saying what it holds: lower case, digits, dashes"'
+run = "sh scripts/ship.sh {{usage.topic}}"
 
 [tasks.merge]
 description = "Merge a green pull request onto main, pinned to the head its check passed: merge <pr>"
-run = "sh scripts/merge.sh {{arg(i=0)}}"
+usage = 'arg "<pr>" help="the number of the pull request to merge"'
+run = "sh scripts/merge.sh {{usage.pr}}"
 
 [tasks.release]
 description = "Tag vX.Y.Z on main's newest green commit with the version and what's new, in this clone; the tag is pushed (and publishes) once the version's pull request passed check / gate: release X.Y.Z"
-run = "sh scripts/release.sh {{arg(i=0)}}"
+usage = 'arg "<version>" help="the version to tag, X.Y.Z"'
+run = "sh scripts/release.sh {{usage.version}}"
 
 # The shared skeleton's `version` and `bump` (docs/context/quality.md, Where the version lives). `version` prints the version as
 # its last line of stdout; `bump` writes X.Y.Z into every holder, and leaves the new changelog stub staged.
@@ -169,7 +174,8 @@ run = "node scripts/ci/version.mjs"
 
 [tasks.bump]
 description = "Write X.Y.Z into every file that holds the version, no cargo: bump X.Y.Z"
-run = "node scripts/ci/version.mjs bump {{arg(i=0)}}"
+usage = 'arg "<version>" help="the version to write, X.Y.Z"'
+run = "node scripts/ci/version.mjs bump {{usage.version}}"
 
 # The app and contract checks of .github/workflows/check.yml (docs/context/quality.md, The check). Each calls a
 # POSIX sh script in scripts/ci/ (Git's sh on Windows), so CI and an agent run the same thing.
