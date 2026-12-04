@@ -139,7 +139,7 @@ names, attributes and the `App.*` seams are the contract.
 | `.app[data-ctx]` | `docked` `open` `closed` (context panel) | app.js |
 | `.app[data-view]` | `page` `now` (phone Now Playing sheet) | router |
 | `.app[data-route]` | nav key: `home search library playlists stats settings` (empty otherwise) | router |
-| `.app[data-screen]` | first path segment: `home search now library liked history following album artist tag playlists playlist stats settings welcome classic desktop` | router |
+| `.app[data-screen]` | first path segment: `home search now library liked history following album artist tag playlists playlist stats settings setup classic desktop` | router |
 | `.main[data-title]`, `.main[data-meta]` | lowercase page title; the route's live meta line (`8 songs, 36 min, 250 MB`), for `content: attr(...)` | router, `App.setMeta` |
 
 ### 3.3 Design registry and switching
@@ -341,7 +341,7 @@ filters all of them, about 170). Combine with `&design=<name>&theme=day|night`. 
 | Token gate, first-run connect (in the web UI) | any | `system-gate system-gate-rejected system-desktop-connect system-desktop-testing system-desktop-unreachable` |
 | Shortcuts overlay, command palette | any | `system-shortcuts system-shortcuts-filter system-palette system-palette-query` |
 | PWA | any | `system-install-toast system-update-toast system-ios-sheet` |
-| Welcome (first run) | `/welcome` | `system-welcome` |
+| Welcome (first run) | `/setup` | `system-welcome` |
 | Home / discovery | `/home` | `discover-home discover-home-loading discover-home-shelf-error discover-home-cold discover-home-no-source discover-home-reason discover-radio` |
 | Search | `/search?q=` | `discover-search-empty discover-search-typing discover-search-results discover-search-dup discover-search-none discover-search-slsk-down` |
 | Soulseek album folder, source picker, source details (sheets) | `/search`, `/home` | `discover-folder discover-picker discover-picker-stalled discover-details discover-details-fallback` |
@@ -422,7 +422,7 @@ App.route('/album/:id', { render: function (ctx) { return html`...`; }, mount: f
   (`{ path, params, query, state, route }`), `App.setMeta(text)`.
 - `view: 'now'` shows the route as a full-height sheet on phones. Document title = `<title> - lull`.
 - Routes: `/home /search /now /library/:segment? /album/:id /artist/:id /tag/:id /liked /history /following /playlists
-  /playlist/:id /stats /settings/:section? /welcome /classic` (+ `/desktop` from desktop.js).
+  /playlist/:id /stats /settings/:section? /setup /classic` (+ `/desktop` from desktop.js).
 
 ### 7.2 Markup helpers
 
