@@ -507,6 +507,9 @@
   :root[data-design="skydeck"] .disc-home .disc-starter__play { width: 36px; height: 36px; }
 }
 :root[data-design="skydeck"] .disc-hello { margin-bottom: var(--sp-4); }
+/* a first run keeps "Build my feed" on a laptop's first screen: its artist rows sit closer */
+:root[data-design="skydeck"] .disc-cold__artists { row-gap: 0; margin-bottom: var(--sp-3); }
+:root[data-design="skydeck"] .disc-cold__artist { padding-block: 2px; }
 /* shelves show only whole round windows, never one cut by the card's edge. From 640 px a shelf is a grid that fits as many
    as the card has room for: a Home module sets its columns by its own width and shows that many tiles (its head has
    See all or History for the rest), every other shelf (artist, album, search, library) wraps, so nothing is hidden;

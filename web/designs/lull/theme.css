@@ -1161,17 +1161,17 @@
 :root[data-design="lull"] .disc-home [data-region="radio"] .skel-row { grid-template-columns: 40px minmax(0, 1fr); min-height: 52px; padding: 4px 10px 4px 4px; border-radius: 999px; border: var(--stroke) solid var(--l-rule); }
 :root[data-design="lull"] .disc-home [data-region="radio"] .skel-row > :nth-child(n+3) { display: none; }
 :root[data-design="lull"] .disc-home [data-region="radio"] .skel--cover { border-radius: 50%; }
-/* a failed shelf: one flat row on the window body (icon, message, Retry), no box */
-:root[data-design="lull"] .disc-card > .empty {
+/* a failed shelf on Home: one flat row on the window body (icon, message, Retry), no box. Search and the other screens keep the centred card */
+:root[data-design="lull"] .disc-home .disc-card > .empty {
   grid-template-columns: 44px minmax(0, 1fr) auto; grid-template-areas: "art title act" "art text act"; justify-items: start; align-items: center;
   column-gap: 14px; row-gap: 2px; padding: 4px 6px; text-align: left; border: 0; background: none;
 }
-:root[data-design="lull"] .disc-card > .empty .empty__art { grid-area: art; width: 44px; height: 44px; margin: 0; }
-:root[data-design="lull"] .disc-card > .empty .empty__art svg { width: 44px; height: 44px; }
-:root[data-design="lull"] .disc-card > .empty .empty__art .sparkle { display: none; }
-:root[data-design="lull"] .disc-card > .empty .empty__title { grid-area: title; margin: 0; font: 900 .9375rem/1.25 var(--f-ui); }
-:root[data-design="lull"] .disc-card > .empty .empty__text { grid-area: text; margin: 0; font: 600 .8125rem/1.35 var(--f-ui); color: var(--fg-2); }
-:root[data-design="lull"] .disc-card > .empty .empty__actions { grid-area: act; margin: 0; }
+:root[data-design="lull"] .disc-home .disc-card > .empty .empty__art { grid-area: art; width: 44px; height: 44px; margin: 0; }
+:root[data-design="lull"] .disc-home .disc-card > .empty .empty__art svg { width: 44px; height: 44px; }
+:root[data-design="lull"] .disc-home .disc-card > .empty .empty__art .sparkle { display: none; }
+:root[data-design="lull"] .disc-home .disc-card > .empty .empty__title { grid-area: title; margin: 0; font: 900 .9375rem/1.25 var(--f-ui); }
+:root[data-design="lull"] .disc-home .disc-card > .empty .empty__text { grid-area: text; margin: 0; font: 600 .8125rem/1.35 var(--f-ui); color: var(--fg-2); }
+:root[data-design="lull"] .disc-home .disc-card > .empty .empty__actions { grid-area: act; margin: 0; }
 
 /* search results (desk): core lays them out (the top result beside the songs in .disc-cat__lead, then the shelves,
    side by side with the Soulseek column when split); lull only makes the top result a compact card */

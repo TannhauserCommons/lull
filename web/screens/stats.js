@@ -57,9 +57,10 @@
     }
     if (r.loading) {
       return page('Counting your plays', html`<div class="sys-tiles">${[1, 2, 3, 4, 5].map(function () { return raw('<div class="card sys-tile" aria-hidden="true"><span class="skel skel--text" style="width:60%"></span><span class="skel skel--title" style="width:45%;height:26px;margin-top:8px"></span></div>'); })}</div>
-        <div class="sys-grid">${ui.skeleton('card', 2)}</div>`, true);
+        <div class="sys-grid">${ui.skeleton('card', 4)}</div>`, true);
     }
-    if (r.error) return page('Couldn\'t count your plays.', App.errorCard(r.error, { path: path, title: 'Couldn\'t load your stats' }));
+    /* the card says what failed; the line under the title stays neutral so the failure is told once */
+    if (r.error) return page('Your listening, counted by period.', App.errorCard(r.error, { path: path, title: 'Couldn\'t count your plays' }));
     if (d.minutes < NEEDED_MIN) return page('Stats fill in once you have listened for a while.', emptyStats(d));
     return page(hours(d.minutes) + ' across ' + num(d.plays) + ' plays ' + per[2] + ', mostly between ' + peakRange(d.clock) + '.', statsBody(d, per));
   }

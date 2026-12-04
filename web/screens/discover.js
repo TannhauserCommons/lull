@@ -778,8 +778,8 @@
       ${scanLine()}
       ${only.length ? html`<ol class="tlist tlist--dense" data-ids="${shownOnly.map(function (t) { return t.id; }).join(',')}" aria-label="Only on Soulseek">${shownOnly.map(songRow)}</ol>
         ${shownOnly.length < only.length ? html`<button class="btn btn--quiet disc-more" data-act="disc-only-all">Show all ${plural(only.length, 'song')}</button>` : ''}`
-        : S.done && S.slskStarted && !S.slskError && !S.slskMissing ? html`<p class="disc-note">${S.peerOrder.length
-          ? 'Every song peers share here is in the catalogs above.' : 'Soulseek found nothing for these words.'}</p>` : ''}
+        : S.done && S.slskStarted && !S.slskError && !S.slskMissing && S.peerOrder.length
+          ? html`<p class="disc-note">Every song peers share here is in the catalogs above.</p>` : ''}
       ${streaming() ? ui.skeleton('row', 2) : ''}
     </section>`;
   }
@@ -836,6 +836,8 @@
   }
   function scanText() {
     if (!S.done) return 'Searching Soulseek: ' + plural(S.files, 'file') + ' from ' + plural(S.peers, 'peer');
+    /* nothing found says so here, once: zero songs and zero folders from zero peers is the same news in more words */
+    if (!S.peerOrder.length && !S.albumOrder.length) return 'Soulseek found nothing for these words.';
     return 'Soulseek: ' + plural(S.peerOrder.length, 'song') + ' and ' + plural(S.albumOrder.length, 'folder') + ' from ' + plural(S.peers, 'peer');
   }
 

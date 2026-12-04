@@ -1055,6 +1055,11 @@
 :root[data-design="starlight"] .disc-home > .disc-hello h1 .sparkle { display: none; }
 :root[data-design="starlight"] .disc-home > .disc-hello .disc-hello__sum { grid-row: 2; margin: 18px 0 30px; color: var(--fg-sky-2); }
 :root[data-design="starlight"] .disc-home:has(> .disc-lead) > .disc-hello > h1 { grid-column: 1; }
+/* a first run has no constellation to stand beside, so the greeting is one modest line and the cards close up: "Build my feed" stays above the page's fade on a laptop */
+:root[data-design="starlight"] .disc-home:has(> .disc-cold) > .disc-hello h1 { width: auto; font-size: clamp(2.25rem, 6cqi, 4.25rem); line-height: 1; }
+:root[data-design="starlight"] .disc-home:has(> .disc-cold) > .disc-hello .disc-hello__sum { margin-block: 12px 18px; }
+:root[data-design="starlight"] .disc-cold__artists { row-gap: 0; }
+:root[data-design="starlight"] .disc-cold__artist { padding-block: 2px; }
 /* your queue as a constellation (slots/homeLead): beside the headline on the sky, decorative (the queue panel lists
    the same songs); the dashed line matches the constellation cover, the playing song is the 4-point sparkle, which
    turns a quarter over the song (--song-pos, written on .disc-lead, inherited down to it) */
