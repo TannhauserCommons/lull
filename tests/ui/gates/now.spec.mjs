@@ -72,6 +72,22 @@ test('approved metadata navigation opens Starlight hero artist and album without
   expect(await page.evaluate(() => App.player.currentId())).toBe(playing);
 });
 
+test('approved metadata navigation opens exact destinations from the cover viewer', async ({ page }) => {
+  await openScreen(page, `/album/${ids.album}`, { clock: false });
+  await page.locator('.tlist .trow .trow__title').first().click();
+  await page.waitForFunction(() => App.player.current() && App.player.state.playing);
+  const playing = await page.evaluate(() => App.player.currentId());
+  await page.evaluate((id) => App.viewCover({ kind: 'track', id }), playing);
+  const view = page.locator('.cover-view');
+  await expect(view.locator('.cover-view__title')).toHaveAttribute('href', `#/album/${ids.album}`);
+  const artist = view.locator('.cover-view__by a').first();
+  await expect(artist).toHaveAttribute('href', `#/artist/${ids.artist}`);
+  await artist.click();
+  await expect(page).toHaveURL(new RegExp(`#/artist/${ids.artist}$`));
+  await expect(view).toHaveCount(0);
+  expect(await page.evaluate(() => App.player.currentId())).toBe(playing);
+});
+
 test('approved metadata navigation opens the playing copy details without changing playback', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openScreen(page, `/album/${ids.album}`, { design: 'starlight', clock: false });

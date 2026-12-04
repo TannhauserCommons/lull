@@ -1371,7 +1371,8 @@
   /* Native link dragging would take the pointer away from queue row reordering. */
   ui.metadataLink = function (kind, id, label, opts) {
     var destination = App.destination({ kind: kind, id: id });
-    return destination ? html`<a href="#${destination.path}" draggable="false" ${opts && opts.close ? raw('data-close') : ''}>${label}</a>` : html`${label}`;
+    return destination ? html`<a class="${opts && opts.cls || ''}" href="#${destination.path}" draggable="false" ${opts && opts.close ? raw('data-close') : ''}>${label}</a>`
+      : opts && opts.cls ? html`<span class="${opts.cls}">${label}</span>` : html`${label}`;
   };
   ui.trackRow = function (track, opts) {
     opts = opts || {}; if (typeof track === 'string') track = M.track(track);
@@ -1802,9 +1803,9 @@
     }
     var t = w.kind === 'track' ? M.track(w.id) : null, a = t ? M.album(t.albumId) : M.album(w.id), e = t || a;
     if (!e) return null;
-    var albumHref = '#/album/' + encodeURIComponent(t ? t.albumId : a.id), albumTitle = t ? t.album : a.title;
+    var albumId = t ? t.albumId : a.id, albumTitle = t ? t.album : a.title;
     return { art: ui.cover(e, '100%', { label: 'Cover of ' + albumTitle, hero: true }),
-      info: html`${link(albumHref, t ? t.title : a.title, 'cover-view__title')}<span class="cover-view__by">${link('#/artist/' + encodeURIComponent(e.artistId), e.artist, 'link')}${t && t.album ? html`, ${link(albumHref, t.album, 'link-plain')}` : ''}</span>` };
+      info: html`${ui.metadataLink('album', albumId, t ? t.title : a.title, { cls: 'cover-view__title', close: true })}<span class="cover-view__by">${ui.metadataLink('artist', e.artistId, e.artist, { cls: 'link', close: true })}${t && t.album ? html`, ${ui.metadataLink('album', albumId, t.album, { cls: 'link-plain', close: true })}` : ''}</span>` };
   }
   function enableDragDismiss(el, layer) {
     var startY = null, dy = 0;
@@ -4156,7 +4157,7 @@
       nowMarkup = html`<span class="cover-zoom"><a class="bezel-thumb" href="#/now" aria-label="Open Now Playing: ${t.title}" data-tip="Now Playing">${ui.cover(t, 52, { hero: true })}</a>${ui.coverZoom(t.id)}</span>
         <div class="pbar__text">
           ${ui.playingFrom('pbar__from', null, { fit: 1 })}
-          <div class="pbar__title" data-fit-keep>${fromPath ? html`<a href="#${fromPath}" data-act="go-playing" data-tip="Show the song in ${App.placeName(from)}">${t.title}</a>` : html`<a href="#/album/${t.albumId}">${t.title}</a>`}</div>
+          <div class="pbar__title" data-fit-keep>${fromPath ? html`<a href="#${fromPath}" data-act="go-playing" data-tip="Show the song in ${App.placeName(from)}">${t.title}</a>` : ui.metadataLink('album', t.albumId, t.title)}</div>
           <div class="pbar__artist" data-fit-keep>${ui.metadataLink('artist', t.artistId, t.artist)}</div>
           <div class="pbar__badges" data-fit-row>${yt ? '' : ui.sourceBadge(t, { button: true, fit: 1 })}${copy.format ? ui.qualityChip(copy.format, { solid: true, button: true, id: t.id, fit: 3, better: P.switchedCopy() }) : ''}${ps.belowMinimum ? ui.belowBadge({ fit: 2 }) : ''}${yt && ps.unverified ? html`<span class="pbar__ask" data-fit="5"><span class="pbar__ask-q" data-fit="2">Unverified. Right song?</span><button class="btn btn--quiet btn--sm" data-act="verify" data-answer="yes" aria-label="Right song: yes" data-tip="Unverified copy. Right song?">Yes</button><button class="btn btn--quiet btn--sm" data-act="verify" data-answer="no" aria-label="Right song: no, play another copy" data-tip="Unverified copy. Right song?">No</button></span>` : ''}${priv}</div>
         </div>
