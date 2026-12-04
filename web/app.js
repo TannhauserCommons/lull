@@ -1368,9 +1368,10 @@
     var num = $(':scope > .trow__num', row), bars = num && $(':scope > .eq', num);
     if (on && num && !bars) num.insertAdjacentHTML('beforeend', EQ); else if (!on && bars) bars.remove();
   }
+  /* Native link dragging would take the pointer away from queue row reordering. */
   ui.metadataLink = function (kind, id, label) {
     var destination = App.destination({ kind: kind, id: id });
-    return destination ? html`<a href="#${destination.path}">${label}</a>` : html`${label}`;
+    return destination ? html`<a href="#${destination.path}" draggable="false">${label}</a>` : html`${label}`;
   };
   ui.trackRow = function (track, opts) {
     opts = opts || {}; if (typeof track === 'string') track = M.track(track);

@@ -32,10 +32,23 @@ async function openQueue(page, design) {
 }
 const row = (page, qi) => page.locator(`.ctx .now-q__row[data-qi="${qi}"]`);
 
+test('approved metadata navigation opens a queue artist without changing playback', async ({ page }) => {
+  await openQueue(page);
+  const before = await queueIds(page), current = await page.evaluate(() => App.player.currentId());
+  const item = row(page, 3);
+  const artistId = await item.evaluate((el) => App.data.track(el.getAttribute('data-track-id')).artistId);
+  const artist = item.locator('.trow__artist a');
+  await expect(artist).toHaveAttribute('href', `#/artist/${artistId}`);
+  await artist.click();
+  await expect(page).toHaveURL(new RegExp(`#/artist/${artistId}$`));
+  expect(await queueIds(page)).toEqual(before);
+  expect(await page.evaluate(() => App.player.currentId())).toBe(current);
+});
+
 test('a double-click on a queue row jumps to its song and keeps the queue', async ({ page }) => {
   await openQueue(page);
   const before = await queueIds(page);
-  await row(page, 3).locator('.trow__artist span').nth(1).dblclick();
+  await row(page, 3).locator('.trow__art').dblclick();
   const after = await queueIds(page);
   expect(after, 'the queue keeps every song').toHaveLength(before.length);
   expect(new Set(after)).toEqual(new Set(before));
@@ -58,7 +71,7 @@ test('a double-click on an up-next row of Now Playing jumps to its song and keep
   await preview.waitFor();
   await settle(page);
   const before = await queueIds(page);
-  await preview.locator('.trow__artist span').nth(1).dblclick();
+  await preview.locator('.trow__art').dblclick();
   expect(await queueIds(page), 'the queue keeps every song').toHaveLength(before.length);
   expect(await page.evaluate(() => App.player.current().id), 'the double-clicked song plays').toBe(before[1]);
 });
