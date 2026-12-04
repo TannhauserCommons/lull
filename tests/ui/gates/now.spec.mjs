@@ -30,6 +30,26 @@ test('approved metadata navigation resolves identities and playback origins with
   ]);
 });
 
+test('approved metadata navigation makes shared row links keyboard reachable without starting playback', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openScreen(page, `/playlist/${ids.playlist}`, { clock: false });
+  const row = page.locator('#view .trow[data-track-id]').first();
+  await expect(row.locator('.trow__artist a')).toBeVisible();
+  const artist = row.locator('.trow__artist a');
+  const album = row.locator('.trow__album a');
+  await expect(album).toBeVisible();
+  const artistPath = await artist.getAttribute('href');
+  await row.focus();
+  await page.keyboard.press('Tab');
+  await expect(artist).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(album).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(new RegExp(artistPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$'));
+  expect(await page.evaluate(() => App.player.currentId())).toBeFalsy();
+});
+
 const sizes = {
   wide: { viewport: { width: 1920, height: 1080 } },
   laptop: { viewport: { width: 1366, height: 768 } },
