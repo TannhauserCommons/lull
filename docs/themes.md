@@ -822,7 +822,7 @@ Every class lull's CSS styles and every `data-*` attribute lull's markup sets, e
 ### Settings, Stats and first run
 
 - **Settings:**
-  - structure: `.sys-settings`, `.sys-nav` (with `--nav-lift` beside a section: how far below where it sticks it still sits, the page's heading's height until the page scrolls past it; lull's list is `--view-h` less that tall; a design lays the list out through `--sys-nav-display` (`flex`, `grid`), never `display`, which would keep the section list on a phone beside an open section), `.sys-page`, `.sys-section`, `.sys-card`, `.sys-group`, `.sys-row`, `.sys-grid`, `.sys-span`, `.sys-head`, `.sys-lede`;
+  - structure: `.sys-settings`, `.sys-nav` (with `--nav-lift` beside a section: how far below where it sticks it still sits, the page's heading's height until the page scrolls past it; lull's list is `--view-h` less that tall, and less `--sys-nav-clear` (0 unless a design sets it to the depth of an overlay at the view's foot); a design lays the list out through `--sys-nav-display` (`flex`, `grid`), never `display`, which would keep the section list on a phone beside an open section), `.sys-page`, `.sys-section`, `.sys-card`, `.sys-group`, `.sys-row`, `.sys-grid`, `.sys-span`, `.sys-head`, `.sys-lede`;
   - controls: `.sys-period`, `.sys-pal`, `.sys-usage`, `.sys-ios`;
   - the design picker: `.sys-designs`, `.sys-design` (`data-value` is the design's id; on other elements `data-value` is wiring).
 - **Stats:** `.sys-stats`, `.sys-tiles`, `.sys-tile`, `.sys-bars`, `.sys-bar`, `.sys-heat` (`data-l`: the cell's level, 0 to 4), `.sys-empty-stats`.

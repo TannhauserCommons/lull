@@ -14,9 +14,9 @@
   var style = document.createElement('style');
   style.textContent = '@layer screens {' + [
     /* beside the section the tab list is never taller than the view below where it sits: on a short window it
-       scrolls on its own, so its last tabs are always reachable. Alone (a phone's index), it is the page */
+       scrolls on its own, so its last tabs are always reachable (--sys-nav-clear: a design's own overlay at the view's foot, kept clear). Alone (a phone's index), it is the page */
     '@container sys (min-width: 640px) {',
-    '  .sys-nav { max-height: calc(var(--view-h, 100dvh) - var(--sp-4) - var(--nav-lift, 0px)); overflow-y: auto; overscroll-behavior: contain; }',
+    '  .sys-nav { max-height: calc(var(--view-h, 100dvh) - var(--sp-4) - var(--nav-lift, 0px) - var(--sys-nav-clear, 0px)); overflow-y: auto; overscroll-behavior: contain; }',
     '}',
     /* a choice is never wider than its row: when its buttons don't fit side by side they wrap, two to a row or one
        (data-cols), and the indicator follows the picked one down as well as across */
