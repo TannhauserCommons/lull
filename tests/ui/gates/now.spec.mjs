@@ -8,6 +8,28 @@ import { expect, test } from '@playwright/test';
 import { chromeNow } from '../checks.mjs';
 import { designs, ids, openScreen, pageTimers } from './lib.mjs';
 
+test('approved metadata navigation resolves identities and playback origins without guessing', async ({ page }) => {
+  await openScreen(page, `/album/${ids.album}`, { clock: false });
+  const destinations = await page.evaluate(({ artist, album, playlist }) => [
+    App.destination({ kind: 'artist', id: artist }),
+    App.destination({ kind: 'album', id: album }),
+    App.destination({ kind: 'album', id: '' }),
+    App.destination({ kind: 'playing-from', place: { kind: 'playlist', id: playlist, name: 'Playlist' } }),
+    App.destination({ kind: 'playing-from', place: { kind: 'queue', id: '', name: 'Queue' } }),
+    App.destination({ kind: 'playing-from', place: { kind: 'radio', id: '', name: 'Radio' } }),
+    App.destination({ kind: 'playing-from', place: { kind: 'album', id: '', name: 'Album' } }),
+  ], ids);
+  expect(destinations).toEqual([
+    { type: 'link', path: `/artist/${ids.artist}` },
+    { type: 'link', path: `/album/${ids.album}` },
+    null,
+    { type: 'link', path: `/playlist/${ids.playlist}`, action: 'go-playing' },
+    { type: 'action', action: 'go-playing' },
+    { type: 'action', action: 'go-playing' },
+    null,
+  ]);
+});
+
 const sizes = {
   wide: { viewport: { width: 1920, height: 1080 } },
   laptop: { viewport: { width: 1366, height: 768 } },

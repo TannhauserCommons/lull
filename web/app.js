@@ -683,9 +683,10 @@
      6 s pass or the listener goes elsewhere. Radio and the listener's own queue have no page: the queue opens. */
   var reveal = null;
   App.goPlaying = function () {
-    var c = P.playingFrom(); if (!c) return;
-    var path = App.placePath(c);
-    if (!path) { showQueue(); return; }
+    var c = P.playingFrom(), destination = App.destination({ kind: 'playing-from', place: c });
+    if (!destination) return;
+    if (destination.type === 'action') { showQueue(); return; }
+    var path = destination.path;
     reveal = { path: path.split('?')[0], trackId: P.currentId(), until: Date.now() + 6000 };
     if (location.hash === '#' + path) settleReveal(); else App.go(path);
   };
@@ -1512,7 +1513,8 @@
      and the listener's own queue open the queue. Empty while nothing plays from anywhere. */
   ui.playingFrom = function (cls, label, opts) {
     var c = App.player.playingFrom(); if (!c) return '';
-    var path = App.placePath(c), name = App.placeName(c);
+    var destination = App.destination({ kind: 'playing-from', place: c }); if (!destination) return '';
+    var path = destination.type === 'link' ? destination.path : null, name = App.placeName(c);
     var inner = html`${icon(App.placeIcon(c), null, 'ic-16')}<span class="from__text"><span class="from__label">${label || 'Playing from'}</span> <b>${name}</b></span>`;
     return path ? html`<a class="from ${cls}" href="#${path}" data-act="go-playing" data-tip="Show the song in ${name}" ${fitAttr(opts)}>${inner}</a>`
       : html`<button class="from ${cls}" data-act="go-playing" data-tip="Show the queue" ${fitAttr(opts)}>${inner}</button>`;
@@ -2648,6 +2650,20 @@
   App.placeIcon = function (c) { return PLACES[c.kind].icon; };
   App.placeName = function (c) { var d = PLACES[c.kind]; return (d.name && d.name(c.id)) || c.name; };
   App.placePath = function (c) { var d = PLACES[c.kind]; return d.path ? d.path(c.id) : null; };
+  App.destination = function (ref) {
+    if (!ref) return null;
+    if (ref.kind === 'artist' || ref.kind === 'album') {
+      if (typeof ref.id !== 'string' || !ref.id) return null;
+      return { type: 'link', path: App.placePath(ref) };
+    }
+    if (ref.kind !== 'playing-from') return null;
+    var place = validPlace(ref.place);
+    if (!place) return null;
+    if (place.kind === 'radio' || place.kind === 'queue') return { type: 'action', action: 'go-playing' };
+    if (['playlist', 'album', 'artist', 'tag', 'outside'].indexOf(place.kind) >= 0 && !place.id) return null;
+    var path = App.placePath(place);
+    return path ? { type: 'link', path: path, action: 'go-playing' } : null;
+  };
   /* the page showing as a place to play from (its route's place(ctx)), or null */
   App.here = function () {
     var cur = App.current, r = cur.route;
