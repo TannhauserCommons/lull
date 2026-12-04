@@ -640,7 +640,7 @@
       <div class="trow__art">${ui.cover(t, 40)}${playing ? html`<span class="eq now-q__eq" aria-hidden="true"><i></i><i></i><i></i></span>` : ''}</div>
       <div class="trow__main">
         <button class="trow__title" data-act="now-q-jump" data-qi="${i}" tabindex="-1">${t.title}</button>
-        <div class="trow__artist"><span class="trow__mini" data-src-mini="${t.id}">${icon(saved ? 'saved' : 'soulseek', saved ? 'Saved' : 'Soulseek')}</span><span>${t.artist}</span>${qMark(q, i)}</div>
+        <div class="trow__artist"><span class="trow__mini" data-src-mini="${t.id}">${icon(saved ? 'saved' : 'soulseek', saved ? 'Saved' : 'Soulseek')}</span>${ui.metadataLink('artist', t.artistId, t.artist)}${qMark(q, i)}</div>
       </div>
       <div class="trow__more"><button class="btn-icon btn-icon--bare" data-act="now-q-menu" data-qi="${i}" aria-haspopup="menu" aria-label="Queue actions for ${t.title}" data-tip="More" data-fk="more-${q.uid}">${icon('more')}</button></div>
     `;
@@ -1149,7 +1149,9 @@
     items.push('sep');
     items.push({ label: App.isSaved(t.id) ? 'In your library' : 'Save to library', icon: App.isSaved(t.id) ? 'saved' : 'save', run: function () { App.saves.start([t.id]); } });
     items.push({ label: 'Add to playlist', icon: 'playlists', run: function () { App.hooks.addToPlaylist([t.id], el); } });
-    items.push({ label: 'Go to album', icon: 'library', run: function () { App.go('/album/' + t.albumId); } });
+    var album = App.destination({ kind: 'album', id: t.albumId }), artist = App.destination({ kind: 'artist', id: t.artistId });
+    if (album) items.push({ label: 'Go to album', icon: 'library', run: function () { App.go(album.path); } });
+    if (artist) items.push({ label: 'Go to artist', icon: 'peer', run: function () { App.go(artist.path); } });
     items.push(App.coverItem('track', t.id));
     items.push({ label: 'Show sources', icon: 'soulseek', run: function () { App.hooks.sourcePicker(t.id); } });
     App.menu(el, items, { label: 'Queue actions for ' + t.title });
