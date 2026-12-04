@@ -3,7 +3,10 @@
 //! A shipped step is never edited, only followed by a new one.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+
+use tokio::sync::Notify;
 
 use rusqlite::Connection;
 
@@ -15,6 +18,33 @@ use crate::secrets::{FileVault, Vault, Vaults};
 pub struct Db {
     conn: Arc<Mutex<Connection>>,
     vaults: Arc<Vaults>,
+    running: Arc<Running>,
+}
+
+/// The `call`s whose closure has been handed to the blocking pool and not yet finished. Dropping the
+/// awaiting future doesn't stop a closure that was handed over, so this is what `quiet` waits on.
+#[derive(Default)]
+struct Running {
+    count: AtomicUsize,
+    idle: Notify,
+}
+
+/// Counts one running closure for as long as it lives, wherever the closure ends.
+struct Counted(Arc<Running>);
+
+impl Counted {
+    fn new(running: &Arc<Running>) -> Counted {
+        running.count.fetch_add(1, Ordering::SeqCst);
+        Counted(running.clone())
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        if self.0.count.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.0.idle.notify_waiters();
+        }
+    }
 }
 
 /// A crate's schema: `owner` is the crate name, `steps` run in order, once each.
@@ -112,6 +142,7 @@ impl Db {
         Ok(Db {
             conn: Arc::new(Mutex::new(conn)),
             vaults: Arc::new(Vaults::new(Some(FileVault::new(dir)))),
+            running: Arc::default(),
         })
     }
 
@@ -122,6 +153,7 @@ impl Db {
         Db {
             vaults: Arc::new(self.vaults.with_keyring(keyring)),
             conn: self.conn,
+            running: self.running,
         }
     }
 
@@ -137,6 +169,7 @@ impl Db {
         Ok(Db {
             conn: Arc::new(Mutex::new(conn)),
             vaults: Arc::new(Vaults::new(None)),
+            running: Arc::default(),
         })
     }
 
@@ -147,12 +180,30 @@ impl Db {
         F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     {
         let db = self.conn.clone();
+        let counted = Counted::new(&self.running);
         tokio::task::spawn_blocking(move || {
+            let _counted = counted;
             let mut conn = db.lock().map_err(|_| Error::internal("database lock poisoned"))?;
             f(&mut conn)
         })
         .await
         .map_err(|e| Error::internal(format!("database task: {e}")))?
+    }
+
+    /// Waits until every closure already handed to the database has finished, including those whose
+    /// caller was cancelled meanwhile: cancelling a task stops its next call, never the one running.
+    /// The hub awaits this after cancelling its crates' tasks, so none writes once it has stopped.
+    pub async fn quiet(&self) {
+        loop {
+            let idle = self.running.idle.notified();
+            tokio::pin!(idle);
+            // Registered before the count is read, so a closure ending between the two still wakes it.
+            idle.as_mut().enable();
+            if self.running.count.load(Ordering::SeqCst) == 0 {
+                return;
+            }
+            idle.await;
+        }
     }
 
     pub fn migrate(&self, m: &Migrations) -> Result<()> {
@@ -222,6 +273,34 @@ mod tests {
             .await?;
         assert!(!other_wrote, "the open transaction already holds the write lock");
         let _ = std::fs::remove_dir_all(dir);
+        Ok(())
+    }
+
+    /// #213: a task cancelled while its write waited on the database still wrote afterwards, between two
+    /// reads a test took of a stopped hub. `quiet` is the point after which nothing more lands.
+    #[tokio::test]
+    async fn quiet_waits_for_a_write_whose_caller_was_cancelled() -> Result<()> {
+        let db = Db::memory()?;
+        let wrote = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (started, started_rx) = tokio::sync::oneshot::channel();
+        let (writer, done) = (db.clone(), wrote.clone());
+        let caller = tokio::spawn(async move {
+            let _ = writer
+                .call(move |_| {
+                    let _ = started.send(());
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    done.store(true, Ordering::SeqCst);
+                    Ok(())
+                })
+                .await;
+        });
+        let _ = started_rx.await;
+        caller.abort();
+        db.quiet().await;
+        assert!(
+            wrote.load(Ordering::SeqCst),
+            "the write the cancelled caller had started is done once the database is quiet"
+        );
         Ok(())
     }
 }

@@ -47,6 +47,8 @@ pub struct Ctx {
     /// Cancelled when the hub stops this set of crates: on exit, and before an in-process restart
     /// rewires them with new settings (ADR-0002). Background tasks end on it; see `Ctx::spawn`.
     pub shutdown: tokio_util::sync::CancellationToken,
+    /// Every task `spawn` started, so `stop` can wait for them to be gone.
+    tasks: tokio_util::task::TaskTracker,
 }
 
 impl Ctx {
@@ -68,6 +70,7 @@ impl Ctx {
             bus,
             pictures,
             shutdown,
+            tasks: tokio_util::task::TaskTracker::new(),
         }
     }
 
@@ -79,9 +82,19 @@ impl Ctx {
         F::Output: Send,
     {
         let shutdown = self.shutdown.clone();
-        tokio::spawn(async move {
+        self.tasks.spawn(async move {
             shutdown.run_until_cancelled(task).await;
         });
+    }
+
+    /// Stops this set of crates and returns once nothing of theirs is running or writing: the tasks
+    /// `spawn` started are gone, and so is any database call they had begun. Cancelling alone leaves a
+    /// task that was mid-step running to its next await, and a write it had handed over finishing later.
+    pub async fn stop(&self) {
+        self.shutdown.cancel();
+        self.tasks.close();
+        self.tasks.wait().await;
+        self.db.quiet().await;
     }
 }
 
