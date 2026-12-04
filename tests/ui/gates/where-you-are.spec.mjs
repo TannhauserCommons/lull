@@ -111,6 +111,14 @@ test.describe('Starlight tab row', () => {
     expect(c.scrollbar, 'the row asks for a scrollbar, drawn only while it overflows').toBe(true);
     expect([c.left, c.right], 'no chevron').toEqual([false, false]);
   });
+  // the desktop app's lighter look stops animations too (web/desktop/desktop.css) and must reach the same fallback
+  test('in the desktop lighter look an overflowing row shows a scrollbar and no chevron', async ({ page }) => {
+    await openScreen(page, '/library/albums', { design: 'starlight' });
+    await page.evaluate(() => { document.documentElement.dataset.graphics = 'light'; });
+    const c = await cue(page);
+    expect(c.scrollbar, 'the row asks for a scrollbar').toBe(true);
+    expect([c.left, c.right], 'no chevron').toEqual([false, false]);
+  });
   test('with reduced motion a row that fits has nothing to scroll and draws no chevron', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.setViewportSize({ width: 2400, height: 700 });
@@ -142,6 +150,13 @@ test.describe('on a phone', () => {
       await openScreen(page, '/settings/privacy', { design });
       expect(await page.evaluate(() => getComputedStyle(document.querySelector('.sys-nav')).display), 'the section list').toBe('none');
       expect(await page.locator('.sys-detail').isVisible(), 'the section').toBe(true);
+    });
+
+    test(`All settings brings the section list back, with its sections reachable / ${design}`, async ({ page }) => {
+      await openScreen(page, '/settings', { design });
+      expect(await page.evaluate(() => getComputedStyle(document.querySelector('.sys-nav')).display), 'the section list').not.toBe('none');
+      expect(await page.locator('.sys-nav a').first().isVisible(), 'its first section').toBe(true);
+      expect(await page.locator('.sys-detail').isVisible(), 'no section open').toBe(false);
     });
 
     test(`the Library chip for History is in view in its row / ${design}`, async ({ page }) => {

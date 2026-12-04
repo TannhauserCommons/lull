@@ -1294,7 +1294,7 @@
 :root[data-design="starlight"] .lib-segs li { position: relative; }
 /* a row of tabs wider than its window (Songs to Downloads on a laptop) scrolls, and says so. Where the row's own scroll can
    drive it (a scroll timeline) and motion is allowed, a small chevron shows at each edge that has tabs past it: opacity
-   only, nothing repainted per frame. Everywhere else (reduced motion, no timelines) the row shows a thin scrollbar in the
+   only, nothing repainted per frame. Everywhere else (reduced motion, the desktop app's lighter look, no timelines) the row shows a thin scrollbar in the
    sky's ink, which exists only while the row overflows, so the cue is never there for tabs that fit. Chevrons sit above the
    tabs' words, never over a cut one; a row that wraps (a phone) overflows nothing and shows neither. */
 :root[data-design="starlight"] .lib-segs { position: relative; }
@@ -1311,12 +1311,12 @@
 @keyframes sl-seg-more-r { 0%, 96% { opacity: .6; } 100% { opacity: 0; } }
 @media (prefers-reduced-motion: no-preference) {
   @supports (animation-timeline: scroll()) and (timeline-scope: --a) {
-    :root[data-design="starlight"]:not([data-motion="reduce"]) .lib-segs { timeline-scope: --sl-seg; }
-    :root[data-design="starlight"]:not([data-motion="reduce"]) .lib-segs ul { scroll-timeline: --sl-seg inline; scrollbar-width: none; }
-    :root[data-design="starlight"]:not([data-motion="reduce"]) .lib-segs ul::-webkit-scrollbar { display: none; }
-    :root[data-design="starlight"]:not([data-motion="reduce"]) .lib-segs::before, :root[data-design="starlight"]:not([data-motion="reduce"]) .lib-segs::after { display: block; animation: linear both; animation-timeline: --sl-seg; }
-    :root[data-design="starlight"]:not([data-motion="reduce"]) .lib-segs::before { animation-name: sl-seg-more-l; }
-    :root[data-design="starlight"]:not([data-motion="reduce"]) .lib-segs::after { animation-name: sl-seg-more-r; }
+    :root[data-design="starlight"]:not([data-motion="reduce"]):not([data-graphics="light"]) .lib-segs { timeline-scope: --sl-seg; }
+    :root[data-design="starlight"]:not([data-motion="reduce"]):not([data-graphics="light"]) .lib-segs ul { scroll-timeline: --sl-seg inline; scrollbar-width: none; }
+    :root[data-design="starlight"]:not([data-motion="reduce"]):not([data-graphics="light"]) .lib-segs ul::-webkit-scrollbar { display: none; }
+    :root[data-design="starlight"]:not([data-motion="reduce"]):not([data-graphics="light"]) .lib-segs::before, :root[data-design="starlight"]:not([data-motion="reduce"]):not([data-graphics="light"]) .lib-segs::after { display: block; animation: linear both; animation-timeline: --sl-seg; }
+    :root[data-design="starlight"]:not([data-motion="reduce"]):not([data-graphics="light"]) .lib-segs::before { animation-name: sl-seg-more-l; }
+    :root[data-design="starlight"]:not([data-motion="reduce"]):not([data-graphics="light"]) .lib-segs::after { animation-name: sl-seg-more-r; }
   }
 }
 :root[data-design="starlight"] .lib-segs li::before {

@@ -1245,7 +1245,7 @@
    gets there. It is there only while the page has more below it (the view's scroll drives its opacity, nothing else);
    a page that fits shows no fade, and one scrolled to its end has lost it. Without scroll timelines it stays.
    --pt-foot is its depth: what a sticky list that reaches the page's foot (Settings') leaves clear. */
-:root[data-design="petal"] .main { --pt-foot: 72px; }
+:root[data-design="petal"] .main { --pt-foot: 72px; --sys-nav-clear: var(--pt-foot); }
 :root[data-design="petal"] .main::after {
   content: ""; position: absolute; z-index: 2; left: 0; right: 0; bottom: 0; height: var(--pt-foot); pointer-events: none;
   background: linear-gradient(180deg, transparent 0 0, color-mix(in srgb, var(--panel) 12%, transparent) 0 8px,
@@ -1260,11 +1260,6 @@
     :root[data-design="petal"]:not([data-motion="reduce"]) .main::after { opacity: 0; animation: pt-foot linear both; animation-timeline: --pt-view; animation-range: calc(100% - var(--pt-foot)) 100%; }
     @keyframes pt-foot { from { opacity: 1; } to { opacity: 0; } }
   }
-}
-/* wherever Settings' list sticks beside its section (lull's rule, screens/settings-fit.js: the list's room is the view's)
-   it ends above the page's faded foot, so its last sections are never under it */
-@container sys (min-width: 640px) {
-  :root[data-design="petal"] .sys-nav { max-height: calc(var(--view-h, 100dvh) - var(--sp-4) - var(--nav-lift, 0px) - var(--pt-foot)); }
 }
 /* a short page is a sheet on the desk that ends where its words end; a long one fills the window and scrolls */
 @media (min-width: 640px) {
