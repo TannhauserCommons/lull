@@ -111,6 +111,21 @@ test.describe('Starlight tab row', () => {
     expect(c.scrollbar, 'the row asks for a scrollbar, drawn only while it overflows').toBe(true);
     expect([c.left, c.right], 'no chevron').toEqual([false, false]);
   });
+  // a browser without scroll timelines: the same sheet with the feature test failing, motion allowed
+  test('without scroll timelines an overflowing row shows a scrollbar and no chevron', async ({ page }) => {
+    await page.route('**/designs/starlight/theme.css*', async (route) => {
+      const res = await route.fetch(), css = await res.text();
+      const cut = css.replaceAll('@supports (animation-timeline: scroll())', '@supports (animation-timeline-unsupported: scroll())');
+      expect(cut, 'the sheet gates its chevrons on scroll timelines').not.toBe(css);
+      await route.fulfill({ response: res, body: cut });
+    });
+    await openScreen(page, '/library/albums', { design: 'starlight' });
+    expect(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches), 'motion is allowed').toBe(false);
+    const c = await cue(page);
+    expect(c.overflows, 'the row is wider than this window').toBe(true);
+    expect(c.scrollbar, 'the row asks for a scrollbar').toBe(true);
+    expect([c.left, c.right], 'no chevron').toEqual([false, false]);
+  });
   // the desktop app's lighter look stops animations too (web/desktop/desktop.css) and must reach the same fallback
   test('in the desktop lighter look an overflowing row shows a scrollbar and no chevron', async ({ page }) => {
     await openScreen(page, '/library/albums', { design: 'starlight' });
@@ -152,11 +167,15 @@ test.describe('on a phone', () => {
       expect(await page.locator('.sys-detail').isVisible(), 'the section').toBe(true);
     });
 
-    test(`All settings brings the section list back, with its sections reachable / ${design}`, async ({ page }) => {
-      await openScreen(page, '/settings', { design });
+    test(`All settings returns from a section to the section list, whose sections open / ${design}`, async ({ page }) => {
+      await openScreen(page, '/settings/privacy', { design });
+      await page.locator('.sys-back').click();
+      await page.waitForFunction(() => location.hash === '#/settings');
       expect(await page.evaluate(() => getComputedStyle(document.querySelector('.sys-nav')).display), 'the section list').not.toBe('none');
-      expect(await page.locator('.sys-nav a').first().isVisible(), 'its first section').toBe(true);
       expect(await page.locator('.sys-detail').isVisible(), 'no section open').toBe(false);
+      await page.locator('.sys-nav a').first().click();
+      await page.waitForFunction(() => /^#\/settings\/./.test(location.hash));
+      await expect(page.locator('.sys-detail'), 'the section opened from the list').toBeVisible();
     });
 
     test(`the Library chip for History is in view in its row / ${design}`, async ({ page }) => {

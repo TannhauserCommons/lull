@@ -1296,7 +1296,7 @@
    drive it (a scroll timeline) and motion is allowed, a small chevron shows at each edge that has tabs past it: opacity
    only, nothing repainted per frame. Everywhere else (reduced motion, the desktop app's lighter look, no timelines) the row shows a thin scrollbar in the
    sky's ink, which exists only while the row overflows, so the cue is never there for tabs that fit. Chevrons sit above the
-   tabs' words, never over a cut one; a row that wraps (a phone) overflows nothing and shows neither. */
+   tabs' words, never over a cut one; a row that wraps (a phone, under 640 px) overflows nothing, so the chevrons are only for wider windows. */
 :root[data-design="starlight"] .lib-segs { position: relative; }
 :root[data-design="starlight"] .lib-segs ul { scrollbar-width: thin; scrollbar-color: var(--fg-sky-2) transparent; }
 :root[data-design="starlight"] .lib-segs ul::-webkit-scrollbar { display: block; height: 5px; }
@@ -1309,7 +1309,7 @@
 :root[data-design="starlight"] .lib-segs::after { right: 2px; rotate: 45deg; }
 @keyframes sl-seg-more-l { 0% { opacity: 0; } 4%, 100% { opacity: .6; } }
 @keyframes sl-seg-more-r { 0%, 96% { opacity: .6; } 100% { opacity: 0; } }
-@media (prefers-reduced-motion: no-preference) {
+@media (prefers-reduced-motion: no-preference) and (min-width: 640px) {
   @supports (animation-timeline: scroll()) and (timeline-scope: --a) {
     :root[data-design="starlight"]:not([data-motion="reduce"]):not([data-graphics="light"]) .lib-segs { timeline-scope: --sl-seg; }
     :root[data-design="starlight"]:not([data-motion="reduce"]):not([data-graphics="light"]) .lib-segs ul { scroll-timeline: --sl-seg inline; scrollbar-width: none; }
@@ -1712,7 +1712,6 @@
   /* library: the sections' constellation scrolls sideways under the headline */
   :root[data-design="starlight"] .lib-segs a.pill-filter { padding-inline: 12px; letter-spacing: .14em; }
   :root[data-design="starlight"] .lib-segs ul { flex-wrap: wrap; overflow: visible; padding-right: 8px; row-gap: 2px; }   /* the sections wrap: no word is cut at the edge */
-  :root[data-design="starlight"] .lib-segs::before, :root[data-design="starlight"] .lib-segs::after { display: none; }   /* nothing is past an edge */
   /* Now Playing: the poster alone (the print, the title, the label, the seek and the transport); tags and actions
      share one cream print under it */
   :root[data-design="starlight"] .sl-hero:not(.sl-hero--compact) {
