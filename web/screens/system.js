@@ -1021,7 +1021,7 @@
     if (!order.length) return html`<p class="sys-nomatch">No shortcut matches "${q}". Try a key like ${ui.keycap('Q')} or a word like queue.</p>`;
     return html`<div class="sys-keys__groups">${order.map(function (g) {
       return html`<section class="sys-keys__group">${ui.labelRule(g.toLowerCase(), { level: 'h3', sm: true })}<dl class="shortcut-list">${groups[g].map(function (s) {
-        return html`<div class="shortcut-row"><dt>${s.keys.map(function (k, i) { return html`${i ? html`<span class="sys-then">or</span>` : ''}<span class="sys-combo">${keysMarkup(k)}</span>`; })}</dt><dd>${s.label}</dd></div>`;
+        return html`<div class="shortcut-row"><dt>${s.keys.map(function (k, i) { return html`<span class="sys-combo">${i ? html`<span class="sys-then">or</span>` : ''}${keysMarkup(k)}</span>`; })}</dt><dd>${s.label}</dd></div>`;
       })}</dl></section>`;
     })}</div>`;
   }

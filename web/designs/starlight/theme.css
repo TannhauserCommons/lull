@@ -411,6 +411,9 @@
    lines, DM Mono numbers and times); tiles are framed prints on their sleeves with a wall label under them
    ===================================================================== */
 :root[data-design="starlight"] .trow { border-radius: var(--r-thumb); }
+/* what starlight's badges measure in a search row and an artist's songs (components.css, --trow-badges-w) */
+:root[data-design="starlight"] .tlist--dense { --trow-badges-w: 9.5rem; }
+:root[data-design="starlight"] .tlist--plays { --trow-badges-w: 5.25rem; }
 :root[data-design="starlight"] .tlist:not(.tlist--dense) > .trow + .trow { box-shadow: inset 0 1px 0 var(--divider, var(--sl-divider)); }
 :root[data-design="starlight"] .trow .cover { border-radius: var(--r-thumb); }
 :root[data-design="starlight"] .trow__title { font-size: 1rem; border-radius: 3px; }

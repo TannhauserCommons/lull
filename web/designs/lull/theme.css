@@ -762,6 +762,10 @@
 }
 @media (hover: hover) { :root[data-design="lull"] .tile:hover { transform: translateY(-3px); box-shadow: 0 7px 0 -1.5px var(--stack-1), 0 7px 0 0 var(--l-edge), 0 13px 0 -1.5px var(--stack-2), 0 13px 0 0 var(--l-edge); } }
 :root[data-design="lull"] .tile__art { margin-bottom: 8px; }
+/* "New playlist" takes the playlists' own frame, padding and gap, so its slot and its words line up with their covers and titles */
+:root[data-design="lull"] .lib-newtile { gap: 1px; padding: 8px 8px 11px; border: var(--stroke) dashed var(--l-edge); border-radius: 14px; margin-bottom: 10px; }
+:root[data-design="lull"] .lib-newtile__box { margin-bottom: 8px; border: 0; border-radius: 10px; background: var(--l-frame); }
+:root[data-design="lull"] .lib-newtile > :is(.tile__title, .tile__by) { padding: 0 2px; }
 :root[data-design="lull"] .tile__art .cover { border-radius: 10px; }
 :root[data-design="lull"] .tile__title, :root[data-design="lull"] .tile__by, :root[data-design="lull"] .tile__meta { padding: 0 2px; }
 :root[data-design="lull"] .tile__title { font: 800 .9375rem/1.25 var(--f-ui); }
@@ -1718,19 +1722,21 @@
     grid-template-areas: "num art main album badges like dur more"; }
   :root[data-design="lull"] [aria-labelledby="lib-album-title"] .trow__fmt { display: block; grid-area: album; font: 700 .75rem/1.2 var(--f-ui); color: var(--l-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
-/* between 760 and 1,239 px a list's badge cell is `auto` and every row is its own grid, so the album column started wherever
-   its row's badges ended and the list zig-zagged. The cell keeps a minimum width that fits the usual badges (a song
-   list's source and quality chips, about 105 px; a search list's source, saved, quality and new chips, about 255 px),
-   so album and badges line up from row to row. Lists with a play count have their own fixed cell (components.css). */
 @container tlist (min-width: 1240px) {
   :root[data-design="lull"] .tlist--album .trow { grid-template-columns: 32px var(--art) minmax(0, 1.3fr) minmax(0, 1fr) 340px auto 52px 40px; }
 }
-@container tlist (min-width: 760px) and (max-width: 1239px) {
-  :root[data-design="lull"] .tlist:not(.tlist--plays) .trow__badges { min-width: 6.5rem; justify-content: flex-end; }
-  :root[data-design="lull"] .tlist--dense:not(.tlist--plays) .trow__badges { min-width: 16rem; }
-}
+/* what lull's badges measure in each kind of list (components.css, --trow-badges-w): Saved and a quality chip; with the scrobble
+   tick; a search row's source, Saved, quality and new chips; an album's source alone; an artist's songs */
+:root[data-design="lull"] .tlist { --trow-badges-w: 11rem; }
+:root[data-design="lull"] .tlist--dense, :root[data-design="lull"] .tlist--plays { --trow-badges-w: 16rem; }
+:root[data-design="lull"] .tlist--album { --trow-badges-w: 6.75rem; }
+:root[data-design="lull"] .tlist.lib-history { --trow-badges-w: 13.75rem; }
 /* narrow lists (artist columns): keep the source badge, drop the quality chip so titles breathe */
-@container tlist (max-width: 640px) { :root[data-design="lull"] .trow__badges .q-chip { display: none; } }
+@container tlist (max-width: 640px) {
+  :root[data-design="lull"] .trow__badges .q-chip { display: none; }
+  :root[data-design="lull"] .tlist { --trow-badges-w: 4.25rem; }
+  :root[data-design="lull"] .tlist.lib-history { --trow-badges-w: 6.5rem; }
+}
 
 /* =====================================================================
    Stats, settings, welcome
@@ -1765,7 +1771,7 @@
   :root[data-design="lull"] .sys-stats .sys-grid { margin-top: 10px; }
   :root[data-design="lull"] .sys-stats .sys-card { margin-bottom: 8px; }
   :root[data-design="lull"] .sys-stats .sys-bars > :nth-child(n+5) { display: none; }
-  :root[data-design="lull"] .sys-stats .sys-bars { gap: 0; }
+  :root[data-design="lull"] .sys-stats .sys-bars { gap: 4px; }
   :root[data-design="lull"] .sys-stats .sys-bars__row { min-height: 36px; }
   :root[data-design="lull"] .sys-stats .sys-head { margin-bottom: 10px; }
   /* core sets the row cover size inline (40px) */
@@ -1847,7 +1853,8 @@
   :root[data-design="lull"] .app[data-view="now"] .main { margin-top: calc(8px + env(safe-area-inset-top)); }
   :root[data-design="lull"] .main:has(> :where(.view) > .now)::before { content: "now playing"; }
   :root[data-design="lull"] .main:has(> :where(.view) > .now)::after { display: none; }
-  :root[data-design="lull"] .app[data-view="now"] .sheet-bar { position: absolute; top: 4px; right: 6px; z-index: 2; display: block; height: 30px; padding: 0; background: none; }
+  /* the close arrow sits left of the shell's corner screw (--v-screws: 7 px in, 12 px wide), never on it */
+  :root[data-design="lull"] .app[data-view="now"] .sheet-bar { position: absolute; top: 4px; right: 22px; z-index: 2; display: block; height: 30px; padding: 0; background: none; }
   :root[data-design="lull"] .app[data-view="now"] .sheet-bar .sheet__handle { display: none; }
   :root[data-design="lull"] .app[data-view="now"] .sheet-bar .btn-icon { width: 30px; height: 30px; color: var(--l-bar-ink); }
   :root[data-design="lull"] .app[data-view="now"] .view { padding-top: 12px; }

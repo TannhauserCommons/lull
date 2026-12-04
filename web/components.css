@@ -421,6 +421,17 @@ li[data-fill]:empty { display: block; position: static; }
           grid-template-areas: "num art main badges like dur more"; }
   .tlist--album .trow__album { display: none; }
 }
+/* Below 1,240 px the badge cell is an `auto` track and every row is its own grid, so each row measured its own badges
+   and the album column, the Saved pill and the scrobble tick started wherever the row before ended. The cell keeps one
+   minimum width on every row instead, the width its design's usual badges measure: --trow-badges-w, set on `.tlist`
+   (a design sets it per list kind). A row with wider badges still grows its cell, so a value that is too small
+   brings the old zig-zag back and never cuts a badge off; 0 is the old sizing. From 1,240 px the track is a fixed
+   width of its own (below). */
+.tlist { --trow-badges-w: 12rem; }
+.tlist--dense { --trow-badges-w: 16rem; }
+@container tlist (min-width: 521px) and (max-width: 1239px) {
+  .trow__badges { min-width: var(--trow-badges-w); justify-content: flex-start; }
+}
 /* a wide list adds columns inside the badge cell, which takes a fixed width so they read as columns: play counts
    (lists that have them, from 1100 px), then the file's bitrate and sample rate (from 1240 px) */
 .trow__plays, .trow__rate { display: none; font: var(--t-meta); color: var(--fg-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
