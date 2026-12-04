@@ -50,6 +50,28 @@ test('approved metadata navigation makes shared row links keyboard reachable wit
   expect(await page.evaluate(() => App.player.currentId())).toBeFalsy();
 });
 
+test('approved metadata navigation opens Starlight hero artist and album without changing the playing song', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openScreen(page, `/album/${ids.album}`, { design: 'starlight', clock: false });
+  await page.locator('.tlist .trow .trow__title').first().click();
+  await page.waitForFunction(() => App.player.current() && App.player.state.playing);
+  const playing = await page.evaluate(() => App.player.currentId());
+  await page.evaluate(() => { location.hash = '#/now'; });
+  const hero = page.locator('#view .sl-hero.now-dev');
+  const artist = hero.locator('.device__artist a');
+  const album = hero.locator('[data-now="album"] a');
+  await expect(artist).toBeVisible();
+  await expect(album).toBeVisible();
+  await artist.click();
+  await expect(page).toHaveURL(new RegExp(`#/artist/${ids.artist}$`));
+  expect(await page.evaluate(() => App.player.currentId())).toBe(playing);
+  await page.goBack();
+  await expect(album).toBeVisible();
+  await album.click();
+  await expect(page).toHaveURL(new RegExp(`#/album/${ids.album}$`));
+  expect(await page.evaluate(() => App.player.currentId())).toBe(playing);
+});
+
 const sizes = {
   wide: { viewport: { width: 1920, height: 1080 } },
   laptop: { viewport: { width: 1366, height: 768 } },

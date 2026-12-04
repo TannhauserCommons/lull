@@ -99,7 +99,7 @@
   function pageNow(t) {
     if (!t) return html`<div class="now-dev__idle"><span class="now-dev__slot" aria-hidden="true"></span><p class="device__title">Nothing playing</p><p class="device__artist">Search or pick something from Home</p></div>`;
     return html`<div class="device__now">${ui.cover(t, 'var(--now-art)', { hero: true })}<div class="now-dev__meta">
-      <p class="device__title">${t.title}</p><p class="device__artist">${t.artist}</p>
+      <p class="device__title">${t.title}</p><p class="device__artist">${ui.metadataLink('artist', t.artistId, t.artist)}</p>
       <div class="device__facts">${nowFacts(t)}</div></div></div>`;
   }
   function kv(rows) {
@@ -233,7 +233,7 @@
   }
   /* compact device: one bezel row (phone Lyrics / Queue / Details tabs, short landscape) */
   function compactSlide(t) {
-    return html`<div class="now-slide">${t ? html`<p class="device__title">${t.title}</p><p class="device__artist">${t.artist}</p>`
+    return html`<div class="now-slide">${t ? html`<p class="device__title">${t.title}</p><p class="device__artist">${ui.metadataLink('artist', t.artistId, t.artist)}</p>`
       : html`<p class="device__title">Nothing playing</p><p class="device__artist">Pick something from Home</p>`}${ui.wave(t ? t.id : 'idle', 26)}</div>`;
   }
   function deviceCompact() {
@@ -989,7 +989,7 @@
   function updateTextHooks() {
     var t = cur();
     var text = { title: t ? t.title : 'Nothing playing', artist: t ? t.artist : '', album: t ? t.album : '', format: App.fmt.formatLine(t) };
-    Object.keys(text).forEach(function (k) { $$('[data-now="' + k + '"]').forEach(function (el) { App.setText(el, text[k]); }); });
+    Object.keys(text).forEach(function (k) { $$('[data-now="' + k + '"]').forEach(function (el) { if (!el.querySelector('lull-part')) App.setText(el, text[k]); }); });
   }
   function updateMeta() {
     $$('[data-now="next"], [data-now="queue"]').forEach(function (c) { c.setAttribute('data-meta', queueMeta()); });
