@@ -72,27 +72,52 @@ for (const width of [1180, 1000]) {
   });
 }
 
-// Starlight's Library tab row scrolls on a laptop: a chevron marks an edge with tabs past it. Where the row's scroll can
-// drive it, only that edge's shows; where it can't, an overflowing row still shows one
+// Starlight's Library tab row scrolls on a laptop. With motion allowed and scroll timelines available, a chevron is drawn at
+// each edge that has tabs past it; with reduced motion (or no timelines) no chevron is drawn and the overflowing row shows
+// a scrollbar instead, which a row that fits never has
 test.describe('Starlight tab row', () => {
   test.use(laptop);
-  const chevrons = (page) => page.evaluate(() => {
+  const cue = (page) => page.evaluate(() => {
     const row = document.querySelector('.lib-segs'), ul = row.querySelector('ul');
-    const o = (pseudo) => +getComputedStyle(row, pseudo).opacity;
-    return { overflows: ul.scrollWidth > ul.clientWidth + 1, left: o('::before'), right: o('::after'), driven: CSS.supports('animation-timeline', 'scroll()') };
+    const chevron = (pseudo) => {
+      const c = getComputedStyle(row, pseudo);
+      return c.display !== 'none' && c.content !== 'none' && +c.opacity > 0 && parseFloat(c.width) > 0;
+    };
+    return {
+      overflows: ul.scrollWidth > ul.clientWidth + 1, left: chevron('::before'), right: chevron('::after'),
+      // headless Chromium hides scrollbars (no room taken), so what the row asks for is read, not its measured size
+      scrollbar: getComputedStyle(ul).scrollbarWidth !== 'none',
+    };
   });
-  test('a row scrolled to its start marks only its end', async ({ page }) => {
+  test('a row scrolled to its start draws only its end chevron', async ({ page }) => {
     await openScreen(page, '/library/albums', { design: 'starlight' });
-    const c = await chevrons(page);
+    const c = await cue(page);
     expect(c.overflows, 'the row is wider than this window').toBe(true);
-    expect(c.right, 'more tabs to the right').toBeGreaterThan(0);
-    if (c.driven) expect(c.left, 'nothing to the left').toBe(0);
+    expect(c.right, 'a chevron for more tabs to the right').toBe(true);
+    expect(c.left, 'none for the left').toBe(false);
+    expect(c.scrollbar, 'no scrollbar beside the chevrons').toBe(false);
   });
-  test('a row scrolled to the current tab at its end marks the tabs before it', async ({ page }) => {
+  test('a row scrolled to the current tab at its end draws only its start chevron', async ({ page }) => {
     await openScreen(page, '/downloads', { design: 'starlight' });
-    const c = await chevrons(page);
-    expect(c.left, 'more tabs to the left').toBeGreaterThan(0);
-    if (c.driven) expect(c.right, 'nothing to the right').toBe(0);
+    const c = await cue(page);
+    expect(c.left, 'a chevron for more tabs to the left').toBe(true);
+    expect(c.right, 'none for the right').toBe(false);
+  });
+  test('with reduced motion an overflowing row shows a scrollbar and no chevron', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openScreen(page, '/library/albums', { design: 'starlight' });
+    const c = await cue(page);
+    expect(c.overflows, 'the row is wider than this window').toBe(true);
+    expect(c.scrollbar, 'the row asks for a scrollbar, drawn only while it overflows').toBe(true);
+    expect([c.left, c.right], 'no chevron').toEqual([false, false]);
+  });
+  test('with reduced motion a row that fits has nothing to scroll and draws no chevron', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.setViewportSize({ width: 2400, height: 700 });
+    await openScreen(page, '/library/albums', { design: 'starlight' });
+    const c = await cue(page);
+    expect(c.overflows, 'the row fits').toBe(false);
+    expect([c.left, c.right], 'no chevron').toEqual([false, false]);
   });
 
   // the view's height is measured once, a frame after the first visit; a later resize must not bring the section back
@@ -103,8 +128,9 @@ test.describe('Starlight tab row', () => {
     await page.evaluate(() => { location.hash = '#/settings/app'; });
     await page.waitForFunction(() => document.querySelector('.sys-nav [aria-current="page"]'));
     await page.evaluate(() => { document.querySelector('.sys-nav').scrollTop = 0; });
+    const measured = await page.evaluate(() => document.querySelector('#view').style.getPropertyValue('--view-h'));
     await page.setViewportSize({ width: 1180, height: 640 });
-    await page.waitForTimeout(300);                          // the view's resize is reported a frame later
+    await page.waitForFunction((was) => document.querySelector('#view').style.getPropertyValue('--view-h') !== was, measured);
     expect(await page.evaluate(() => document.querySelector('.sys-nav').scrollTop)).toBe(0);
   });
 });

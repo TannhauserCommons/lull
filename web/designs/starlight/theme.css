@@ -1292,25 +1292,32 @@
 :root[data-design="starlight"] .lib-head__sub { margin-top: 18px; }
 :root[data-design="starlight"] .lib-segs ul { gap: 0; padding: 8px 2px 4px; }
 :root[data-design="starlight"] .lib-segs li { position: relative; }
-/* a row of tabs wider than its window (Songs to Downloads on a laptop) scrolls: a small chevron at an edge says there are
-   tabs past it. Opacity only (no mask or length animated, which repaints every frame): where the row's own scroll can
-   drive it (a scroll timeline) each chevron shows only at an edge with tabs past it; where that is unavailable both stay
-   shown, so an overflowing row is never silent (a row that wraps, on a phone, hides them below). They sit above the tabs' words, never over a cut one */
+/* a row of tabs wider than its window (Songs to Downloads on a laptop) scrolls, and says so. Where the row's own scroll can
+   drive it (a scroll timeline) and motion is allowed, a small chevron shows at each edge that has tabs past it: opacity
+   only, nothing repainted per frame. Everywhere else (reduced motion, no timelines) the row shows a thin scrollbar in the
+   sky's ink, which exists only while the row overflows, so the cue is never there for tabs that fit. Chevrons sit above the
+   tabs' words, never over a cut one; a row that wraps (a phone) overflows nothing and shows neither. */
 :root[data-design="starlight"] .lib-segs { position: relative; }
+:root[data-design="starlight"] .lib-segs ul { scrollbar-width: thin; scrollbar-color: var(--fg-sky-2) transparent; }
+:root[data-design="starlight"] .lib-segs ul::-webkit-scrollbar { display: block; height: 5px; }
+:root[data-design="starlight"] .lib-segs ul::-webkit-scrollbar-thumb { background: var(--fg-sky-2); border-radius: 3px; }
 :root[data-design="starlight"] .lib-segs::before, :root[data-design="starlight"] .lib-segs::after {
-  content: ""; position: absolute; top: 3px; width: 7px; height: 7px; box-sizing: border-box; pointer-events: none; opacity: .6;
-  border: solid var(--fg-sky-2); border-width: 1.5px 1.5px 0 0;
+  content: ""; position: absolute; top: 3px; width: 7px; height: 7px; box-sizing: border-box; pointer-events: none; display: none;
+  border: solid var(--fg-sky-2); border-width: 1.5px 1.5px 0 0; opacity: 0;
 }
 :root[data-design="starlight"] .lib-segs::before { left: 2px; rotate: -135deg; }
 :root[data-design="starlight"] .lib-segs::after { right: 2px; rotate: 45deg; }
 @keyframes sl-seg-more-l { 0% { opacity: 0; } 4%, 100% { opacity: .6; } }
 @keyframes sl-seg-more-r { 0%, 96% { opacity: .6; } 100% { opacity: 0; } }
-@supports (animation-timeline: scroll()) and (timeline-scope: --a) {
-  :root[data-design="starlight"] .lib-segs { timeline-scope: --sl-seg; }
-  :root[data-design="starlight"] .lib-segs ul { scroll-timeline: --sl-seg inline; }
-  :root[data-design="starlight"] .lib-segs::before, :root[data-design="starlight"] .lib-segs::after { opacity: 0; animation: linear both; animation-timeline: --sl-seg; }
-  :root[data-design="starlight"] .lib-segs::before { animation-name: sl-seg-more-l; }
-  :root[data-design="starlight"] .lib-segs::after { animation-name: sl-seg-more-r; }
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: scroll()) and (timeline-scope: --a) {
+    :root[data-design="starlight"]:not([data-motion="reduce"]) .lib-segs { timeline-scope: --sl-seg; }
+    :root[data-design="starlight"]:not([data-motion="reduce"]) .lib-segs ul { scroll-timeline: --sl-seg inline; scrollbar-width: none; }
+    :root[data-design="starlight"]:not([data-motion="reduce"]) .lib-segs ul::-webkit-scrollbar { display: none; }
+    :root[data-design="starlight"]:not([data-motion="reduce"]) .lib-segs::before, :root[data-design="starlight"]:not([data-motion="reduce"]) .lib-segs::after { display: block; animation: linear both; animation-timeline: --sl-seg; }
+    :root[data-design="starlight"]:not([data-motion="reduce"]) .lib-segs::before { animation-name: sl-seg-more-l; }
+    :root[data-design="starlight"]:not([data-motion="reduce"]) .lib-segs::after { animation-name: sl-seg-more-r; }
+  }
 }
 :root[data-design="starlight"] .lib-segs li::before {
   content: ""; position: absolute; left: 0; right: 0; bottom: 10px; height: 1px; pointer-events: none;
