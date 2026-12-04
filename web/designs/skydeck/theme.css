@@ -1006,15 +1006,13 @@
 }
 /* short windows: the wheel shrinks as one object */
 @media (min-width: 640px) and (max-height: 820px) { :root[data-design="skydeck"] .now__dev { zoom: .86; } }
-/* a short window with the side panel docked leaves the page under 1100 px, where the wheel stands over the title and lyrics and
-   fills the first screen alone: the compact wheel (a strip, as the phone's other tabs have it) takes its place, so the title,
-   the actions and the lyrics start on the first screen; the full wheel returns with the room (1100 px, above) */
+/* a short window with the side panel docked leaves the page under 720 px, where the wheel stands over the title and lyrics and
+   fills the first screen alone: the wheel (as it is, its facts with it) goes beside them as it does from 720 px up, so the
+   title, the actions and the lyrics start on the first screen */
 @media (min-width: 640px) and (max-height: 820px) {
-  @container now (max-width: 1099px) {
-    :root[data-design="skydeck"] .now__dev { display: none; }
-    :root[data-design="skydeck"] .now .now__devc { display: block; }
-    :root[data-design="skydeck"] .now__grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-template-areas: "dev" "head" "acts" "ly" "src" "next"; }
-    :root[data-design="skydeck"] .now-lycard { max-height: calc(100dvh - 520px); min-height: 160px; }
+  @container now (max-width: 719px) {
+    :root[data-design="skydeck"] .now__grid { grid-template-columns: minmax(280px, 42%) minmax(0, 1fr); column-gap: var(--sp-5); grid-template-rows: auto auto 1fr auto auto; grid-template-areas: "dev head" "dev acts" "dev ly" "src ly" "next ly"; }
+    :root[data-design="skydeck"] .now-lycard { min-height: 240px; max-height: calc(100dvh - 330px); }
   }
 }
 @media (max-width: 639px) {
