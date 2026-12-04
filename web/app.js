@@ -1369,9 +1369,9 @@
     if (on && num && !bars) num.insertAdjacentHTML('beforeend', EQ); else if (!on && bars) bars.remove();
   }
   /* Native link dragging would take the pointer away from queue row reordering. */
-  ui.metadataLink = function (kind, id, label) {
+  ui.metadataLink = function (kind, id, label, opts) {
     var destination = App.destination({ kind: kind, id: id });
-    return destination ? html`<a href="#${destination.path}" draggable="false">${label}</a>` : html`${label}`;
+    return destination ? html`<a href="#${destination.path}" draggable="false" ${opts && opts.close ? raw('data-close') : ''}>${label}</a>` : html`${label}`;
   };
   ui.trackRow = function (track, opts) {
     opts = opts || {}; if (typeof track === 'string') track = M.track(track);

@@ -933,7 +933,7 @@
       <div class="tile__art"><button class="disc-tile-open" data-act="disc-folder" data-id="${a.id}" tabindex="-1" aria-hidden="true">${ui.cover(a, '100%')}</button>
         <button class="tile__play" data-act="play-album" data-id="${a.id}" aria-label="Play ${a.title}" data-tip="Play">${icon('play')}</button></div>
       <div class="tile__title"><button data-act="disc-folder" data-id="${a.id}" aria-label="Open ${a.title} folder" data-place-at>${ui.placeMark(key)}${a.title}</button></div>
-      <div class="tile__by">${a.artist}</div>
+      <div class="tile__by">${ui.metadataLink('artist', a.artistId, a.artist)}</div>
       <div class="tile__meta">${icon(a.saved === 'all' ? 'saved' : 'soulseek', a.saved === 'all' ? 'Saved' : 'On Soulseek', 'ic-16')}<span>${n ? plural(n, 'track') : a.type}${S.albums[a.id].folders.length > 1 ? ', ' + plural(S.albums[a.id].folders.length, 'folder') : ''}</span></div>
     </div>`;
   }
@@ -1041,7 +1041,7 @@
   function sheetHead(t, sub) {
     if (!t) return '';
     return html`<div class="disc-shead">${ui.cover(t, 56)}<div class="disc-shead__main"><p class="disc-shead__title">${t.title}</p>
-      <p class="disc-shead__by">${t.artist}, ${t.album}</p></div>${sub || ''}</div>`;
+      <p class="disc-shead__by">${ui.metadataLink('artist', t.artistId, t.artist, { close: true })}${t.album ? html`, ${ui.metadataLink('album', t.albumId, t.album, { close: true })}` : ''}</p></div>${sub || ''}</div>`;
   }
 
   /* --- Soulseek folder (album result): the search row's peer folders, best first ---
