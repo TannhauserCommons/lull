@@ -356,13 +356,18 @@
      the row overflows, back while it fits with one order more shown. Returns whether k moved */
   function fit(row) {
     if (!row.getClientRects().length || getComputedStyle(row).display === 'contents') return false;
-    /* a part a design placed outside the row's flow (glasshouse floats the tray into the rail) takes no room in it. Its
-       order is its data-fit, or a theme's --fit-order (a layout switch), read from the style read here already */
+    /* a part a design placed outside the row's flow (glasshouse floats the tray into the rail) takes no room in it, nor
+       does one not drawn (lull hides the full tray on a phone and in a topnav or dock shell's narrow header; a theme may
+       hide any part): giving it way frees nothing, and its [data-fit-out] would say it gave way for room (the compact
+       tray takes the full one's place, whatever a theme says). settle clears every mark before it fits, so a part with no
+       box and no mark is hidden by CSS, not by giving way; one drawn only once another gave way (the compact tray's word)
+       joins at settle's next pass. Its order is its data-fit, or a theme's --fit-order (a layout switch), read from the
+       style read here already */
     var order = new Map();
     var parts = $$('[data-fit]', row).filter(function (p) {
       var s = getComputedStyle(p), own = s.getPropertyValue('--fit-order').trim();
       order.set(p, own && own !== 'auto' ? +own : +p.getAttribute('data-fit'));
-      return fitRowOf(p) === row && s.position !== 'fixed' && s.position !== 'absolute';
+      return fitRowOf(p) === row && s.position !== 'fixed' && s.position !== 'absolute' && (p.hasAttribute('data-fit-out') || p.getClientRects().length > 0);
     });
     function orderOf(p) { return order.get(p); }
     var orders = parts.map(orderOf)

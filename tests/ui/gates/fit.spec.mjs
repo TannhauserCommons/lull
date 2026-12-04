@@ -497,3 +497,26 @@ test('a theme owns the room under the desktop window\'s buttons', async ({ page 
   expect(strip).toMatchObject({ own: 'own', close: true });
   expect(strip.top, 'no strip of their own above the shell').not.toBe('32px');
 });
+
+// a theme that shows the services' state its own way hides the compact tray. lull puts the compact tray in
+// the full one's place, whatever a theme says, only when the full tray gave way for room: never where the full tray isn't
+// drawn at all (lull hides it on a phone, and in the narrow header of a topnav or dock shell), however crowded the header
+// (a poster's wide wordmark). At a phone's widths, a narrow header's and a wide one's
+for (const design of designs) {
+  test(`the compact tray takes the full one's place only when it gave way for room / ${design}`, async ({ page }) => {
+    await openScreen(page, '/home', { design });
+    await page.addStyleTag({ content: '.header .tray--compact { display: none; } .header__brand { min-width: 340px; }' });
+    for (const w of [360, 390, 800, 1000, 1200]) {
+      await page.setViewportSize({ width: w, height: 780 });
+      const m = await page.evaluate(() => {
+        App.layout.refit();
+        const full = document.querySelector('.tray--full'), out = full.hasAttribute('data-fit-out');
+        // whether the full tray is drawn at this width but for its giving way: lull's CSS and the theme's alone
+        full.removeAttribute('data-fit-out'); const drawn = full.getClientRects().length > 0; full.toggleAttribute('data-fit-out', out);
+        return { drawn, out, crowded: !!document.querySelector('.header').getAttribute('data-fit-gave'), compact: document.querySelector('.tray--compact').getClientRects().length > 0 };
+      });
+      if (w < 640) expect(m.crowded, `at ${w} px the phone's header is crowded: parts gave way`).toBe(true);
+      expect(m.compact, `at ${w} px the compact tray shows only where the full one, drawn, gave way (${JSON.stringify(m)})`).toBe(m.drawn && m.out);
+    }
+  });
+}

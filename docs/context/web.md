@@ -542,7 +542,9 @@ A bigger window reveals more; nothing is stretched. Layout is CSS: container que
   long title count as much as the window, and no design needs a width band to patch them.
   - A row is `[data-fit-row]`; a part that can give way is `[data-fit="<order>"]` (a theme's `--fit-order` replaces it), 1 first, parts of one order
     together. When a row's content needs more than its width, parts give way in order (`[data-fit-out]`) until it
-    fits; with room again they come back. A row and the rows inside it (the bar, its tools, the song's chips) fit as
+    fits; with room again they come back. A part that isn't drawn (`display: none` from lull's CSS or a theme's: the
+    full status tray on a phone) takes no room and never gives way, so its `[data-fit-out]` always means it gave way for
+    room (the compact tray takes the full one's place only then). A row and the rows inside it (the bar, its tools, the song's chips) fit as
     one, from all shown, outer first and again until none moves, so however the room was reached they end as a fresh
     fit would: rows fitted one at a time, frames apart, settled differently by the path taken, or a frame late. A
     ResizeObserver re-fits a row when it resizes and when its children or parts do without it (a label that grew),

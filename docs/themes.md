@@ -99,7 +99,7 @@ An `!important` in your theme can't beat one of lull's: an important declaration
 | `base.css` | `:root:not([data-motion="full"]) *, :root:not([data-motion="full"]) *::before, :root:not([data-motion="full"]) *::after` | `animation`, `scroll-behavior`, `transition-property`, `transition-duration` | The system's reduced motion stops movement: loops stop and transitions keep only their fades, unless the listener chose full motion. |
 | `base.css` | `:root[data-motion="reduce"] *, :root[data-motion="reduce"] *::before, :root[data-motion="reduce"] *::after` | `animation`, `scroll-behavior`, `transition-property`, `transition-duration` | The listener's own reduced motion, the same. |
 | `components.css` | `.header :is(.kbd, .tray__label-long, .tray--full, .tray__word, [data-act="theme"])[data-fit-out], .header .nav-pill[data-fit-out] .nav-pill__label` | `display` | A part of the header that gave way leaves its row (section 5, Never patch a width band), so the row fits. |
-| `components.css` | `.header .tray--full[data-fit-out] ~ .tray--compact` | `display` | When the full status tray gives way, the compact one takes its place: the services' state stays one click away. |
+| `components.css` | `.header .tray--full[data-fit-out] ~ .tray--compact` | `display` | When the full status tray gives way for room, the compact one takes its place: the services' state stays one click away. Where the full tray isn't drawn (lull hides it on a phone and in a topnav or dock shell's narrow header, or your theme hides it), it never gives way, so your own rule for the compact tray holds there. |
 | `components.css` | `.app[data-back] .header__brand [data-brand]` | `display` | On a phone, a page with Back (`.app[data-back]`) shows the arrow, `.header__back`, in the wordmark's place, so the header keeps its width: the wordmark leaves whatever a design or theme gives its link. A theme that hides `.header__brand` hides the arrow with it, so show `.header__back` where your header has room. |
 | `components.css` | `.header .header__search[data-fit-out]` | `min-width` | The search that gave way gives up its room (down to 96 px), whatever least width a design gives the field, so the header fits. |
 | `components.css` | `.app[data-panel="strip"] .ctx > :not(.ctx__strip)` | `display` | The side panel collapsed to its strip hides its contents. |
@@ -256,8 +256,8 @@ mini player's window sized to what it draws):
 **Never patch a width band.** The header, the player bar, its tools and the song's chips fit the room they actually
 have (a docked panel, the Now column, the text size and a long title count as much as the window): each part that can
 give way has an order (`data-fit`, or your `--fit-order`), and when a row runs out of room its parts give way in that
-order and come back with room. So a theme never writes `@media (min-width: 1100px) and (max-width: 1359px)` to hide a
-tool or shrink a pill: style `[data-fit-out]` for how a part looks once it gave way, give the parts your own order with
+order and come back with room (a part that isn't drawn, `display: none` by lull's CSS or yours, takes no room and
+never gives way). So a theme never writes `@media (min-width: 1100px) and (max-width: 1359px)` to hide a tool or shrink a pill: style `[data-fit-out]` for how a part looks once it gave way, give the parts your own order with
 `--fit-order`, and, while the bar keeps lull's three columns, leave them to lull (both sides are `var(--fit-side)`, as
 wide as the tools need, so the transport stays centred; a design may set `--fit-centre-min` and `--fit-side-min` on
 `.pbar`) or end them with `--fit-sides: none` and lay the bar out your way; let a part's track be `auto`, so a part that
