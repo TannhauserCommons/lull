@@ -1028,6 +1028,12 @@ textarea.input { height: auto; min-height: 96px; padding: var(--sp-3) var(--sp-4
 .empty__title { font: var(--t-h2); letter-spacing: var(--t-h2-track); }
 .empty__text { max-width: 44ch; font: var(--t-body); color: var(--fg-2); }
 .empty__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--sp-3); margin-top: var(--sp-3); }
+/* a phone's page head takes most of the first screen: a failed read's picture and padding shrink so Try again stays on it.
+   zoom, not width and height: every design sizes its own picture, and none sets zoom, so this holds in all of them */
+@media (max-width: 639px) {
+  .empty--compact { padding-block: var(--sp-3); }
+  .empty--compact .empty__art { zoom: .5; }
+}
 
 /* decorative sparkle (max 5 per view, corners and empty space only) */
 .sparkle {

@@ -126,6 +126,10 @@ server:
   Reads are cached per path for the session: `M.reload(path)` refetches in place (old data stays visible),
   `M.invalidate(prefixes)` forgets, `M.peek(path)` returns data without fetching. A read made by a previous route never
   re-renders the current one.
+  A list or page that waits or fails keeps its panel's name (`listState` in library.js: Liked, History and Following draw
+  the same named panel in every state, so a design that titles panels, Glasshouse's window bar, never renames one under the
+  listener), and says a failure once. `App.errorCard` is `ui.emptyState` with `compact: true` (`.empty--compact`): on a phone
+  it draws a smaller picture and less padding so "Try again" clears the page's foot in every design.
 - **Actions**: `M.api(path, { method, body, keepalive })` returns a promise; it rejects with `M.ApiError`
   `{ status, kind, message }` where `message` is the server's sentence (or "Can't reach the lull server"). Show it as is
   (toast or inline error). Never fake success: state changes that the server confirms either wait for the answer or

@@ -780,7 +780,7 @@
   /* the honest error card for a read that failed (M.get(...).error): the server's own sentence + retry */
   App.errorCard = function (err, o) {
     o = o || {};
-    return html`<div class="card" ${o.label ? raw('aria-label="' + esc(o.label) + '"') : ''}>${App.ui.emptyState({ art: o.art || 'star',
+    return html`<div class="card" ${o.label ? raw('aria-label="' + esc(o.label) + '"') : ''}>${App.ui.emptyState({ art: o.art || 'star', compact: true,
       title: o.title || 'Couldn\'t load this', text: err && err.message || String(err), action: { label: 'Try again', act: 'reload-read', id: o.path || '' } })}</div>`;
   };
   function renderError(e) {
@@ -1592,14 +1592,15 @@
   };
   /* default emptyArt slot: line drawing + one sparkle */
   function emptyArtMarkup(c) { return (EMPTY_ART[c.art] || EMPTY_ART.moon) + '<span class="sparkle"></span>'; }
-  /* empty / error state: { art: moon|slot|star|wave, title, text, action: { label, href | act }, secondary } */
+  /* empty / error state: { art: moon|slot|star|wave, title, text, action: { label, href | act }, secondary, compact }
+     compact: the state's way out must stay on a phone's first screen below a tall page head, so its picture shrinks there (components.css) */
   ui.emptyState = function (o) {
     function btn(a, primary) {
       if (!a) return '';
       return a.href ? html`<a class="btn ${primary ? 'btn--primary' : ''}" href="${a.href}">${a.label}</a>`
         : html`<button class="btn ${primary ? 'btn--primary' : ''}" data-act="${a.act}" ${a.id ? raw('data-id="' + esc(a.id) + '"') : ''}>${a.label}</button>`;
     }
-    return html`<div class="empty">
+    return html`<div class="empty${o.compact ? ' empty--compact' : ''}">
       <div class="empty__art" aria-hidden="true">${raw(String(App.slot('emptyArt', { art: o.art || 'moon', title: o.title }, emptyArtMarkup)))}</div>
       <h3 class="empty__title">${o.title}</h3>
       ${o.text ? html`<p class="empty__text">${o.text}</p>` : ''}

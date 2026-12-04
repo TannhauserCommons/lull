@@ -88,7 +88,7 @@
   }
   /* inside a card: the failed read's sentence and a retry */
   function readError(err, path, title) {
-    return ui.emptyState({ art: 'star', title: title || 'Couldn\'t load this', text: err.message, action: { label: 'Try again', act: 'reload-read', id: path } });
+    return ui.emptyState({ art: 'star', compact: true, title: title || 'Couldn\'t load this', text: err.message, action: { label: 'Try again', act: 'reload-read', id: path } });
   }
   /* a discovery page's own entity ({ album } / { artist }): put through the cache so it gets the normalised shape */
   function pageEntity(d, field, mapKey, lookup) {
@@ -112,7 +112,15 @@
       '</div><div class="tile__by">' + bar(55) + '</div>' + (o.meta ? '<div class="lib-tile__meta"><span class="badge skel" style="width:56%">&nbsp;</span></div>' : '') + '</div>';
     return html`<div class="lib-grid${o.cls ? ' ' + o.cls : ''}" aria-busy="true" aria-label="Loading">${raw(new Array(n || 8).fill(tile).join(''))}</div>`;
   }
-  function listSkeleton(label) { return html`<section class="card lib-card" aria-label="${label}">${ui.skeleton('row', 6)}</section>`; }
+  /* a list's panel while it loads or when its read failed: the heading, id and card the loaded list has, so a design that draws
+     the panel's title (a window bar, a rule) shows the same name in every state */
+  function listPanel(name, id, inner) {
+    return html`<section class="card lib-card" aria-labelledby="${id}">${ruleWith(name, id)}${inner}</section>`;
+  }
+  function listState(name, id, r, path, render) {
+    return r.loading ? listPanel(name, id, ui.skeleton('row', 6))
+      : r.error ? listPanel(name, id, readError(r.error, path)) : render(r.data);
+  }
 
   /* shared bits of markup */
   function pageHead(title, sub, tools) {
@@ -349,8 +357,11 @@
   /* genre items are { id, name, artists, songs, trackIds (a few, for the mosaic) }; a tag page that has been read
      leaves its description in the tag cache */
   function genresSegment(r, path) {
+    /* the source note describes the tags listed under it: with none (nothing yet, or the read failed) it would stand alone,
+       in a design that hides this card's heading, with nothing beside it */
+    var listed = !r.error && !(r.data && !(r.data.items || []).length);
     return html`<section class="card lib-card" aria-labelledby="lib-genres-h">
-      ${ruleWith('genres & tags', 'lib-genres-h', html`<span class="t-micro fg-2">Tags from MusicBrainz and Last.fm</span>`)}
+      ${ruleWith('genres & tags', 'lib-genres-h', listed ? html`<span class="t-micro fg-2">Tags from MusicBrainz and Last.fm</span>` : '')}
       ${listBody(r, path, ui.skeleton('row', 6), function (d) {
         var tags = (d.items || []).map(function (g) { return Object.assign({}, M.tag(g.id), g); });
         if (!tags.length) return ui.emptyState({ art: 'moon', title: 'No tags yet', text: 'Tags arrive with the songs you save, from MusicBrainz and Last.fm.' });
@@ -656,7 +667,7 @@
   function likedPath() { return withLimit('/api/likes', 'liked'); }
   function renderLiked() {
     var path = likedPath(), r = M.get(path);
-    return libraryFrame('liked', r.loading ? listSkeleton('Liked songs') : r.error ? App.errorCard(r.error, { path: path, label: 'Liked songs' }) : likedBody(r.data), path);
+    return libraryFrame('liked', listState('liked songs', 'lib-liked-h', r, path, likedBody), path);
   }
   function mountLiked(ctx) {
     liveSaveButtons(ctx);
@@ -698,7 +709,7 @@
     var path = historyPath(), r = M.get(path);
     /* a refetched first page may end elsewhere, so the older pages that followed it no longer join up */
     if (r.data !== historyBase) { historyBase = r.data; historyPages = []; }
-    return libraryFrame('history', r.loading ? listSkeleton('History') : r.error ? App.errorCard(r.error, { path: path, label: 'History' }) : historyBody(r.data), path);
+    return libraryFrame('history', listState('history', 'lib-history-h', r, path, historyBody), path);
   }
   /* the loaded pages' days merged, and how the list ends: the next cursor, a page loading, or a failed one */
   function historyDays(first) {
@@ -809,8 +820,14 @@
   /* who is followed comes from the store (live); GET /api/follows carries the artists' entities */
   function renderFollowing() {
     var path = '/api/follows', r = M.get(path);
-    return libraryFrame('following', r.loading ? html`<div class="lib-cols">${listSkeleton('Artists you follow')}${listSkeleton('Tags you follow')}</div>`
-      : r.error ? App.errorCard(r.error, { path: path, label: 'Following' }) : followingBody((r.data && r.data.unsure) || []), path);
+    var body = r.loading ? followingState(function () { return ui.skeleton('row', 6); })
+      : r.error ? followingState(function () { return readError(r.error, path); })
+      : followingBody((r.data && r.data.unsure) || []);
+    return libraryFrame('following', body, path);
+  }
+  /* the two panels the loaded page has, each under its own name, so loading and failing keep the page's shape */
+  function followingState(inner) {
+    return html`<div class="lib-cols">${listPanel('artists you follow', 'lib-fa-h', inner())}${listPanel('tags you follow', 'lib-ft-h', inner())}</div>`;
   }
   /* `unsure`: follows of a name several artists share, kept from before, that nothing says which of (ADR-0035) */
   function followingBody(unsure) {
@@ -959,8 +976,8 @@
         ${list.slice().sort(newestFirst).map(playlistTile)}
       </div>`;
     } else {
-      body = ui.emptyState({ art: 'slot', title: 'No playlists yet', text: 'Make a playlist and drag songs into it, or import an M3U from another player.',
-        action: { label: 'New playlist', act: 'lib-pl-new' }, secondary: { label: 'Import a playlist', act: 'lib-import' } });
+      /* no buttons of its own: New playlist and Import playlist are in the page head, in every state */
+      body = ui.emptyState({ art: 'slot', title: 'No playlists yet', text: 'Make a playlist and drag songs into it, or import an M3U from another player.' });
     }
     return html`<div class="view__inner lib">
       ${pageHead('playlists', list.length ? plural(list.length, 'playlist') + ', ' + plural(songs, 'song') + '. Drag songs onto a playlist to add them.' : 'Make one, or bring one over from another player.', tools)}
