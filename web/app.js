@@ -756,7 +756,7 @@
       if (a.getAttribute('href') === '#' + loc.path) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
     });
     var spot = arrived && !(reveal && reveal.path === loc.path) && spots[entry];
-    if (!isRefresh && lastPath !== loc.path) revealCurrent(view);
+    if (!isRefresh && lastPath !== loc.path) $$('[data-reveal-current]', view).forEach(revealCurrent);
     if (!isRefresh && (lastPath !== loc.path || spot)) {
       view.scrollTop = 0;
       if (lastPath !== null && !(route && route.keepFocus)) view.focus({ preventScroll: true });
@@ -771,11 +771,13 @@
     settleSpot(); settleReveal();
     if (arrived) awaitSpot(view);
   }
-  /* a screen the phone's tab bar has no tab of (Playlists, Stats) is under More: that tab shows it, so the bar always lights one */
+  /* Playlists is under More on the phone's tab bar, which has no tab for it: More shows it, so the bar lights one. A tab of
+     its own (a theme's bar may have one) is lit by the loop above */
+  var UNDER_MORE = { playlists: true };
   function markMoreTab(nav) {
     var tabs = $$('[data-region="tabbar"] .tab[data-nav]');
     var more = tabs.filter(function (t) { return t.getAttribute('data-nav') === 'more'; })[0];
-    if (!more || tabs.some(function (t) { return t !== more && t.getAttribute('data-nav') === nav; })) return;
+    if (!more || !UNDER_MORE[nav] || tabs.some(function (t) { return t !== more && t.getAttribute('data-nav') === nav; })) return;
     more.setAttribute('aria-current', 'page');
   }
   /* the element between `node` and `stop` that scrolls (a design may make a list's nav or the list inside it the scroller) */
@@ -786,16 +788,15 @@
     }
     return null;
   }
-  /* a list that scrolls within itself (Settings' sections, Library's tabs) opts in with [data-reveal-current]: arriving
-     on a page brings its current item to that list's middle, so the list shows where you are. Only the list moves, never the page */
+  /* a list that scrolls within itself brings its current item to its middle, so it shows where you are. Only the list moves,
+     never the page. Once per arrival, never on a refresh (the listener may have scrolled it): a list with [data-reveal-current]
+     gets it from the router, one that is only sized later (Settings') calls this itself when it is */
   App.revealCurrent = revealCurrent;
-  function revealCurrent(root) {
-    $$('[data-reveal-current]', root).forEach(function (list) {
-      var cur = list.querySelector('[aria-current="page"]'), box = cur && scrollerAbove(cur, list);
-      if (!box) return;
-      var c = cur.getBoundingClientRect(), b = box.getBoundingClientRect();
-      box.scrollTo({ left: box.scrollLeft + c.left + c.width / 2 - b.left - b.width / 2, top: box.scrollTop + c.top + c.height / 2 - b.top - b.height / 2, behavior: 'instant' });
-    });
+  function revealCurrent(list) {
+    var cur = list.querySelector('[aria-current="page"]'), box = cur && scrollerAbove(cur, list);
+    if (!box) return;
+    var c = cur.getBoundingClientRect(), b = box.getBoundingClientRect();
+    box.scrollTo({ left: box.scrollLeft + c.left + c.width / 2 - b.left - b.width / 2, top: box.scrollTop + c.top + c.height / 2 - b.top - b.height / 2, behavior: 'instant' });
   }
   function safeCall(fn, arg) { try { return fn(arg) || ''; } catch (e) { console.error(e); return ''; } }
   /* the content window's meta line (.main[data-meta]); screens may update it after a change */

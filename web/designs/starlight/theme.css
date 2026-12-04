@@ -1292,6 +1292,23 @@
 :root[data-design="starlight"] .lib-head__sub { margin-top: 18px; }
 :root[data-design="starlight"] .lib-segs ul { gap: 0; padding: 8px 2px 4px; }
 :root[data-design="starlight"] .lib-segs li { position: relative; }
+/* a row of tabs wider than its window (Songs to Downloads on a laptop) scrolls: the tabs past an edge fade there, and an
+   edge with none past it is plain. Driven by the row's own scroll, so no script and nothing to measure; where scroll
+   timelines don't exist the row simply scrolls as it did, and the current tab is brought into view on arrival */
+@property --sl-seg-l { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --sl-seg-r { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@keyframes sl-seg-edges {
+  0% { --sl-seg-l: 0px; --sl-seg-r: 36px; }
+  4%, 96% { --sl-seg-l: 36px; --sl-seg-r: 36px; }
+  100% { --sl-seg-l: 36px; --sl-seg-r: 0px; }
+}
+@supports (animation-timeline: scroll()) {
+  :root[data-design="starlight"] .lib-segs ul {
+    animation: sl-seg-edges linear both; animation-timeline: scroll(self inline);
+    -webkit-mask: linear-gradient(90deg, transparent, #000 var(--sl-seg-l), #000 calc(100% - var(--sl-seg-r)), transparent);
+    mask: linear-gradient(90deg, transparent, #000 var(--sl-seg-l), #000 calc(100% - var(--sl-seg-r)), transparent);
+  }
+}
 :root[data-design="starlight"] .lib-segs li::before {
   content: ""; position: absolute; left: 0; right: 0; bottom: 10px; height: 1px; pointer-events: none;
   background: repeating-linear-gradient(90deg, var(--fg-sky-2) 0 3px, transparent 3px 7px); opacity: .75;

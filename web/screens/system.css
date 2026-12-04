@@ -53,7 +53,9 @@
   .sys-settings.has-section .sys-settings__title { display: none; }
 }
 
-.sys-nav { position: sticky; top: 0; padding: var(--sp-2); border: var(--stroke) solid var(--edge); border-radius: var(--r-panel); box-shadow: var(--stack-1l); margin-bottom: 10px; }
+/* a design lays the list out as it likes through --sys-nav-display (flex, grid); setting `display` itself would outrank
+   the rule above that gives an open section the phone's page instead of the list */
+.sys-nav { display: var(--sys-nav-display, block); position: sticky; top: 0; padding: var(--sp-2); border: var(--stroke) solid var(--edge); border-radius: var(--r-panel); box-shadow: var(--stack-1l); margin-bottom: 10px; }
 .sys-nav ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
 .sys-nav__item { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: var(--sp-3); min-height: 44px; padding: 8px 12px; border-radius: 12px; color: var(--fg); text-decoration: none; }
 @media (hover: hover) { .sys-nav__item:hover { background: var(--bg-2); } }

@@ -1243,9 +1243,11 @@
    ===================================================================== */
 /* eight pixel steps, 8 px each, ending in plain paper: a line of text the edge would slice is already paper before it
    gets there. It is there only while the page has more below it (the view's scroll drives its opacity, nothing else);
-   a page that fits shows no fade, and one scrolled to its end has lost it. Without scroll timelines it stays. */
+   a page that fits shows no fade, and one scrolled to its end has lost it. Without scroll timelines it stays.
+   --pt-foot is its depth: what a sticky list that reaches the page's foot (Settings') leaves clear. */
+:root[data-design="petal"] .main { --pt-foot: 72px; }
 :root[data-design="petal"] .main::after {
-  content: ""; position: absolute; z-index: 2; left: 0; right: 0; bottom: 0; height: 72px; pointer-events: none;
+  content: ""; position: absolute; z-index: 2; left: 0; right: 0; bottom: 0; height: var(--pt-foot); pointer-events: none;
   background: linear-gradient(180deg, transparent 0 0, color-mix(in srgb, var(--panel) 12%, transparent) 0 8px,
     color-mix(in srgb, var(--panel) 28%, transparent) 8px 16px, color-mix(in srgb, var(--panel) 46%, transparent) 16px 24px,
     color-mix(in srgb, var(--panel) 64%, transparent) 24px 32px, color-mix(in srgb, var(--panel) 80%, transparent) 32px 40px,
@@ -1255,7 +1257,7 @@
   @supports (animation-timeline: scroll()) and (timeline-scope: --a) {
     :root[data-design="petal"]:not([data-motion="reduce"]) .main { timeline-scope: --pt-view; }
     :root[data-design="petal"]:not([data-motion="reduce"]) .main > .view { scroll-timeline: --pt-view block; }
-    :root[data-design="petal"]:not([data-motion="reduce"]) .main::after { opacity: 0; animation: pt-foot linear both; animation-timeline: --pt-view; animation-range: calc(100% - 72px) 100%; }
+    :root[data-design="petal"]:not([data-motion="reduce"]) .main::after { opacity: 0; animation: pt-foot linear both; animation-timeline: --pt-view; animation-range: calc(100% - var(--pt-foot)) 100%; }
     @keyframes pt-foot { from { opacity: 1; } to { opacity: 0; } }
   }
 }
@@ -1278,7 +1280,7 @@
   }
   :root[data-design="petal"] .sys-settings__title { grid-area: 1 / 1; margin: 0 0 18px; }
   :root[data-design="petal"] .sys-settings__grid { display: contents; }
-  :root[data-design="petal"] .sys-nav { grid-area: 2 / 1; }
+  :root[data-design="petal"] .sys-nav { grid-area: 2 / 1; max-height: calc(var(--view-h, 100dvh) - var(--sp-4) - var(--nav-lift, 0px) - var(--pt-foot)); }   /* ends above the page's faded foot, so its last section is never under it */
   :root[data-design="petal"] .sys-detail { grid-area: 1 / 2 / span 2; min-width: 0; padding-top: 10px; }
   :root[data-design="petal"] .sys-section .sys-row { padding-block: 20px; }
   :root[data-design="petal"] .sys-settings__title::before {
