@@ -492,6 +492,7 @@ item of whatever holds it (a grid, a row), and a `display` of yours makes the bo
 | `seek` | the song's seek bar | `label`, `orientation="vertical"` | never: kept by `data-seek="player"` |
 | `volume` | Mute and the volume slider (`.vol`) | `orientation="vertical"` | never: kept by `data-bind="mute"`, `data-seek="volume"` |
 | `cover` | the playing song's cover | `size` (px, or a CSS length) | with the song |
+| `artist-link`, `album-link` | the playing song's artist or album, linked when its identity is known | | with the song |
 | `source-badge` | Saved or Soulseek, a button to the source details (none for a YouTube copy, as in the bar) | | with the song and its copy |
 | `quality-chip` | the copy's quality, a button to the source details | | with the song, its copy and its state |
 | `playing-from` | "Playing from" the place, a link that opens it at the song | `label` (the words before the name, in every slot) | with the song and the queue |

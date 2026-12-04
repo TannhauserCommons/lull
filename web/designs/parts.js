@@ -147,6 +147,8 @@
       seek: { make: function (a) { return ui.seekBar({ bind: 'player', label: a('label') || 'Seek', vertical: a('orientation') === 'vertical' }); } },
       volume: { make: function (a) { return ui.volume({ vertical: a('orientation') === 'vertical' }); } },
       cover: { on: ['track'], make: function (a) { var t = P.current(); return t ? ui.cover(t, size(a('size'), 56), { hero: true }) : ''; } },
+      'artist-link': { on: ['track'], make: function () { var t = P.current(); return t ? ui.metadataLink('artist', t.artistId, t.artist) : ''; } },
+      'album-link': { on: ['track'], make: function () { var t = P.current(); return t ? ui.metadataLink('album', t.albumId, t.album) : ''; } },
       /* Saved or Soulseek, as the player bar's (a YouTube copy has none there either) */
       'source-badge': { on: COPY, make: function () { var t = P.current(), c = copyNow(); return c && c.where !== 'youtube' ? ui.sourceBadge(t, { button: true }) : ''; } },
       'quality-chip': { on: COPY, make: function () {
