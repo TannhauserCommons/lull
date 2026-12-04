@@ -7,46 +7,8 @@ use std::collections::HashMap;
 
 use lull_core::ids::{loose_artist, loose_title, normalize};
 use lull_core::model::Track;
+use lull_core::versions;
 use lull_core::youtube::{FoundSong, Match};
-
-/// Words that make another recording when the upload has them and the song doesn't. Each entry
-/// is a run of words in the upload's normalized title.
-const OTHER_VERSION: &[&[&str]] = &[
-    &["live"],
-    &["cover"],
-    &["covers"],
-    &["covered"],
-    &["nightcore"],
-    &["sped", "up"],
-    &["speed", "up"],
-    &["spedup"],
-    &["slowed"],
-    &["reverb"],
-    &["8d"],
-    &["karaoke"],
-    &["instrumental"],
-    &["remix"],
-    &["acoustic"],
-    &["unplugged"],
-    &["demo"],
-    &["reaction"],
-    &["tutorial"],
-    &["lesson"],
-    &["piano"],
-    &["guitar"],
-    &["drum"],
-    &["bass", "boosted"],
-    &["mashup"],
-    &["parody"],
-    &["loop"],
-    &["hour"],
-    &["hours"],
-    &["concert"],
-    // A fan's hour-long loop of the song, a vocals-only track: they sound like the song.
-    &["extended"],
-    &["acapella"],
-    &["a", "cappella"],
-];
 
 /// Bracketed parts of an upload's title that say nothing about the recording: "(Official
 /// Audio)", "[HD]", "(Lyric Video)", a translation's "(Sub.Español)" or "(Letra)". A bracket
@@ -91,10 +53,7 @@ pub struct Wanted {
 
 impl Wanted {
     pub fn of(track: &Track) -> Self {
-        let words = normalize(&format!("{} {} {}", track.artist, track.title, track.album))
-            .split(' ')
-            .map(str::to_owned)
-            .collect();
+        let words = versions::song_words(&[&track.artist, &track.title, &track.album]);
         Wanted {
             artist: loose_artist(&track.artist),
             title: loose_title(&track.title),
@@ -109,10 +68,7 @@ impl Wanted {
         let title = loose_title(title);
         Wanted {
             artist: loose_artist(artist),
-            words: normalize(&format!("{artist} {title}"))
-                .split(' ')
-                .map(str::to_owned)
-                .collect(),
+            words: versions::song_words(&[artist, &title]),
             title,
             duration: duration.filter(|d| *d > 0),
         }
@@ -305,13 +261,7 @@ pub fn slack_s(strictness: Match) -> u32 {
 }
 
 fn another_version(wanted: &Wanted, c: &Candidate) -> bool {
-    let raw: Vec<String> = normalize(&c.title).split(' ').map(str::to_owned).collect();
-    let song_has = |run: &[&str]| run.iter().all(|w| wanted.words.iter().any(|x| x == w));
-    let upload_has = |run: &[&str]| {
-        raw.windows(run.len())
-            .any(|win| win.iter().zip(run).all(|(a, b)| a == b))
-    };
-    (c.live && !song_has(&["live"])) || OTHER_VERSION.iter().any(|run| upload_has(run) && !song_has(run))
+    versions::is_another_version(&c.title, c.live, &wanted.words)
 }
 
 /// The one reading of an upload's title, for matching here and for playlists lull lists

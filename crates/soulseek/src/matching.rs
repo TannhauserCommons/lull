@@ -1,12 +1,13 @@
 //! Is this Soulseek file the song that was asked for? Artist and title are compared loosely,
 //! with the normalization catalog merging uses (`ids::loose_*`: feat., version, remaster, edit
-//! and live tags dropped), a little spelling slack, and the length when the file reports one
+//! and live tags dropped), a file named as another version refused (`lull_core::versions`), a little spelling slack, and the length when the file reports one
 //! (ADR-0008, docs/context/soulseek.md#matching).
 
 use lull_core::ids::{loose_artist, loose_title};
 use lull_core::model::Track;
+use lull_core::versions;
 
-/// Lengths further apart than this are different recordings (an edit, a live take).
+/// Lengths further apart than this are different recordings (an edit, an extended take).
 const LENGTH_SLACK_S: u32 = 6;
 /// One spelling slip allowed per this many letters ("Hoppipola", "Hoppípolla").
 const LETTERS_PER_SLIP: usize = 8;
@@ -32,6 +33,9 @@ const OTHER_RECORDING: &[&str] = &[
 pub struct Wanted {
     artist: String,
     title: String,
+    /// The song's own artist, title and album words, so a live album's songs and "Live Forever"
+    /// may have live files (`versions`).
+    words: Vec<String>,
     duration: Option<u32>,
 }
 
@@ -40,6 +44,7 @@ impl Wanted {
         Wanted {
             artist: loose_artist(&track.artist),
             title: loose_title(&track.title),
+            words: versions::song_words(&[&track.artist, &track.title, &track.album]),
             duration: track.duration.filter(|d| *d > 0),
         }
     }
@@ -49,6 +54,7 @@ impl Wanted {
         Wanted {
             artist: loose_artist(artist),
             title: loose_title(title),
+            words: Vec::new(),
             duration: None,
         }
     }
@@ -96,7 +102,10 @@ impl Wanted {
 
     /// `matches`, for a file its path names as `artist` and `title`.
     pub fn matches_named(&self, artist: &str, title: &str, length: Option<u32>, path: &str) -> bool {
-        self.title_matches(&loose_title(title)) && self.artist_matches(artist, path) && self.length_matches(length)
+        self.title_matches(&loose_title(title))
+            && self.artist_matches(artist, path)
+            && self.length_matches(length)
+            && !versions::is_another_version(title, false, &self.words)
     }
 
     fn title_matches(&self, title: &str) -> bool {
@@ -257,9 +266,47 @@ mod tests {
         assert!(w.matches(&found, Some(219), "x"));
         assert!(!w.matches(&found, Some(245), "x"), "an edit or extended take");
         let live = track("Beyonce", "Don't Stop the Paper Moon (Live)", None);
+        assert!(!w.matches(&live, Some(301), "x"), "a live take runs longer");
+    }
+
+    fn with_album(mut t: Track, album: &str) -> Track {
+        t.album = album.into();
+        t
+    }
+
+    #[test]
+    fn a_live_file_of_the_studio_length_is_refused() {
+        // The tag is dropped before titles are compared, so only the version rule stops it.
+        let w = Wanted::of(&with_album(track("Radiohead", "Creep", Some(238)), "Pablo Honey"));
+        assert!(w.matches(&track("Radiohead", "Creep", None), Some(238), "x"));
+        for title in ["Creep (Live)", "Creep [Live at the BBC]", "Creep - Live"] {
+            assert!(!w.matches(&track("Radiohead", title, None), Some(239), "x"), "{title}");
+        }
+    }
+
+    #[test]
+    fn songs_with_live_in_their_own_words_keep_their_files() {
+        for (artist, title, album) in [
+            ("Wings", "Live and Let Die", "Band on the Run"),
+            ("Oasis", "Live Forever", "Definitely Maybe"),
+        ] {
+            let w = Wanted::of(&with_album(track(artist, title, Some(190)), album));
+            assert!(w.matches(&track(artist, title, None), Some(190), "x"), "{title}");
+        }
+    }
+
+    #[test]
+    fn a_live_albums_songs_and_live_rows_find_their_live_files() {
+        let album = Wanted::of(&with_album(
+            track("Radiohead", "Creep", Some(240)),
+            "I Might Be Wrong: Live Recordings",
+        ));
+        assert!(album.matches(&track("Radiohead", "Creep (Live)", None), Some(240), "x"));
+        let row = Wanted::of(&track("Radiohead", "Creep (Live)", Some(240)));
+        assert!(row.matches(&track("Radiohead", "Creep (Live)", None), Some(240), "x"));
         assert!(
-            !w.matches(&live, Some(301), "x"),
-            "the live tag is dropped, the length isn't"
+            !row.matches(&track("Radiohead", "Creep (Live)", None), Some(260), "x"),
+            "the length still decides between live takes"
         );
     }
 
