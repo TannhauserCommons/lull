@@ -290,7 +290,7 @@
       ${ui.iconButton('refresh', 'Rescan your library', { 'data-act': 'jellyfin-rescan' })}`;
     return html`<div class="view__inner lib">
       ${pageHead('library', 'Songs you save from Soulseek are tagged and filed in your library.', tools)}
-      <nav class="lib-segs" aria-label="Library sections"><ul>${SEGMENTS.map(function (s) {
+      <nav class="lib-segs" aria-label="Library sections" data-reveal-current><ul>${SEGMENTS.map(function (s) {
         return html`<li><a class="pill-filter" href="${s.href}" ${s.id === seg ? raw('aria-current="page"') : ''}>${s.label}</a></li>`;
       })}</ul></nav>
       ${jellyfinNotice(path, stale)}
