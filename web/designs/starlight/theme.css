@@ -1292,22 +1292,25 @@
 :root[data-design="starlight"] .lib-head__sub { margin-top: 18px; }
 :root[data-design="starlight"] .lib-segs ul { gap: 0; padding: 8px 2px 4px; }
 :root[data-design="starlight"] .lib-segs li { position: relative; }
-/* a row of tabs wider than its window (Songs to Downloads on a laptop) scrolls: the tabs past an edge fade there, and an
-   edge with none past it is plain. Driven by the row's own scroll, so no script and nothing to measure; where scroll
-   timelines don't exist the row simply scrolls as it did, and the current tab is brought into view on arrival */
-@property --sl-seg-l { syntax: "<length>"; inherits: false; initial-value: 0px; }
-@property --sl-seg-r { syntax: "<length>"; inherits: false; initial-value: 0px; }
-@keyframes sl-seg-edges {
-  0% { --sl-seg-l: 0px; --sl-seg-r: 36px; }
-  4%, 96% { --sl-seg-l: 36px; --sl-seg-r: 36px; }
-  100% { --sl-seg-l: 36px; --sl-seg-r: 0px; }
+/* a row of tabs wider than its window (Songs to Downloads on a laptop) scrolls: a small chevron at an edge says there are
+   tabs past it. Opacity only (no mask or length animated, which repaints every frame): where the row's own scroll can
+   drive it (a scroll timeline) each chevron shows only at an edge with tabs past it; where that is unavailable both stay
+   shown, so an overflowing row is never silent (a row that wraps, on a phone, hides them below). They sit above the tabs' words, never over a cut one */
+:root[data-design="starlight"] .lib-segs { position: relative; }
+:root[data-design="starlight"] .lib-segs::before, :root[data-design="starlight"] .lib-segs::after {
+  content: ""; position: absolute; top: 3px; width: 7px; height: 7px; box-sizing: border-box; pointer-events: none; opacity: .6;
+  border: solid var(--fg-sky-2); border-width: 1.5px 1.5px 0 0;
 }
-@supports (animation-timeline: scroll()) {
-  :root[data-design="starlight"] .lib-segs ul {
-    animation: sl-seg-edges linear both; animation-timeline: scroll(self inline);
-    -webkit-mask: linear-gradient(90deg, transparent, #000 var(--sl-seg-l), #000 calc(100% - var(--sl-seg-r)), transparent);
-    mask: linear-gradient(90deg, transparent, #000 var(--sl-seg-l), #000 calc(100% - var(--sl-seg-r)), transparent);
-  }
+:root[data-design="starlight"] .lib-segs::before { left: 2px; rotate: -135deg; }
+:root[data-design="starlight"] .lib-segs::after { right: 2px; rotate: 45deg; }
+@keyframes sl-seg-more-l { 0% { opacity: 0; } 4%, 100% { opacity: .6; } }
+@keyframes sl-seg-more-r { 0%, 96% { opacity: .6; } 100% { opacity: 0; } }
+@supports (animation-timeline: scroll()) and (timeline-scope: --a) {
+  :root[data-design="starlight"] .lib-segs { timeline-scope: --sl-seg; }
+  :root[data-design="starlight"] .lib-segs ul { scroll-timeline: --sl-seg inline; }
+  :root[data-design="starlight"] .lib-segs::before, :root[data-design="starlight"] .lib-segs::after { opacity: 0; animation: linear both; animation-timeline: --sl-seg; }
+  :root[data-design="starlight"] .lib-segs::before { animation-name: sl-seg-more-l; }
+  :root[data-design="starlight"] .lib-segs::after { animation-name: sl-seg-more-r; }
 }
 :root[data-design="starlight"] .lib-segs li::before {
   content: ""; position: absolute; left: 0; right: 0; bottom: 10px; height: 1px; pointer-events: none;
@@ -1702,6 +1705,7 @@
   /* library: the sections' constellation scrolls sideways under the headline */
   :root[data-design="starlight"] .lib-segs a.pill-filter { padding-inline: 12px; letter-spacing: .14em; }
   :root[data-design="starlight"] .lib-segs ul { flex-wrap: wrap; overflow: visible; padding-right: 8px; row-gap: 2px; }   /* the sections wrap: no word is cut at the edge */
+  :root[data-design="starlight"] .lib-segs::before, :root[data-design="starlight"] .lib-segs::after { display: none; }   /* nothing is past an edge */
   /* Now Playing: the poster alone (the print, the title, the label, the seek and the transport); tags and actions
      share one cream print under it */
   :root[data-design="starlight"] .sl-hero:not(.sl-hero--compact) {

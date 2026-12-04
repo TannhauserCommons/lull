@@ -52,8 +52,13 @@
     var onScroll = function () { if (!frame) frame = requestAnimationFrame(liftNav); };
     liftNav();
     /* arriving (not a refresh, which would undo the listener's own scrolling): the section you are in is brought into the
-       list's view now, and once more when the first visit's measure of the view (above, a frame late) caps the list's height */
-    if (entering) { revealNav = function () { App.revealCurrent(nav); }; revealNav(); }
+       list's view now; and, only when the view has not been measured yet (the first visit, a frame late), once more when
+       that measure caps the list's height. Later measures leave the listener's scrolling alone */
+    if (entering) {
+      var reveal = function () { App.revealCurrent(nav); };
+      reveal();
+      if (!view.style.getPropertyValue('--view-h')) revealNav = reveal;
+    }
     view.addEventListener('scroll', onScroll, { passive: true });
     return function () { cancelAnimationFrame(frame); view.removeEventListener('scroll', onScroll); liftNav = null; revealNav = null; };
   };

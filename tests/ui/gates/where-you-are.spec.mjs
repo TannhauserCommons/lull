@@ -54,6 +54,61 @@ test.describe('on a laptop', () => {
   });
 });
 
+// Petal fades its page's foot; Settings' list sticks to that foot wherever its container is 640 px or wider, so its last
+// section must end above the fade (--pt-foot), not under it, at the widths where the list is beside its section
+for (const width of [1180, 1000]) {
+  test.describe(`Petal at ${width} px`, () => {
+    test.use({ viewport: { width, height: 700 } });
+    for (const section of ['shortcuts', 'app']) {
+      test(`Settings ${section} is clear of the page fade`, async ({ page }) => {
+        await openScreen(page, `/settings/${section}`, { design: 'petal' });
+        const gap = await page.evaluate(() => {
+          const main = document.querySelector('.main').getBoundingClientRect(), foot = parseFloat(getComputedStyle(document.querySelector('.main'), '::after').height);
+          return main.bottom - foot - document.querySelector('.sys-nav [aria-current="page"]').getBoundingClientRect().bottom;
+        });
+        expect(gap, 'px between the current section and the fade').toBeGreaterThanOrEqual(0);
+      });
+    }
+  });
+}
+
+// Starlight's Library tab row scrolls on a laptop: a chevron marks an edge with tabs past it. Where the row's scroll can
+// drive it, only that edge's shows; where it can't, an overflowing row still shows one
+test.describe('Starlight tab row', () => {
+  test.use(laptop);
+  const chevrons = (page) => page.evaluate(() => {
+    const row = document.querySelector('.lib-segs'), ul = row.querySelector('ul');
+    const o = (pseudo) => +getComputedStyle(row, pseudo).opacity;
+    return { overflows: ul.scrollWidth > ul.clientWidth + 1, left: o('::before'), right: o('::after'), driven: CSS.supports('animation-timeline', 'scroll()') };
+  });
+  test('a row scrolled to its start marks only its end', async ({ page }) => {
+    await openScreen(page, '/library/albums', { design: 'starlight' });
+    const c = await chevrons(page);
+    expect(c.overflows, 'the row is wider than this window').toBe(true);
+    expect(c.right, 'more tabs to the right').toBeGreaterThan(0);
+    if (c.driven) expect(c.left, 'nothing to the left').toBe(0);
+  });
+  test('a row scrolled to the current tab at its end marks the tabs before it', async ({ page }) => {
+    await openScreen(page, '/downloads', { design: 'starlight' });
+    const c = await chevrons(page);
+    expect(c.left, 'more tabs to the left').toBeGreaterThan(0);
+    if (c.driven) expect(c.right, 'nothing to the right').toBe(0);
+  });
+
+  // the view's height is measured once, a frame after the first visit; a later resize must not bring the section back
+  test('a resize after arriving leaves the list where the listener scrolled it', async ({ page }) => {
+    await openScreen(page, '/settings/app');
+    await page.evaluate(() => { location.hash = '#/home'; });
+    await page.waitForFunction(() => !document.querySelector('.sys-nav'));
+    await page.evaluate(() => { location.hash = '#/settings/app'; });
+    await page.waitForFunction(() => document.querySelector('.sys-nav [aria-current="page"]'));
+    await page.evaluate(() => { document.querySelector('.sys-nav').scrollTop = 0; });
+    await page.setViewportSize({ width: 1180, height: 640 });
+    await page.waitForTimeout(300);                          // the view's resize is reported a frame later
+    expect(await page.evaluate(() => document.querySelector('.sys-nav').scrollTop)).toBe(0);
+  });
+});
+
 test.describe('on a phone', () => {
   test.use(phone);
   for (const design of designs) {
