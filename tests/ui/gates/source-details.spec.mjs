@@ -5,7 +5,7 @@
 // the song plays from its own buffer. docs/context/quality.md#ui-gates.
 
 import { expect, test } from '@playwright/test';
-import { designs, openScreen, spareSong } from './lib.mjs';
+import { designs, ids, openScreen, spareSong } from './lib.mjs';
 
 /* every chip on the page with nothing in it, wherever it is drawn */
 const emptyChips = () => [...document.querySelectorAll('.q-chip')].filter((c) => !c.textContent.trim()).length;
@@ -21,6 +21,21 @@ async function streamWithoutAPeer(page, request) {
   await page.waitForFunction(() => App.player.state.playing && App.player.state.received > 0, null, { timeout: 20000 });
   return track;
 }
+
+test('approved metadata navigation opens the artist from source details without changing playback', async ({ page }) => {
+  await openScreen(page, `/album/${ids.album}`, { clock: false });
+  await page.locator('.tlist .trow .trow__title').first().click();
+  await page.waitForFunction(() => App.player.current() && App.player.state.playing);
+  const playing = await page.evaluate(() => App.player.currentId());
+  await page.evaluate(() => App.hooks.sourceDetails());
+  const sheet = page.locator('.disc-sheet');
+  const artist = sheet.locator('.disc-shead__by a').first();
+  await expect(artist).toHaveAttribute('href', `#/artist/${ids.artist}`);
+  await artist.click();
+  await expect(sheet).toHaveCount(0);
+  await expect(page).toHaveURL(new RegExp(`#/artist/${ids.artist}$`));
+  expect(await page.evaluate(() => App.player.currentId())).toBe(playing);
+});
 
 for (const design of designs) {
   test(`source details of a stream no peer has answered for / ${design}`, async ({ page, request }) => {
