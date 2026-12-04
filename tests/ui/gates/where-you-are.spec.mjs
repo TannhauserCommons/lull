@@ -87,6 +87,7 @@ test.describe('Starlight tab row', () => {
       overflows: ul.scrollWidth > ul.clientWidth + 1, left: chevron('::before'), right: chevron('::after'),
       // headless Chromium hides scrollbars (no room taken), so what the row asks for is read, not its measured size
       scrollbar: getComputedStyle(ul).scrollbarWidth !== 'none',
+      sidewaysOnly: getComputedStyle(ul).overflowY === 'hidden',
     };
   });
   test('a row scrolled to its start draws only its end chevron', async ({ page }) => {
@@ -124,6 +125,7 @@ test.describe('Starlight tab row', () => {
     const c = await cue(page);
     expect(c.overflows, 'the row is wider than this window').toBe(true);
     expect(c.scrollbar, 'the row asks for a scrollbar').toBe(true);
+    expect(c.sidewaysOnly, 'the row scrolls sideways only, never up and down').toBe(true);
     expect([c.left, c.right], 'no chevron').toEqual([false, false]);
   });
   // the desktop app's lighter look stops animations too (web/desktop/desktop.css) and must reach the same fallback

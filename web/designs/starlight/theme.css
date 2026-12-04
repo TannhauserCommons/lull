@@ -1298,7 +1298,7 @@
    sky's ink, which exists only while the row overflows, so the cue is never there for tabs that fit. Chevrons sit above the
    tabs' words, never over a cut one; a row that wraps (a phone, under 640 px) overflows nothing, so the chevrons are only for wider windows. */
 :root[data-design="starlight"] .lib-segs { position: relative; }
-:root[data-design="starlight"] .lib-segs ul { scrollbar-width: thin; scrollbar-color: var(--fg-sky-2) transparent; }
+:root[data-design="starlight"] .lib-segs ul { scrollbar-width: thin; scrollbar-color: var(--fg-sky-2) transparent; overflow-y: hidden; }   /* sideways only: the bar eats row height, which must not make the row scroll up and down too */
 :root[data-design="starlight"] .lib-segs ul::-webkit-scrollbar { display: block; height: 5px; }
 :root[data-design="starlight"] .lib-segs ul::-webkit-scrollbar-thumb { background: var(--fg-sky-2); border-radius: 3px; }
 :root[data-design="starlight"] .lib-segs::before, :root[data-design="starlight"] .lib-segs::after {
