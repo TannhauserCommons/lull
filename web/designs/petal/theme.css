@@ -424,6 +424,8 @@
    Lists: ruled with pixel dashes, the playing row marked like a highlighter; tables; tiles; the source picker
    ===================================================================== */
 :root[data-design="petal"] .trow { border-radius: 0; }
+/* what petal's badges measure in a search row (components.css, --trow-badges-w) */
+:root[data-design="petal"] .tlist--dense { --trow-badges-w: 9.75rem; }
 :root[data-design="petal"] .tlist .trow { background-image: linear-gradient(90deg, var(--pt-rule) 50%, transparent 0); background-size: 6px 2px; background-repeat: repeat-x; background-position: 0 100%; }
 @media (hover: hover) { :root[data-design="petal"] .trow:hover { background-color: var(--bg-2); } }
 :root[data-design="petal"] .trow.is-playing { background-color: var(--pt-row); box-shadow: inset 4px 0 0 var(--heart); }

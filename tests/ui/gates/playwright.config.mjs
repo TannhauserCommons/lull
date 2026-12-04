@@ -119,6 +119,7 @@ export default defineConfig({
     { name: 'home', testMatch: 'home.spec.mjs', fullyParallel: true, use: { viewport: { width: 1440, height: 900 } } },
     // long lists: every row works, drawn or not (a fixture hub of its own: it likes, downloads and reorders)
     { name: 'lists', testMatch: 'lists.spec.mjs', use: { viewport: { width: 1440, height: 900 } } },
+    { name: 'list-columns', testMatch: 'list-columns.spec.mjs', fullyParallel: true, use: { viewport: { width: 1440, height: 900 } } },
     // loops at their own rate and held when asked, in Chromium and in WebKit (Linux's WebKitGTK app, Safari)
     { name: 'loops', testMatch: 'loops.spec.mjs', fullyParallel: true, use: { viewport: { width: 1440, height: 900 } } },
     // the desktop app's own pages in the listener's theme, handed over by main (no hub beside them)

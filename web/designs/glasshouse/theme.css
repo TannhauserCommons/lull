@@ -634,6 +634,9 @@
   }
   :root[data-design="glasshouse"] :is(.tlist:not(.tlist--dense), .disc-search .tlist) .trow__num { font-weight: 600; }
   :root[data-design="glasshouse"] :is(.tlist:not(.tlist--dense), .disc-search .tlist, .lib-pl-list) .trow__n::after { content: "."; }
+  /* a history row's first column is a play time, not a track number, and its scrobble tick sits beside "Saved", not above it */
+  :root[data-design="glasshouse"] .lib-history.tlist:not(.tlist--dense) .trow__n::after { content: none; }
+  :root[data-design="glasshouse"] .lib-history.tlist:not(.tlist--dense) .trow__badges { --trow-badges-w: 6.25rem; flex-direction: row; align-items: center; gap: 4px; }
   /* main: line 1 "title - artist" (never wraps; the artist ellipsises), line 2 the file line, "better than saved" under it */
   :root[data-design="glasshouse"] :is(.tlist:not(.tlist--dense), .disc-search .tlist, .lib-pl-list) .trow__main { display: grid; grid-template-columns: fit-content(78%) minmax(0, 1fr); align-items: baseline; gap: 2px 8px; }
   :root[data-design="glasshouse"] :is(.tlist:not(.tlist--dense), .disc-search .tlist, .lib-pl-list) .trow__title { grid-column: 1; min-width: 0; font: 700 .9375rem/1.25 var(--f-ui); }
@@ -644,7 +647,7 @@
   :root[data-design="glasshouse"] :is(.tlist:not(.tlist--dense), .disc-search .tlist, .lib-pl-list) .trow__fmt { display: block; grid-column: 1 / -1; grid-row: 2; min-width: 0; }
   :root[data-design="glasshouse"] .disc-search .dup-better { display: flex; align-items: center; gap: 4px; grid-column: 1 / -1; grid-row: 3; font: 600 .75rem/1.25 var(--f-px); color: var(--gh-rose-lo); }
   /* the source column: mono "Saved" / "Soulseek" and the sources link (the format chip is the file line now) */
-  :root[data-design="glasshouse"] :is(.tlist:not(.tlist--dense), .disc-search .tlist) .trow__badges { flex-direction: column; align-items: flex-start; justify-content: center; gap: 4px; min-width: 74px; --tag-h: 15px; --tag-ic: 12px; --tag-gap: 4px; }
+  :root[data-design="glasshouse"] :is(.tlist:not(.tlist--dense), .disc-search .tlist) .trow__badges { flex-direction: column; align-items: flex-start; justify-content: center; gap: 4px; --trow-badges-w: 74px; min-width: var(--trow-badges-w); --tag-h: 15px; --tag-ic: 12px; --tag-gap: 4px; }
   :root[data-design="glasshouse"] :is(.tlist:not(.tlist--dense), .disc-search .tlist, .lib-pl-list) .trow__badges .q-chip { display: none; }
   :root[data-design="glasshouse"] :is(.tlist:not(.tlist--dense), .disc-search .tlist) .trow__badges .badge {
     padding: 0; border: 0; background: none; box-shadow: none;

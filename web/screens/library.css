@@ -117,7 +117,9 @@
 .lib-more { display: flex; justify-content: center; margin-top: var(--sp-5); }
 .lib-history .trow { grid-template-columns: 48px var(--art) minmax(0, 1fr) auto auto 52px 40px; }
 .lib-history .trow__num { font-size: .8125rem; }
-.lib-history .scrobble { order: -1; margin-right: var(--sp-2); }
+/* the badge cell also holds the scrobble tick (28 px and its margin), which never gives up its room to the quality chip */
+.lib-history { --trow-badges-w: 15rem; }
+.lib-history .scrobble { order: -1; flex: none; margin-right: var(--sp-2); }
 @container tlist (min-width: 760px) {
   .lib-history .trow { grid-template-columns: 48px var(--art) minmax(0, 1.3fr) minmax(0, 1fr) auto auto 52px 40px; }
 }

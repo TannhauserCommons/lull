@@ -107,10 +107,13 @@ label.sys-row { cursor: pointer; }
 .sys-seg--wrap .seg__btn { white-space: normal; line-height: 1.15; padding: 6px 12px; }
 @container sys-card (max-width: 560px) { .sys-seg { max-width: 100%; } .sys-seg .seg__btn { padding: 0 var(--sp-2); } .sys-seg--wrap .seg__btn { padding: 6px 8px; } }
 
+/* the readout beside the slider and the gap the end labels leave for it are one width, in rem: the labels' own font is
+   smaller, so em there made them run past the slider's end */
+.sys-range, .sys-range__ends { --sys-range-out: 4.25rem; }
 .sys-range { display: flex; align-items: center; gap: var(--sp-3); width: min(340px, 100%); }
 .sys-range .range { flex: 1; min-width: 0; }
-.sys-range__out { min-width: 4.5em; font: 800 .9375rem/1 var(--f-ui); text-align: left; }
-.sys-range__ends { display: flex; justify-content: space-between; width: min(340px, 100%); padding-right: calc(4.5em + var(--sp-3)); margin-top: -10px; font: var(--t-micro); color: var(--fg-2); }
+.sys-range__out { min-width: var(--sys-range-out); font: 800 .9375rem/1 var(--f-ui); text-align: left; }
+.sys-range__ends { display: flex; justify-content: space-between; width: min(340px, 100%); padding-right: calc(var(--sys-range-out) + var(--sp-3)); margin-top: -10px; font: var(--t-micro); color: var(--fg-2); }
 
 .sys-stepper { display: inline-flex; align-items: center; gap: var(--sp-2); }
 .sys-stepper__val { min-width: 6.5em; text-align: center; font: 800 .9375rem/1 var(--f-ui); }
@@ -222,7 +225,8 @@ label.sys-row { cursor: pointer; }
 .sys-then { margin: 0 2px; font: var(--t-micro); color: var(--fg-2); }
 .sys-plus { margin: 0 1px; font: 800 .875rem/1 var(--f-ui); color: var(--fg-2); }
 .sys-nomatch { margin: var(--sp-6) 0; text-align: center; font: var(--t-body); color: var(--fg-2); }
-.sys-section .sys-keys__groups { columns: 2 300px; }
+/* in Settings the list follows the "Open the shortcuts overlay" button, which its first heading would otherwise touch */
+.sys-section .sys-keys__groups { columns: 2 300px; margin-top: var(--sp-5); }
 
 /* =====================================================================
    Command palette (top-anchored dialog)

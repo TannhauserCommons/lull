@@ -132,6 +132,8 @@
 }
 :root[data-design="skydeck"][data-theme="night"] .sky-specks::after { opacity: .9; }
 @keyframes sd-twinkle { from { opacity: .6; } to { opacity: 1; } }
+/* the sky's own sparkles are on the wheel and the moon; the shell's three, placed by percentages, landed on the heading's words */
+:root[data-design="skydeck"] .sky-specks > .sparkle { display: none; }
 /* loops rest in hidden tabs */
 :root.is-hidden[data-design="skydeck"] .sky-specks::after,
 :root.is-hidden[data-design="skydeck"] .tray .sg--down,
@@ -400,6 +402,11 @@
 :root[data-design="skydeck"] .seg__ind { background: var(--sd-ink); border-color: var(--sd-ink); box-shadow: none; }
 :root[data-design="skydeck"] .seg__btn:is([aria-selected="true"], [aria-pressed="true"], [aria-checked="true"]) { color: var(--panel); }
 
+/* what skydeck's badges measure (components.css, --trow-badges-w): its quality and source chips are icons and a bare label */
+:root[data-design="skydeck"] .tlist { --trow-badges-w: 6.75rem; }
+:root[data-design="skydeck"] .tlist--dense { --trow-badges-w: 6rem; }
+:root[data-design="skydeck"] .tlist--plays { --trow-badges-w: 5.75rem; }
+:root[data-design="skydeck"] .tlist.lib-history { --trow-badges-w: 9.5rem; }
 /* rows: the hero (or the search card) states format and saved once; rows keep only what differs.
    Hidden facts stay readable to screen readers (visually hidden, not display: none). */
 :root[data-design="skydeck"] :is(.lib, .disc-songs) .trow__badges .badge-saved,
@@ -490,7 +497,7 @@
 :root[data-design="skydeck"] .sys-settings .sys-section > :is(.label-rule, .sys-keys__groups, .sys-row:has(> .sys-row__ctl > .sys-designs)) { column-span: all; }
 :root[data-design="skydeck"] .sys-settings .sys-section :is(.sys-row, .sys-group, .sys-note, .eqp, .sys-packs > li, .hub-lib, .sys-usage, .inset) { break-inside: avoid; }
 :root[data-design="skydeck"] .sys-settings .sys-section .sys-group { break-after: avoid; }
-:root[data-design="skydeck"] .sys-settings .sys-designs { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+:root[data-design="skydeck"] .sys-settings .sys-designs { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
 
 /* Settings: its menu inked like the rail's; the design picker's chosen card inked too */
 :root[data-design="skydeck"] .sys-nav a[aria-current="page"] { background: var(--sd-ink); color: var(--cream); border-color: var(--sd-ink); box-shadow: none; }
