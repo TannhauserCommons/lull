@@ -100,6 +100,26 @@ for (const design of designs) {
     await expect(page.locator('#disc-q')).toBeFocused();
   });
 
+  // a listener's report: the phone's search field had no way to clear the words but holding backspace
+  test(`the phone's search field clears with one tap, the cursor kept in it / ${design}`, async ({ page }) => {
+    await open(page, '/search', { design });
+    const field = page.locator('#disc-q'), clear = page.locator('.disc-q').getByRole('button', { name: 'Clear search' });
+    await expect(clear, 'nothing to clear in an empty field').toBeHidden();
+    await field.tap();
+    await page.keyboard.type('amber');
+    await expect(clear).toBeVisible();
+    await page.waitForFunction(() => location.hash === '#/search?q=amber');
+    // the words never run under the button
+    const [box, words] = await Promise.all([clear.boundingBox(), field.evaluate((i) => i.getBoundingClientRect().right - parseFloat(getComputedStyle(i).paddingRight))]);
+    expect(words, 'where the words end').toBeLessThanOrEqual(box.x);
+    await clear.tap();
+    await expect(field).toHaveValue('');
+    await expect(field, 'the cursor kept in the field').toBeFocused();
+    await expect(clear).toBeHidden();
+    await expect.poll(() => page.evaluate(() => location.hash), 'the search itself cleared').toBe('#/search');
+    await expect(page.locator('[data-filters]')).toBeHidden();
+  });
+
   test(`a song's "…" shows without a hover and opens its menu / ${design}`, async ({ page }) => {
     await open(page, `/playlist/${ids.playlist}`, { design });
     const more = page.locator('#view .trow[data-track-id] [aria-haspopup="menu"]').first();
