@@ -6,7 +6,7 @@
 
 import { expect, test } from '@playwright/test';
 import { chromeNow } from '../checks.mjs';
-import { designs, ids, openScreen, pageTimers } from './lib.mjs';
+import { designs, ids, openScreen, pageTimers, spareSong } from './lib.mjs';
 
 test('approved metadata navigation resolves identities and playback origins without guessing', async ({ page }) => {
   await openScreen(page, `/album/${ids.album}`, { clock: false });
@@ -100,6 +100,43 @@ test('approved metadata navigation opens the playing copy details without changi
   await source.click();
   await expect(page.getByRole('dialog', { name: 'source details' })).toBeVisible();
   expect(await page.evaluate(() => App.player.currentId())).toBe(playing);
+});
+
+test('approved metadata navigation opens an Activity song artist without starting playback', async ({ page }) => {
+  await openScreen(page, '/home', { clock: false });
+  const id = await spareSong(page);
+  const track = await page.evaluate((id) => App.data.track(id), id);
+  await page.evaluate((id) => App.saves.start([id], { mode: 'separate' }), id);
+  await page.locator('header [data-act="open-activity"]').click();
+  const row = page.locator('.now-act__row').filter({ hasText: track.title });
+  const artist = row.locator('.now-act__title a').first();
+  await expect(artist).toHaveAttribute('href', `#/artist/${encodeURIComponent(track.artistId)}`);
+  const album = row.locator('.now-act__title a').nth(1);
+  await expect(album).toHaveAttribute('href', `#/album/${encodeURIComponent(track.albumId)}`);
+  const bounds = await album.evaluate((el) => {
+    const link = el.getBoundingClientRect(), line = el.parentElement.getBoundingClientRect();
+    return { linkRight: link.right, lineRight: line.right, linkBottom: link.bottom, lineBottom: line.bottom };
+  });
+  expect(bounds.linkRight).toBeLessThanOrEqual(bounds.lineRight);
+  expect(bounds.linkBottom).toBeLessThanOrEqual(bounds.lineBottom);
+  await artist.click();
+  await expect(page).toHaveURL(new RegExp(`#/artist/${encodeURIComponent(track.artistId)}$`));
+  expect(await page.evaluate(() => App.player.currentId())).toBeFalsy();
+});
+
+test('approved metadata navigation preserves modified clicks on the playing origin', async ({ page, context }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openScreen(page, `/album/${ids.album}`, { clock: false });
+  await page.locator('.tlist .trow .trow__title').first().click();
+  await page.waitForFunction(() => App.player.current() && App.player.state.playing);
+  const playing = await page.evaluate(() => App.player.currentId());
+  const opened = context.waitForEvent('page', { timeout: 5000 });
+  await page.locator('#mini-sub .mini__from a').click({ modifiers: ['Control'] });
+  const newPage = await opened;
+  await newPage.waitForLoadState();
+  expect(newPage.url()).toMatch(new RegExp(`#/album/${ids.album}$`));
+  expect(await page.evaluate(() => App.player.currentId())).toBe(playing);
+  await newPage.close();
 });
 
 test('approved metadata navigation separates the phone player artist and origin from Now Playing', async ({ page }) => {

@@ -291,7 +291,7 @@
 @media (hover: hover) { .now-act__row:hover { background: var(--bg-2); } }
 .now-act__title { min-width: 0; display: grid; }
 .now-act__title b { font: 800 1rem/1.25 var(--f-ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.now-act__title span { font: var(--t-meta); color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.now-act__title span { font: var(--t-meta); color: var(--fg-2); overflow-wrap: anywhere; }
 .now-act__meta { display: flex; align-items: flex-start; gap: 6px; margin: 4px 0 6px; font: var(--t-micro); letter-spacing: var(--t-micro-track); color: var(--fg-2); }
 .now-act__meta .ic { flex: none; width: 14px; height: 14px; margin-top: 1px; }
 .now-act__meta .sg { width: 12px; height: 12px; margin-top: 2px; }

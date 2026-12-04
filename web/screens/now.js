@@ -873,7 +873,8 @@
   function jobRow(j) {
     var t = j.trackId ? M.track(j.trackId) : null, st = jobState(j);
     var parts = j.kind === 'transfer' ? transferParts(j) : j.kind === 'save' ? saveParts(j, st) : otherParts(j, st);
-    var sub = t ? (j.upgrade ? 'Upgrade, ' : '') + t.artist : j.kind === 'import' ? ('added' in j ? 'Listening history' : j.link ? 'Playlist link' : 'Playlist import') : j.kind === 'rescan' ? 'Library' : '';
+    var sub = t ? html`${j.upgrade ? 'Upgrade, ' : ''}${ui.metadataLink('artist', t.artistId, t.artist)}${t.album ? html`, ${ui.metadataLink('album', t.albumId, t.album)}` : ''}`
+      : j.kind === 'import' ? ('added' in j ? 'Listening history' : j.link ? 'Playlist link' : 'Playlist import') : j.kind === 'rescan' ? 'Library' : '';
     var art = t ? ui.cover(t, 40) : html`<span class="now-act__glyph" aria-hidden="true">${icon(j.kind === 'import' ? 'import' : j.kind === 'rescan' ? 'refresh' : 'soulseek')}</span>`;
     return html`<li class="now-act__row is-${st}">
       <div class="now-act__art">${art}</div>

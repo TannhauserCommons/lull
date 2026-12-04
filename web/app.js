@@ -4671,6 +4671,7 @@
   function copyFailed(url) { App.toast('This browser didn\'t allow copying. The link is ' + url, { kind: 'error', icon: 'link' }); }
   document.addEventListener('click', function (e) {
     var el = e.target.closest('[data-act]'); if (!el || el.disabled) return;
+    if (el.tagName === 'A' && el.getAttribute('data-act') === 'go-playing' && (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)) return;
     var fn = actions[el.getAttribute('data-act')];
     if (!fn) { console.warn('No action registered for', el.getAttribute('data-act')); return; }
     if (el.tagName === 'A') e.preventDefault();
