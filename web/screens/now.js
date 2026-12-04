@@ -83,7 +83,7 @@
     return html`<button class="now-sbtn" data-act="${act}" ${id ? raw('data-id="' + App.esc(id) + '"') : ''} data-fk="sbtn-${act}">${label}</button>`;
   }
   function nowFacts(t) {
-    var cp = P.playingCopy(), chip = ui.qualityChip(cp.format, { solid: true });
+    var cp = P.playingCopy(), chip = ui.qualityChip(cp.format, { solid: true, button: true });
     switch (ps.status) {
       case 'finding': return html`${chip}<span class="device__fact"><span class="spin-ring" aria-hidden="true"></span>${ps.peersFound ? ps.peersFound + ' peers' : 'searching'}</span>`;
       case 'queued': return html`${chip}<span class="device__fact">${ps.queuePos ? 'queue #' + ps.queuePos : 'queued'}</span>`;
