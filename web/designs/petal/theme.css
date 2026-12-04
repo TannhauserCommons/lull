@@ -1261,6 +1261,11 @@
     @keyframes pt-foot { from { opacity: 1; } to { opacity: 0; } }
   }
 }
+/* wherever Settings' list sticks beside its section (lull's rule, screens/settings-fit.js: the list's room is the view's)
+   it ends above the page's faded foot, so its last sections are never under it */
+@container sys (min-width: 640px) {
+  :root[data-design="petal"] .sys-nav { max-height: calc(var(--view-h, 100dvh) - var(--sp-4) - var(--nav-lift, 0px) - var(--pt-foot)); }
+}
 /* a short page is a sheet on the desk that ends where its words end; a long one fills the window and scrolls */
 @media (min-width: 640px) {
   :root[data-design="petal"] .main { align-self: start; max-height: 100%; }
@@ -1280,7 +1285,7 @@
   }
   :root[data-design="petal"] .sys-settings__title { grid-area: 1 / 1; margin: 0 0 18px; }
   :root[data-design="petal"] .sys-settings__grid { display: contents; }
-  :root[data-design="petal"] .sys-nav { grid-area: 2 / 1; max-height: calc(var(--view-h, 100dvh) - var(--sp-4) - var(--nav-lift, 0px) - var(--pt-foot)); }   /* ends above the page's faded foot, so its last section is never under it */
+  :root[data-design="petal"] .sys-nav { grid-area: 2 / 1; }
   :root[data-design="petal"] .sys-detail { grid-area: 1 / 2 / span 2; min-width: 0; padding-top: 10px; }
   :root[data-design="petal"] .sys-section .sys-row { padding-block: 20px; }
   :root[data-design="petal"] .sys-settings__title::before {
