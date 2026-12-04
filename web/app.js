@@ -4156,7 +4156,7 @@
         <div class="pbar__text">
           ${ui.playingFrom('pbar__from', null, { fit: 1 })}
           <div class="pbar__title" data-fit-keep>${fromPath ? html`<a href="#${fromPath}" data-act="go-playing" data-tip="Show the song in ${App.placeName(from)}">${t.title}</a>` : html`<a href="#/album/${t.albumId}">${t.title}</a>`}</div>
-          <div class="pbar__artist" data-fit-keep><a href="#/artist/${t.artistId}">${t.artist}</a></div>
+          <div class="pbar__artist" data-fit-keep>${ui.metadataLink('artist', t.artistId, t.artist)}</div>
           <div class="pbar__badges" data-fit-row>${yt ? '' : ui.sourceBadge(t, { button: true, fit: 1 })}${copy.format ? ui.qualityChip(copy.format, { solid: true, button: true, id: t.id, fit: 3, better: P.switchedCopy() }) : ''}${ps.belowMinimum ? ui.belowBadge({ fit: 2 }) : ''}${yt && ps.unverified ? html`<span class="pbar__ask" data-fit="5"><span class="pbar__ask-q" data-fit="2">Unverified. Right song?</span><button class="btn btn--quiet btn--sm" data-act="verify" data-answer="yes" aria-label="Right song: yes" data-tip="Unverified copy. Right song?">Yes</button><button class="btn btn--quiet btn--sm" data-act="verify" data-answer="no" aria-label="Right song: no, play another copy" data-tip="Unverified copy. Right song?">No</button></span>` : ''}${priv}</div>
         </div>
         <div class="pbar__acts" data-fit="2">${ui.likeButton(t.id)}${saveButton(t)}</div>`;
@@ -4201,15 +4201,17 @@
     $$kept('[data-bind="xfade"]').forEach(function (el) { el.hidden = !ps.crossfade; });
     // mini-player text
     setText($('#mini-title'), idle ? 'Nothing playing' : t.title);
-    /* the artist, and where the song plays from (the whole text opens Now Playing, whose "Playing from" opens it);
-       "your queue" goes without saying */
-    var miniFrom = !idle && P.playingFrom(); if (miniFrom && miniFrom.kind === 'queue') miniFrom = null;
+    var miniFrom = !idle && P.playingFrom();
+    var miniDestination = miniFrom && App.destination({ kind: 'playing-from', place: miniFrom });
+    var miniOrigin = !miniDestination ? '' : miniDestination.type === 'link'
+      ? html`<a href="#${miniDestination.path}" data-act="go-playing">${App.placeName(miniFrom)}</a>`
+      : html`<button data-act="go-playing">${App.placeName(miniFrom)}</button>`;
     var miniLine = !idle && line && (st !== 'streaming' && st !== 'library' || ps.seekWait && P.seekWaitLong()), miniSub = $('#mini-sub');
     /* a tap on the cut-off line shows it whole; the title still opens Now Playing */
     if (miniLine) { setAttr(miniSub, 'data-tip', line); setAttr(miniSub, 'data-tip-cut', ''); }
     else { miniSub.removeAttribute('data-tip'); miniSub.removeAttribute('data-tip-cut'); }
     patch(miniSub, idle ? 'Search or pick something from Home' : miniLine ? esc(line)
-      : html`<span class="mini__artist">${t.artist}</span>${miniFrom ? html`<span class="mini__from">${App.placeName(miniFrom)}</span>` : ''}`);
+      : html`<span class="mini__artist">${ui.metadataLink('artist', t.artistId, t.artist)}</span>${miniOrigin ? html`<span class="mini__from">${miniOrigin}</span>` : ''}`);
     var mt = $('#mini-thumb'); patch(mt, idle ? '<span></span>' : ui.cover(t, 40, { hero: true })); mt.classList.toggle('bezel-thumb--empty', idle);
     App.syncRows();   // which also paints the player's hooks (PlayerView.paint)
     updateMediaSession();

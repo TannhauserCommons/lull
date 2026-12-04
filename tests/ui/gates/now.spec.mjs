@@ -72,6 +72,21 @@ test('approved metadata navigation opens Starlight hero artist and album without
   expect(await page.evaluate(() => App.player.currentId())).toBe(playing);
 });
 
+test('approved metadata navigation separates the phone player artist and origin from Now Playing', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openScreen(page, `/album/${ids.album}`, { clock: false });
+  await page.locator('.tlist .trow .trow__title').first().click();
+  await page.waitForFunction(() => App.player.current() && App.player.state.playing);
+  const playing = await page.evaluate(() => App.player.currentId());
+  await expect(page.locator('#mini-title')).toHaveAttribute('href', '#/now');
+  const artist = page.locator('#mini-sub .mini__artist a');
+  await expect(artist).toHaveAttribute('href', `#/artist/${ids.artist}`);
+  await expect(page.locator('#mini-sub .mini__from a')).toHaveAttribute('href', `#/album/${ids.album}`);
+  await artist.click();
+  await expect(page).toHaveURL(new RegExp(`#/artist/${ids.artist}$`));
+  expect(await page.evaluate(() => App.player.currentId())).toBe(playing);
+});
+
 const sizes = {
   wide: { viewport: { width: 1920, height: 1080 } },
   laptop: { viewport: { width: 1366, height: 768 } },
