@@ -84,7 +84,7 @@
         ${tile('play', 'Plays', num(d.plays), days ? num(Math.round(d.plays / days)) + ' a day' : 'in total')}
         ${tile('peer', 'Artists', num(d.artists), num(d.newArtists) + ' new to you')}
         ${tile('saved', 'Saves', num(d.saves), 'to your library')}
-        ${tile('next', 'Skip rate', pct(d.skipRate), 'skipped before 30 s')}
+        ${tile('next', 'Skip rate', pct(d.skipRate), 'skipped before 30\u00a0s')}
       </div>
       <div class="sys-grid">
         <section class="card sys-card" aria-labelledby="sys-h-artists">${ui.labelRule('top artists', { id: 'sys-h-artists', action: { label: 'Library', href: '#/library/artists' } })}

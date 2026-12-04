@@ -1439,6 +1439,9 @@ textarea.input { height: auto; min-height: 96px; padding: var(--sp-3) var(--sp-4
 @media (pointer: coarse) { .mini .bezel-thumb::before { content: ""; position: absolute; inset: min(0px, calc((100% - var(--hit)) / 2)); } }
 .mini__text { flex: 1; min-width: 0; display: grid; text-align: left; margin: 0 6px; --fit-keep: 100px; }
 .mini__title { font: 800 .9375rem/1.25 var(--f-ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the empty bar's "Nothing playing" is words to read whole, so where a design leaves it less than a line it takes two
+   (a song's title keeps its one line and ellipsis) */
+:root[data-player="idle"] .mini__title { white-space: normal; }
 .mini__sub { font: 600 .8125rem/1.3 var(--f-ui); color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* a design's state chip beside the song's line (lull's "streaming"): empty and hidden unless a design draws it, and it
    gives way before it would cover a button or squeeze the line below its readable width (layout.js); so does the key for another device */

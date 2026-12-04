@@ -1793,10 +1793,10 @@
     return html`<form class="lib-link" data-form="lib-link-import">
       <label class="field__label" for="${id}">Import from a link</label>
       <div class="lib-link__row">
-        <input class="input" id="${id}" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="A Spotify, YouTube, Deezer or SoundCloud playlist link">
+        <input class="input" id="${id}" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Paste a playlist link">
         <button class="btn btn--primary" type="submit">${icon('import')}Import</button>
       </div>
-      <span class="field__help">It becomes a playlist in Library, Playlists. Spotify lets lull read the first 100 songs of a playlist. Importing a link again updates its playlist.</span>
+      <span class="field__help">Spotify, YouTube, Deezer and SoundCloud playlists work. It becomes a playlist in Library, Playlists. Spotify lets lull read the first 100 songs of a playlist. Importing a link again updates its playlist.</span>
       ${saveSongsSwitch('Otherwise they play from Soulseek when you play them.')}
     </form>`;
   }
