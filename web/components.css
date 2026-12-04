@@ -425,12 +425,13 @@ li[data-fill]:empty { display: block; position: static; }
    and the album column, the Saved pill and the scrobble tick started wherever the row before ended. The cell keeps one
    minimum width on every row instead, the width its design's usual badges measure: --trow-badges-w, set on `.tlist`
    (a design sets it per list kind). A row with wider badges still grows its cell, so a value that is too small
-   brings the old zig-zag back and never cuts a badge off; 0 is the old sizing. From 1,240 px the track is a fixed
+   brings the old zig-zag back and never cuts a badge off; 0 is the old sizing. The cell never asks for more than a
+   third of the list, so a narrow list (the Search card) keeps its titles readable. From 1,240 px the track is a fixed
    width of its own (below). */
 .tlist { --trow-badges-w: 12rem; }
 .tlist--dense { --trow-badges-w: 16rem; }
 @container tlist (min-width: 521px) and (max-width: 1239px) {
-  .trow__badges { min-width: var(--trow-badges-w); justify-content: flex-start; }
+  .trow__badges { min-width: min(var(--trow-badges-w), 33cqw); justify-content: flex-start; }
 }
 /* a wide list adds columns inside the badge cell, which takes a fixed width so they read as columns: play counts
    (lists that have them, from 1100 px), then the file's bitrate and sample rate (from 1240 px) */
