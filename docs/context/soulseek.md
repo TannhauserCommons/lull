@@ -116,7 +116,8 @@ The Soulseek server throttles an account that searches too often: seen live on 2
 `matching.rs`, ADR-0008. A file is the song asked for when:
 - **the titles match** after `ids::loose_title` (the catalog merge's normalization: feat., version, remaster, edit and live tags and bare years dropped, accents folded, "&" = "and"), allowing for spacing ("dont" / "don t") and one slip per 8 letters. Numbers must agree ("Part 1" isn't "Part 2"), and a word such as remix, acoustic, instrumental, demo or reprise on one side only makes another recording;
 - **the artists match** the same way (`loose_artist`), or one of several credited ("A, B & C", "A x B") does, or, when the path parser got the artist wrong (a compilation), the artist's name appears in the file's path;
-- **the lengths agree** within 6 s, when both the song and the file report one. An edit or a live take is another recording.
+- **the file's title names no other version** (`lull_core::versions`, the rule YouTube matching uses too, [youtube.md#matching](youtube.md#matching)): "live", cover, remix, acoustic and the like refuse it unless the song's artist, title or album has the word ("Live and Let Die", a live album's songs, a row titled "(Live)"). The live tag is dropped before titles are compared, so without this a live file as long as the studio take passed;
+- **the lengths agree** within 6 s, when both the song and the file report one. An edit or an extended take is another recording. A song with no length takes any length (the version words still apply).
 
 ### Reading paths
 

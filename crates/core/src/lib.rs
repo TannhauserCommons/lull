@@ -26,6 +26,7 @@ pub mod seams;
 pub mod secrets;
 pub mod settings;
 pub mod status;
+pub mod versions;
 pub mod warm;
 pub mod youtube;
 
