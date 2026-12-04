@@ -1368,6 +1368,10 @@
     var num = $(':scope > .trow__num', row), bars = num && $(':scope > .eq', num);
     if (on && num && !bars) num.insertAdjacentHTML('beforeend', EQ); else if (!on && bars) bars.remove();
   }
+  ui.metadataLink = function (kind, id, label) {
+    var destination = App.destination({ kind: kind, id: id });
+    return destination ? html`<a href="#${destination.path}">${label}</a>` : html`${label}`;
+  };
   ui.trackRow = function (track, opts) {
     opts = opts || {}; if (typeof track === 'string') track = M.track(track);
     if (!track) return '';
@@ -1385,10 +1389,10 @@
       <div class="trow__art">${ui.cover(rowCover(track, opts.album), opts.dense ? 40 : 48)}</div>
       <div class="trow__main">
         <button class="trow__title" data-act="play-track" data-id="${track.id}" tabindex="-1">${track.title}</button>
-        <div class="trow__artist"><span class="trow__mini" data-src-mini="${track.id}">${icon(saved ? 'saved' : 'soulseek', saved ? 'Saved' : 'Soulseek')}</span><a href="#/artist/${track.artistId}" tabindex="-1">${track.artist}</a>${opts.artistEnd || ''}</div>
+        <div class="trow__artist"><span class="trow__mini" data-src-mini="${track.id}">${icon(saved ? 'saved' : 'soulseek', saved ? 'Saved' : 'Soulseek')}</span>${ui.metadataLink('artist', track.artistId, track.artist)}${opts.artistEnd || ''}</div>
         ${line ? html`<div class="trow__fmt" aria-hidden="true">${line}</div>` : ''}
       </div>
-      <div class="trow__album"><a href="#/album/${track.albumId}" tabindex="-1">${track.album}</a></div>
+      <div class="trow__album">${ui.metadataLink('album', track.albumId, track.album)}</div>
       ${opts.added ? html`<div class="trow__added">${fmtDate(opts.added, true)}</div>` : ''}
       <div class="trow__badges"><span class="dl-mark" data-dl-mark="${track.id}" ${App.downloads && App.downloads.has(track.id) ? raw('data-on') : ''}>${App.downloads && App.downloads.has(track.id) ? icon('downloaded', 'Downloaded', 'ic-16') : ''}</span>${opts.badges || ''}${opts.dup === 'better' ? ui.dupBetter() : opts.dup ? ui.dupNote() : ''}${ui.sourceBadge(track)}${track.format ? ui.qualityChip(track.format) : ''}${opts.showSources && sourceCount(track) ? html`<button class="trow__sources" data-act="show-sources" data-id="${track.id}" tabindex="-1" aria-label="${sourceCount(track)} sources for ${track.title}. Pick a source" data-tip="Pick a source">${sourceCount(track)} sources</button>` : ''}${opts.plays != null ? html`<span class="trow__plays">${opts.plays === 1 ? '1 play' : opts.plays + ' plays'}</span>` : ''}<span class="trow__rate">${rateLine(track)}</span></div>
       <div class="trow__like">${ui.likeButton(track.id)}</div>
