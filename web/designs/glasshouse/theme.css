@@ -297,6 +297,8 @@
   :root[data-design="glasshouse"] .lib-page::before { width: max-content; max-width: 100%; height: auto; margin: calc(var(--gh-barh) + 10px) 0 8px auto; pointer-events: none;
     font: 400 .875rem/1.6 var(--f-px); letter-spacing: .02em; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     animation: gh-type-line 1500ms steps(44, end) 200ms backwards; }
+  /* a flush window has no padding of its own: the caption keeps the gutter its hero below uses, off the window's edge */
+  :root[data-design="glasshouse"] .lib-page.card--flush::before { max-width: calc(100% - var(--card-pad)); margin-right: var(--card-pad); }
   :root[data-design="glasshouse"] .app[data-screen="album"] .lib-page::before { content: "side a to side b :: " attr(data-meta) " of weather_" / ""; }
   :root[data-design="glasshouse"] .app[data-screen="playlist"] .lib-page::before { content: "for the window seat :: " attr(data-meta) "_" / ""; }
   :root[data-design="glasshouse"] .app[data-screen="artist"] .lib-page::before { content: "a voice on the wire, still transmitting_" / ""; }
@@ -454,7 +456,7 @@
 @media (hover: hover) { :root[data-design="glasshouse"] .card > .card-head:hover::before { animation: gh-sheen 900ms var(--ease-out) 1; } }
 @keyframes gh-sheen { 0% { transform: translateX(-120%); opacity: .9; } 100% { transform: translateX(300%); opacity: 0; } }
 :root[data-design="glasshouse"] :is(.card-head__title, .card > .card-head > h2, .card > .card-head > h3) {
-  flex: 1 1 auto; max-width: calc(100% - 64px); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  flex: 1 0 auto; max-width: calc(100% - 64px); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font: 600 .8125rem/1 var(--f-px); letter-spacing: .03em; color: var(--gh-bar-ink); text-transform: lowercase;
 }
 /* a window's title bar is one line: its links stay in it (a narrow window shortens the title instead), never wrapping
@@ -471,7 +473,9 @@
 }
 :root[data-design="glasshouse"] .card > .card-head > :is(.btn--quiet, a) { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
 :root[data-design="glasshouse"] .card > .card-head > .btn--quiet::before { inset: -6px -2px; }
-:root[data-design="glasshouse"] .card > .card-head > .label-rule__end { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; }
+/* a title bar that is too short for both shortens its caption first, to an ellipsis, and only then the title */
+:root[data-design="glasshouse"] .card > .card-head > .label-rule__end { flex: 0 100 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+:root[data-design="glasshouse"] .card > .card-head > .label-rule__end > span { display: block; overflow: hidden; text-overflow: ellipsis; }
 :root[data-design="glasshouse"] .card > .card-head .label-rule__end * { font-family: var(--f-px); color: var(--gh-bar-ink); }
 :root[data-design="glasshouse"] .card > .card-head .label-rule__end .btn--quiet { min-height: 22px; font: 600 .75rem/1 var(--f-px); }
 
@@ -658,11 +662,11 @@
 }
 @container tlist (min-width: 760px) {
   :root[data-design="glasshouse"] :is(.tlist:not(.tlist--dense), .disc-search .tlist) > .trow {
-    grid-template-columns: var(--gh-num, 26px) var(--art) minmax(0, 1.5fr) minmax(0, .7fr) var(--gh-badges, auto) 40px 52px 40px;
+    grid-template-columns: var(--gh-num, 26px) var(--art) minmax(0, 1.3fr) minmax(0, .9fr) var(--gh-badges, auto) 40px 52px 40px;
     grid-template-areas: "num art main album badges like dur more";
   }
   :root[data-design="glasshouse"] .tlist--dated:not(.tlist--dense) > .trow {
-    grid-template-columns: var(--gh-num, 26px) var(--art) minmax(0, 1.5fr) minmax(0, .7fr) 104px var(--gh-badges, auto) 40px 52px 40px;
+    grid-template-columns: var(--gh-num, 26px) var(--art) minmax(0, 1.3fr) minmax(0, .9fr) 104px var(--gh-badges, auto) 40px 52px 40px;
     grid-template-areas: "num art main album added badges like dur more";
   }
   /* album and artist pages: the album column would repeat one name on every row; the file line gets the room */
@@ -1047,7 +1051,7 @@
 /* the state word: what the stream is doing, in words that name no cause (the state tab has lull's own) */
 :root[data-design="glasshouse"] .pbar__seek::before {
   content: "\25B8  playing"; grid-column: 1; width: 13ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  padding-right: 12px; border-right: 1px solid #3a4058; font: 600 .75rem/1 var(--f-px); letter-spacing: .04em; color: #c6d6f2;
+  padding-right: 12px; border-right: 1px solid #3a4058; font: 600 .75rem/1.4 var(--f-px); letter-spacing: .04em; color: #c6d6f2;   /* 1.4: the box clips for the ellipsis, so a line of 1 cut the tails of p, y and g */
 }
 :root[data-design="glasshouse"] .pbar[data-playing="false"] .pbar__seek::before { content: "\2016  paused"; color: #9aa7c2; }
 :root[data-design="glasshouse"] .pbar__seek:has(.is-transferring)::before { counter-reset: rx var(--rx); content: "\25B8  " counter(rx) "% in"; }

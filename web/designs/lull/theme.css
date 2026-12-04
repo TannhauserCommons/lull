@@ -327,7 +327,8 @@
 }
 :root[data-design="lull"][data-theme="night"] :is(.main::before, .ctx > .region-title, .lull-win__bar) { -webkit-text-stroke-color: #2a1690; text-shadow: 0 3px 0 #0d0830, 0 0 16px rgba(160, 130, 255, .6); }
 /* the window is named by its page, as a desktop names a window by its document (Home's is "discover") */
-:root[data-design="lull"] .main::before { content: attr(data-title); overflow: hidden; text-overflow: ellipsis; padding-right: 220px; }
+/* a block, not the flex box above: text-overflow draws no ellipsis on a flex container's text, so a long title was clipped mid-letter */
+:root[data-design="lull"] .main::before { content: attr(data-title); display: block; line-height: 46px; overflow: hidden; text-overflow: ellipsis; padding-right: 220px; }
 :root[data-design="lull"] .app[data-screen="home"] .main::before { content: "discover"; }
 :root[data-design="lull"] .main::after, :root[data-design="lull"] .ctx > .region-meta {
   position: absolute; top: 10px; height: 24px; display: flex; align-items: center; padding: 0 10px; border-radius: 5px; pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -514,9 +515,9 @@
   :root[data-design="lull"] .pbar__state.is-error { box-shadow: var(--v-lcd-sh), 0 0 0 2px var(--heart); }
 }
 /* the left end: the disc in its chrome ring, standing proud of the tube; then the song on a readout */
-:root[data-design="lull"] .pbar__now { height: var(--bar-h); margin: 0; padding: 0 10px 0 0; gap: 12px; align-self: stretch; --bg: transparent; }
-:root[data-design="lull"] .pbar__text { flex: 1; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); grid-template-areas: "title title" "artist from" "badges badges"; padding: 5px 12px; border-radius: 10px; background: var(--v-lcd); box-shadow: var(--v-lcd-sh); }
-:root[data-design="lull"] .pbar__title { grid-area: title; font: 900 1.0625rem/1.15 var(--f-ui); }
+:root[data-design="lull"] .pbar__now { height: var(--bar-h); margin: 0; padding: 0; gap: 8px; align-self: stretch; --bg: transparent; }
+:root[data-design="lull"] .pbar__text { flex: 1; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); grid-template-areas: "title title" "artist from" "badges badges"; padding: 5px 8px; border-radius: 10px; background: var(--v-lcd); box-shadow: var(--v-lcd-sh); }
+:root[data-design="lull"] .pbar__title { grid-area: title; font: 900 1rem/1.15 var(--f-ui); }
 :root[data-design="lull"] .pbar__artist { grid-area: artist; }
 :root[data-design="lull"] .pbar__badges { grid-area: badges; }
 :root[data-design="lull"] .pbar__from { grid-area: from; margin: 0; font: var(--t-meta); }
@@ -1731,6 +1732,13 @@
 :root[data-design="lull"] .tlist--dense, :root[data-design="lull"] .tlist--plays { --trow-badges-w: 16rem; }
 :root[data-design="lull"] .tlist--album { --trow-badges-w: 6.75rem; }
 :root[data-design="lull"] .tlist.lib-history { --trow-badges-w: 13.75rem; }
+/* the artist's Popular rows in a column too narrow for the plays beside the title: they go under it, so the title keeps the
+   line (the other designs do this on a phone; lull's column is this narrow on a desktop beside the queue) */
+@container tlist (min-width: 521px) and (max-width: 640px) {
+  :root[data-design="lull"] .lib-popular .tlist--plays .trow { grid-template-columns: 32px var(--art) minmax(0, 1fr) auto 52px 40px; grid-template-areas: "num art main like dur more" "num art badges like dur more"; row-gap: 0; }
+  :root[data-design="lull"] .lib-popular .tlist--plays .trow__badges { justify-content: flex-start; }
+  :root[data-design="lull"] .lib-popular .trow__plays { margin-left: 0; }
+}
 /* narrow lists (artist columns): keep the source badge, drop the quality chip so titles breathe */
 @container tlist (max-width: 640px) {
   :root[data-design="lull"] .trow__badges .q-chip { display: none; }
