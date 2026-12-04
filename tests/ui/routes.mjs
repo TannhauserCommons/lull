@@ -43,7 +43,7 @@ export const fixedRoutes = [
   '/stats',
   '/now',
   '/classic',
-  '/welcome',
+  '/setup',
   ...settingsSections.map((s) => `/settings/${s}`),
 ];
 
