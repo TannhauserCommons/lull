@@ -822,7 +822,7 @@ Every class lull's CSS styles and every `data-*` attribute lull's markup sets, e
 ### Settings, Stats and first run
 
 - **Settings:**
-  - structure: `.sys-settings`, `.sys-nav` (with `--nav-lift` beside a section: how far below where it sticks it still sits, the page's heading's height until the page scrolls past it; lull's list is `--view-h` less that tall), `.sys-page`, `.sys-section`, `.sys-card`, `.sys-group`, `.sys-row`, `.sys-grid`, `.sys-span`, `.sys-head`, `.sys-lede`;
+  - structure: `.sys-settings`, `.sys-nav` (with `--nav-lift` beside a section: how far below where it sticks it still sits, the page's heading's height until the page scrolls past it; lull's list is `--view-h` less that tall; a design lays the list out through `--sys-nav-display` (`flex`, `grid`), never `display`, which would keep the section list on a phone beside an open section), `.sys-page`, `.sys-section`, `.sys-card`, `.sys-group`, `.sys-row`, `.sys-grid`, `.sys-span`, `.sys-head`, `.sys-lede`;
   - controls: `.sys-period`, `.sys-pal`, `.sys-usage`, `.sys-ios`;
   - the design picker: `.sys-designs`, `.sys-design` (`data-value` is the design's id; on other elements `data-value` is wiring).
 - **Stats:** `.sys-stats`, `.sys-tiles`, `.sys-tile`, `.sys-bars`, `.sys-bar`, `.sys-heat` (`data-l`: the cell's level, 0 to 4), `.sys-empty-stats`.
@@ -849,6 +849,7 @@ lull's plumbing: these may change in any release.
 - **Built-in designs' own:** `.lull-*`, `.sd-*`, `.sl-*`, `.pt-*`, `.gh-*` classes, and the attributes only their slots set: `data-p`, `data-week`, `data-track`.
 - **Layout utilities:** `.cluster`, `.flow`, `.stacked`, `.spacer`, `.ellipsis`, `.vh`, `.num`, `.prose`, `.fg-2`.
 - **Boot:** `data-booting`.
+- **A scrolling list's wiring:** `data-reveal-current`, on a list that scrolls within itself (the Library's tabs), whose current item lull brings into view on arrival.
 - **A list part's rows:** `data-entry`, what the list adds to a row's item (its queue place, a play's time), for the parts in the row.
 - **Home and Search parts:** `.disc-agg`, `.disc-aggl`, `.disc-alt`, `.disc-alts`, `.disc-cat`, `.disc-cloud`, `.disc-col`, `.disc-fallback`, `.disc-issue`, `.disc-more`, `.disc-note`, `.disc-pending`, `.disc-picker`, `.disc-recover`, `.disc-shead`, `.disc-sheet`, `.disc-steps`, `.disc-sugg`, `.disc-tile-open`, `.disc-why`, `.disc-why-pop`, `.is-all`, `.is-better`, `.is-down`, `.is-nosource`, `.is-stale`, `.is-wait`.
 - **Now Playing parts:** `.now-act`, `.now-fade`, `.is-in`, `.is-lifted`, `.is-ready`, `.is-sorting`.

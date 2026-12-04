@@ -1284,11 +1284,8 @@
 /* settings: the section list is a smoky gadget window too. It stays in view while a section scrolls (lull keeps it
    sticky), so from tablet up it is never taller than the page's room: its list scrolls inside it, above the gadget's
    foot */
-:root[data-design="glasshouse"] .sys-nav { display: flex; flex-direction: column; padding: calc(var(--gh-barh) + 8px) var(--sp-2) 0; border-color: var(--gh-frame); overflow: clip;
+:root[data-design="glasshouse"] .sys-nav { --sys-nav-display: flex; flex-direction: column; padding: calc(var(--gh-barh) + 8px) var(--sp-2) 0; border-color: var(--gh-frame); overflow: clip;
   --gh-foot-r: var(--r-panel); }
-/* its display above outranks lull's "a section on a phone replaces the list" (screens/system.css), so it says so again:
-   an open section shows its own settings, with "All settings" back to the list, not the list over them */
-@container sys (max-width: 639px) { :root[data-design="glasshouse"] .sys-settings.has-section .sys-nav { display: none; } }
 :root[data-design="glasshouse"] .sys-nav::before {
   content: ":: sections"; position: absolute; left: 0; right: 0; top: 0; height: var(--gh-barh); padding: 0 12px; display: flex; align-items: center;
   background: var(--gh-beads) right 10px center / 41px 11px no-repeat, var(--gh-bar); border-bottom: 1px solid var(--gh-frame);

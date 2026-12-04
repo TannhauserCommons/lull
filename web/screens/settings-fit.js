@@ -40,7 +40,7 @@
      height at first, nothing once the page has scrolled past it and the list sticks. Read as the page scrolls (once a frame, and only until the list sticks does it
      change), set on the list alone so nothing else restyles. Settings' mount runs it; it returns its cleanup */
   var liftNav = null, revealNav = null;
-  App.fitSettingsNav = function () {
+  App.fitSettingsNav = function (entering) {
     var nav = view && view.querySelector('.sys-nav'), lift = -1, frame = 0;
     if (!nav) return function () {};
     liftNav = function () {
@@ -51,10 +51,9 @@
     };
     var onScroll = function () { if (!frame) frame = requestAnimationFrame(liftNav); };
     liftNav();
-    /* the list's height is capped by the view's (above), which the first visit measures a frame late: the section you are in
-       is brought into the list's view now, and once more when that first measure lands */
-    revealNav = function () { App.revealCurrent(nav.parentNode); };
-    revealNav();
+    /* arriving (not a refresh, which would undo the listener's own scrolling): the section you are in is brought into the
+       list's view now, and once more when the first visit's measure of the view (above, a frame late) caps the list's height */
+    if (entering) { revealNav = function () { App.revealCurrent(nav); }; revealNav(); }
     view.addEventListener('scroll', onScroll, { passive: true });
     return function () { cancelAnimationFrame(frame); view.removeEventListener('scroll', onScroll); liftNav = null; revealNav = null; };
   };

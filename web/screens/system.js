@@ -948,7 +948,7 @@
     return html`<div class="sys-page sys-settings ${sec ? 'has-section' : 'is-index'}">
       <h1 class="t-display sys-settings__title">settings</h1>
       <div class="sys-settings__grid">
-        <nav class="sys-nav s-panel" aria-label="Settings sections" data-reveal-current><ul>${SECTIONS.map(function (x) {
+        <nav class="sys-nav s-panel" aria-label="Settings sections"><ul>${SECTIONS.map(function (x) {
           var on = x[0] === cur;   // with no section, Playback shows beside the list (wide) but is not "current" in the phone list
           return html`<li><a class="sys-nav__item ${on && !sec ? 'sys-nav__item--default' : ''}" href="#/settings/${x[0]}" ${on && sec ? raw('aria-current="page"') : ''}>${icon(x[2])}<span class="sys-nav__text"><span class="sys-nav__label">${x[1]}</span><span class="sys-nav__desc">${x[3]}</span></span>${icon('chevron-right', null, 'ic-16 sys-nav__chev')}</a></li>`;
         })}</ul></nav>
@@ -975,7 +975,7 @@
       App.on('pwa', function () { repaint('#sys-install', installBody()); }),
       App.on('config', function (key) { if (key === 'LULL_NAMING' || key === 'LULL_MUSIC_DIR') repaint('#sys-naming', namingBox()); })
     ];
-    offs.push(App.fitSettingsNav());   // the tab list fits the view below where it sits (screens/settings-fit.js)
+    offs.push(App.fitSettingsNav(!ctx.refresh));   // the tab list fits the view below where it sits (screens/settings-fit.js)
     ctx.onCleanup(function () {
       offs.forEach(function (off) { off(); });
       if (!/^#\/settings\/app\b/.test(location.hash)) { desk = null; srvUpd = null; }   // leaving Settings > App: ask again next visit
