@@ -1262,6 +1262,9 @@
 /* a short page is a sheet on the desk that ends where its words end; a long one fills the window and scrolls */
 @media (min-width: 640px) {
   :root[data-design="petal"] .main { align-self: start; max-height: 100%; }
+  /* Now Playing is the exception: the queue beside it runs the window's full height, so its sheet does too, instead of stopping
+     a hand's width above the player bar with the desk showing under it */
+  :root[data-design="petal"] .app[data-view="now"] .main { align-self: stretch; }
 }
 /* washi tape sits on a card's top edge where its head has no words: the middle, not the corner a link lives in */
 :root[data-design="petal"] .disc-mod:nth-child(even) .disc-card::after { left: 50%; right: auto; margin-left: -46px; }
@@ -1417,10 +1420,11 @@
 
 
 
-/* covers grow a little with a wide page (a hundred albums fill it either way) and the playlists page puts its import
+/* covers grow a touch with a wide page, to 184 px at most, so the rest of the width is more columns (ADR-0007) and not 236 px
+   covers (a hundred albums fill it either way); the playlists page puts its import
    form beside the playlists instead of far below them */
 @container main (min-width: 1500px) {
-  :root[data-design="petal"] .lib-grid:not(.lib-grid--tight, .lib-grid--artists) { grid-template-columns: repeat(auto-fill, minmax(clamp(160px, 11cqi, 240px), 1fr)); }
+  :root[data-design="petal"] .lib-grid:not(.lib-grid--tight, .lib-grid--artists) { grid-template-columns: repeat(auto-fill, minmax(clamp(160px, 8cqi, 184px), 1fr)); }
   :root[data-design="petal"] .lib-card:has(> .lib-link-card) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(380px, 520px); grid-auto-flow: row; column-gap: 40px; align-items: start; }
   :root[data-design="petal"] .lib-card:has(> .lib-link-card) > * { grid-column: 1 / -1; }
   :root[data-design="petal"] .lib-card:has(> .lib-link-card) > .lib-grid { grid-column: 1; grid-row: 2; }
