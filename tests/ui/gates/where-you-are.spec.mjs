@@ -170,9 +170,9 @@ test.describe('on a phone', () => {
     test(`All settings returns from a section to the section list, whose sections open / ${design}`, async ({ page }) => {
       await openScreen(page, '/settings/privacy', { design });
       await page.locator('.sys-back').click();
-      await page.waitForFunction(() => location.hash === '#/settings');
-      expect(await page.evaluate(() => getComputedStyle(document.querySelector('.sys-nav')).display), 'the section list').not.toBe('none');
-      expect(await page.locator('.sys-detail').isVisible(), 'no section open').toBe(false);
+      // the hash changes before the screen is drawn again: wait for the list, not the address
+      await expect(page.locator('.sys-nav'), 'the section list').toBeVisible();
+      await expect(page.locator('.sys-detail'), 'no section open').toBeHidden();
       await page.locator('.sys-nav a').first().click();
       await page.waitForFunction(() => /^#\/settings\/./.test(location.hash));
       await expect(page.locator('.sys-detail'), 'the section opened from the list').toBeVisible();
