@@ -8,7 +8,7 @@
 // - Home's lead follows the player: a song started on Home shows in it at once, in every design.
 
 import { expect, test } from '@playwright/test';
-import { designs, openScreen } from './lib.mjs';
+import { designs, ids, openScreen } from './lib.mjs';
 
 /** This test's own feed on the fixture hub (X-Fixture-Client). */
 async function feedOf(page, request, shape) {
@@ -85,6 +85,19 @@ test('a slow connection still opens the why popover at once, with the full sente
   await expect(page.locator('.disc-why')).toContainText(pick.reasons[0].name, { timeout: 500 });
   expect(Date.now() - opened).toBeLessThan(1500);
   await expect(page.locator('.disc-why')).toContainText("You've played them 14 times.", { timeout: 5000 });
+});
+
+test('approved metadata navigation opens the Glasshouse Home artist without changing playback', async ({ page }) => {
+  await openScreen(page, `/album/${ids.album}`, { design: 'glasshouse', clock: false });
+  await page.locator('.tlist .trow .trow__title').first().click();
+  await page.waitForFunction(() => App.player.current() && App.player.state.playing);
+  const playing = await page.evaluate(() => App.player.currentId());
+  await page.evaluate(() => { location.hash = '#/home'; });
+  const artist = page.locator('.gh-aimp__artist a');
+  await expect(artist).toHaveAttribute('href', `#/artist/${ids.artist}`);
+  await artist.click();
+  await expect(page).toHaveURL(new RegExp(`#/artist/${ids.artist}$`));
+  expect(await page.evaluate(() => App.player.currentId())).toBe(playing);
 });
 
 // Home's lead (a design's homeLead slot: Glasshouse's media window, Starlight's sky) is drawn from the player, so a song
