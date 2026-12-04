@@ -83,7 +83,8 @@ impl Wanted {
     /// Whether a length (seconds) is the song's, within `slack_s`; any length is, when the song's
     /// isn't known.
     pub fn length_agrees(&self, length: u32, slack_s: u32) -> bool {
-        self.duration.is_none_or(|d| d.abs_diff(length) <= slack_s)
+        self.duration
+            .is_some_and(|d| length > 0 && d.abs_diff(length) <= slack_s)
     }
 
     /// The song's album, for finding a full-album upload.
@@ -157,9 +158,9 @@ pub fn judge(wanted: &Wanted, c: &Candidate, strictness: Match) -> Option<i32> {
     if !artist_agrees(wanted, c, artist_part.as_deref()) {
         return None;
     }
-    let off = match (wanted.duration, c.duration) {
+    let off = match (wanted.duration, c.duration.filter(|duration| *duration > 0)) {
         (Some(want), Some(have)) => want.abs_diff(have),
-        _ => 0,
+        _ => return None,
     };
     if off > slack_s(strictness) {
         return None;
@@ -207,10 +208,9 @@ pub fn plausible(wanted: &Wanted, c: &Candidate) -> bool {
     if another_version(wanted, c) {
         return false;
     }
-    if let (Some(want), Some(have)) = (wanted.duration, c.duration)
-        && have.abs_diff(want) * 4 > want
-    {
-        return false;
+    match (wanted.duration, c.duration.filter(|duration| *duration > 0)) {
+        (Some(want), Some(have)) if have.abs_diff(want) <= want / 4 => {}
+        _ => return false,
     }
     let title = c.track.as_deref().map_or_else(|| loose_title(&c.title), loose_title);
     !wanted.title.is_empty() && contains_words(&title, &wanted.title)

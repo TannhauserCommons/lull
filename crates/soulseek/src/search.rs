@@ -491,9 +491,9 @@ impl Searches {
             outcome = self.search_for(track, &wanted, &alias, priority).await;
         }
         if matches!(outcome, Ok(0))
-            && let Some(looser) = wanted.looser_query(text)
+            && let Some(alternate) = Wanted::alias_query(track).or_else(|| wanted.looser_query(text))
         {
-            outcome = self.search_for(track, &wanted, &looser, priority).await;
+            outcome = self.search_for(track, &wanted, &alternate, priority).await;
         }
         outcome.map(drop)
     }
