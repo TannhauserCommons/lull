@@ -3381,7 +3381,9 @@
         return start(a);
       },
       play: function () { return start(a); },
-      pause: function () { abandonSwitch(); halt(a.el); abandonFade(); return Promise.resolve(); },
+      /* where it stopped goes out at once, as a seek's landing does: the element's own `pause` event comes a task later,
+         after the pause is drawn, and the paused time would move a moment after it showed */
+      pause: function () { abandonSwitch(); halt(a.el); abandonFade(); if (a.item) time(a); return Promise.resolve(); },
       seek: function (sec) { abandonSwitch(); a.el.currentTime = sec + shift(a); time(a); return Promise.resolve(); },
       setVolume: function (v) { volume = v; levels(); return Promise.resolve(); },
       setNext: function (it) {
