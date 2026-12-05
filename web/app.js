@@ -2457,17 +2457,9 @@
   P.toggleMute = function () { ps.muted = !ps.muted; applyLevels(); changed('volume'); };
 
   /* ---------- queue ---------- */
-  /* a song only Soulseek peers know has no catalog fact to match files by: the file its search row names is the evidence the
-     hub matches it by ("result": evidence the hub still checks against the device's rules, never a pick), for every way
-     the song is queued from that search. A song saved or downloaded plays as any other. */
-  var resultFiles = {};
-  App.noteResultFile = function (id, best) {
-    if (best && best.peer && best.path) resultFiles[id] = { peer: best.peer, path: best.path, result: true }; else delete resultFiles[id];
-  };
-  function resultFileFor(id) { return App.isSaved(id) ? null : resultFiles[id] || null; }
   function entry(id, group, source) {
     quSeq += 1;
-    return { uid: 'q' + quSeq, trackId: id, group: group || 'context', resolve: App.isSaved(id) ? 'ready' : 'resolved', source: source || resultFileFor(id) };
+    return { uid: 'q' + quSeq, trackId: id, group: group || 'context', resolve: App.isSaved(id) ? 'ready' : 'resolved', source: source || null };
   }
   /* the song set as next stays loaded when it is still next (a reorder elsewhere in the queue, an append) */
   function queueChanged() {
@@ -2486,7 +2478,9 @@
     var nextUp = ps.queue.slice(ps.index + 1).filter(function (e) { return e.group === 'next'; });
     endPlay('skipped'); releaseNext();
     start = clamp(start || 0, 0, Math.max(0, ids.length - 1));
-    ps.queue = ids.map(function (id) { return entry(id, group, sources[id]); });
+    /* a search result's file ("result": evidence the hub still checks against the device's rules, never a pick) belongs to the
+       one occurrence the listener chose, not to the song wherever else it sits in the queue */
+    ps.queue = ids.map(function (id, i) { var s = sources[id]; return entry(id, group, s && s.result && i !== start ? null : s); });
     markOrder();
     ps.queue.splice.apply(ps.queue, [start + 1, 0].concat(nextUp));
     ps.radio = opts.radio || null;
@@ -2525,10 +2519,10 @@
   function startIfStopped(at, opts) {
     if (ps.status === 'idle') load(0, opts); else if (ps.status === 'ended') load(at, opts);
   }
-  P.playNext = function (ids) {
+  P.playNext = function (ids, opts) {
     ids = [].concat(ids); if (!ids.length) return;
-    var at = ps.queue.length ? ps.index + 1 : 0;
-    ps.queue.splice.apply(ps.queue, [at, 0].concat(ids.map(function (id) { return entry(id, 'next'); })));
+    var at = ps.queue.length ? ps.index + 1 : 0, sources = opts && opts.sources || {};
+    ps.queue.splice.apply(ps.queue, [at, 0].concat(ids.map(function (id) { return entry(id, 'next', sources[id]); })));
     startIfStopped(at);
     queueChanged();
     App.toast(ids.length > 1 ? ids.length + ' songs will play next' : 'Playing next: ' + titleOf(ids[0]), { confirms: true, group: 'queue', n: ids.length, together: queued, icon: 'queue' });
@@ -2537,8 +2531,8 @@
      never starts music on its own) */
   P.addToQueue = function (ids, opts) {
     ids = [].concat(ids); if (!ids.length) return;
-    var at = ps.queue.length ? nextUpEnd() : 0;
-    ps.queue.splice.apply(ps.queue, [at, 0].concat(ids.map(function (id) { return entry(id, 'next'); })));
+    var at = ps.queue.length ? nextUpEnd() : 0, sources = opts && opts.sources || {};
+    ps.queue.splice.apply(ps.queue, [at, 0].concat(ids.map(function (id) { return entry(id, 'next', sources[id]); })));
     startIfStopped(at, { autoplay: !(opts && opts.paused) });
     queueChanged();
     App.toast(ids.length > 1 ? 'Added ' + ids.length + ' songs to the queue' : 'Added to queue: ' + titleOf(ids[0]), { confirms: true, group: 'queue', n: ids.length, together: queued, icon: 'queue' });
@@ -4338,7 +4332,20 @@
     var ids = listIds(el), row = el.closest('.trow[data-track-id]'), l = el.closest('[data-ids]');
     if (!ids || !row) return { ids: ids };
     var at = Array.prototype.indexOf.call(l.querySelectorAll('.trow[data-track-id]'), row);
-    return { ids: ids, opts: ids[at] === row.getAttribute('data-track-id') ? { index: at } : undefined };
+    var opts = ids[at] === row.getAttribute('data-track-id') ? { index: at } : undefined, from = resultSources(row);
+    if (from) opts = Object.assign(opts || {}, { sources: from });
+    return { ids: ids, opts: opts };
+  }
+  /* the files a search list's songs were found as ({ id: { peer, path } } in the list's data-result-files): for a song only
+     peers know, that file is the evidence the hub matches it by. Saved songs play as any other. */
+  function resultSources(el) {
+    var l = el.closest('[data-result-files]'), id = (el.closest('[data-track-id]') || el).getAttribute('data-track-id') || el.getAttribute('data-id'), files;
+    if (!l || !id || App.isSaved(id)) return null;
+    try { files = JSON.parse(l.getAttribute('data-result-files')); } catch (e) { return null; }
+    var f = files && files[id];
+    if (!f || !f.peer || !f.path) return null;
+    var out = {}; out[id] = { peer: f.peer, path: f.path, result: true };
+    return out;
   }
   function playRow(id, el) { var p = listPick(el); P.playTrack(id, p.ids, p.opts); }
   /* the Queue panel (phone: Now Playing, Queue tab) */
@@ -4483,8 +4490,8 @@
     'play-ids': function (el) { P.playList(ids(el), 0); },
     'go-playing': function () { App.goPlaying(); },
     'view-cover': function (el) { App.viewCover({ kind: el.getAttribute('data-kind') || 'track', id: el.getAttribute('data-id') }); },
-    'queue-next': function (el) { P.playNext(ids(el)); },
-    'queue-add': function (el) { P.addToQueue(ids(el)); },
+    'queue-next': function (el) { P.playNext(ids(el), { sources: resultSources(el) }); },
+    'queue-add': function (el) { P.addToQueue(ids(el), { sources: resultSources(el) }); },
     'like': function (el) { var id = el.getAttribute('data-id') || P.currentId(); if (id) App.toggleLike(id); },
     'save': function (el) { var id = el.getAttribute('data-id') || P.currentId(), s = state.saves[id]; if (s && s.status === 'failed') App.saves.retry(id); else if (id || ids(el).length) App.saves.start(songIds(el)); },
     'save-album': function (el) { withAlbum(el.getAttribute('data-id'), App.saves.start); },

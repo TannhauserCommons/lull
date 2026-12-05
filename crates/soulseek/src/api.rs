@@ -201,8 +201,17 @@ async fn stream(
     // A search result's own file is evidence, not an override: it plays only while matching still
     // vouches for it and this device's rules take it (format, cap, minimum); otherwise the song
     // plays as any other, and a song with no other evidence has no copy.
-    let evidence = match (&pick.peer, &pick.path, pick.result.unwrap_or(false)) {
-        (Some(peer), Some(path), true) => svc
+    // The device's ordinary rules decide first: a song with a copy matching already vouches for
+    // plays by them, so the result's file is consulted only for a song with none. Then the file
+    // must pass the same format, cap and minimum rules as any copy (`policy`).
+    let rules = svc.rules.get().with_stream(&profile);
+    let has_ordinary = svc
+        .sources
+        .ordered(&track, &rules, crate::rules::Purpose::Stream)
+        .iter()
+        .any(|r| crate::policy::may_start(&profile, &r.source, track.duration));
+    let evidence = match (&pick.peer, &pick.path, pick.result.unwrap_or(false), has_ordinary) {
+        (Some(peer), Some(path), true, false) => svc
             .sources
             .get_for_result(
                 &track,
@@ -212,7 +221,10 @@ async fn stream(
                     size: 0,
                 },
             )
-            .filter(|s| crate::policy::may_start(&profile, s, track.duration)),
+            .filter(|s| {
+                crate::policy::within_cap(&profile, s, track.duration)
+                    && crate::policy::may_start(&profile, s, track.duration)
+            }),
         _ => None,
     };
     let fetch = match evidence {
@@ -345,7 +357,11 @@ async fn verify(
         "no" => false,
         _ => return Err(Error::BadRequest("answer is yes or no".into())),
     };
-    let track = svc.track(&TrackId(id)).await?;
+    let id = TrackId(id);
+    let track = match svc.fetcher.playing_track(&id, &profile) {
+        Some(playing) => playing,
+        None => svc.track(&id).await?,
+    };
     let copy = svc
         .fetcher
         .playing_copy(&track.id, &profile)

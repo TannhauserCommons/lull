@@ -168,7 +168,8 @@ struct Map {
     /// Songs a search for the song itself has looked for lately (`searched`).
     searched: HashMap<(TrackId, String), Instant>,
     /// Copies whose sound turned out not to be the song (ADR-0016), by (peer, path).
-    wrong: HashMap<TrackId, HashSet<(String, String)>>,
+    /// Per recording (`recording_key`), not per id: another length of the song may be this copy.
+    wrong: HashMap<String, HashSet<(String, String)>>,
     exact: HashMap<TrackId, Vec<(Track, SourceRef)>>,
 }
 
@@ -253,7 +254,7 @@ impl Sources {
         let Ok(map) = self.inner.read() else {
             return Vec::new();
         };
-        let wrong = map.wrong.get(&track.id);
+        let wrong = map.wrong.get(&lull_core::catalog::recording_key(track));
         let is_wrong = |s: &Source| wrong.is_some_and(|w| w.contains(&(s.user.clone(), s.path.clone())));
         let wanted = Wanted::of(track);
         // A file held under the song's own id is the item a search listed for it: it may report no
@@ -309,10 +310,10 @@ impl Sources {
     }
 
     /// A copy whose sound isn't the song: never offered for it again (until the hub restarts).
-    pub fn mark_wrong(&self, track: &TrackId, copy: &SourceRef) {
+    pub fn mark_wrong(&self, track: &Track, copy: &SourceRef) {
         if let Ok(mut map) = self.inner.write() {
             map.wrong
-                .entry(track.clone())
+                .entry(lull_core::catalog::recording_key(track))
                 .or_default()
                 .insert((copy.user.clone(), copy.path.clone()));
         }
@@ -372,6 +373,33 @@ impl Sources {
     /// An exact item is usable only when the caller carries that result's selection.
     pub fn get_for_result(&self, track: &Track, r: &SourceRef) -> Option<Source> {
         self.pool_for_result(track, Some(r)).into_iter().find(|s| s.is(r))
+    }
+
+    /// Why no copy of the track can play when the pool is empty, in the words the picker and
+    /// the player's error share: peers whose files were found but not confirmed as this
+    /// recording, a song with no length to confirm a copy by, or no peer at all.
+    pub fn nothing_to_play(&self, track: &Track) -> &'static str {
+        let pool = self.pool(track);
+        let found = self
+            .inner
+            .read()
+            .ok()
+            .and_then(|m| {
+                m.held.get(&track.id).map(|h| {
+                    h.sources
+                        .iter()
+                        .filter(|s| !pool.iter().any(|p| p.is(&s.source_ref())))
+                        .count()
+                })
+            })
+            .unwrap_or(0);
+        if found > 0 {
+            "peers share files for this song, but none could be confirmed as this recording"
+        } else if track.duration.is_none_or(|d| d == 0) {
+            "no copy could be confirmed as this recording: its length isn't known"
+        } else {
+            "no peer shares this song right now"
+        }
     }
 
     /// Whether any source is known for the track.
