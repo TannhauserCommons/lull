@@ -424,7 +424,7 @@ async fn verify(
     };
     let id = TrackId(id);
     // The recording and the copy come from the one fetch that plays: the answer is about both.
-    let (track, copy) = svc
+    let (track, copy, heard_file) = svc
         .fetcher
         .playing(
             &id,
@@ -439,8 +439,13 @@ async fn verify(
     let copy = copy
         .filter(youtube::is_youtube)
         .ok_or_else(|| Error::Conflict("no YouTube copy of this song is playing".into()))?;
+    // The audio the answer is about is the very file that fetch plays: a cached file of the same
+    // copy at another place (a save, another release's download) is not what was heard.
     let file = svc.cache.complete(&track.id).await?.into_iter().find(|e| {
-        e.source.user == copy.user && e.source.path == copy.path && (copy.size == 0 || e.source.size == copy.size)
+        e.source.user == copy.user
+            && e.source.path == copy.path
+            && (copy.size == 0 || e.source.size == copy.size)
+            && heard_file.as_ref().is_some_and(|heard| *heard == e.path)
     });
     let copy = file.as_ref().map_or(copy, |e| e.source.clone());
     svc.fetcher

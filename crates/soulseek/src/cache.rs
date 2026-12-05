@@ -315,10 +315,11 @@ impl Cache {
 
     /// The listener said this copy isn't `track`: this recording's evidence for exactly this file
     /// (song, user, path and size) goes. The file itself is untouched while any recording still
-    /// holds evidence for it or a play, preload or save holds its song; with neither it is
-    /// removed, the pin check and the unlink under one hold of the pins so no play pins the song
+    /// holds evidence for it, a play, preload or save holds its song, or another fetch (`in_use`,
+    /// the paths of fetches still transferring or read, whatever their release, size or
+    /// recording) uses the very file; with none it is removed, the pin check and the unlink under one hold of the pins so no play pins the song
     /// between them, and its row stays when the unlink fails.
-    pub async fn refuse(&self, track: &Track, source: &SourceRef) -> Result<()> {
+    pub async fn refuse(&self, track: &Track, source: &SourceRef, in_use: &[PathBuf]) -> Result<()> {
         let (recording, track_id, user, path, size) = (
             lull_core::catalog::recording_key(track),
             track.id.as_str().to_owned(),
@@ -351,6 +352,7 @@ impl Cache {
             .into_iter()
             .find(|e| e.source.user == source.user && e.source.path == source.path && e.source.size == source.size);
         match file {
+            Some(file) if in_use.contains(&file.path) => Ok(()),
             Some(file) => self.remove_unless_pinned(&file).await,
             None => Ok(()),
         }
@@ -902,18 +904,18 @@ mod tests {
             size: 8192,
             ..file.clone()
         };
-        cache.refuse(&album, &another_size).await?;
+        cache.refuse(&album, &another_size, &[]).await?;
         assert!(
             cache.certified(&album, &file).await?,
             "another size of the path is another file"
         );
 
-        cache.refuse(&album, &file).await?;
+        cache.refuse(&album, &file, &[]).await?;
         assert!(!cache.certified(&album, &file).await?, "the refused recording");
         assert!(cache.certified(&edit, &file).await?, "another recording of the id");
         assert!(on_disk.exists(), "the other recording still has its file");
 
-        cache.refuse(&edit, &file).await?;
+        cache.refuse(&edit, &file, &[]).await?;
         assert!(!on_disk.exists(), "no recording holds the file any more");
         let rows = db
             .call(|c| Ok(c.query_row("SELECT COUNT(*) FROM soulseek_files", [], |r| r.get::<_, i64>(0))?))
@@ -927,7 +929,7 @@ mod tests {
     /// evict later), and one made while a play holds the song leaves file and row alone; once the
     /// hold ends the same refusal removes it.
     #[tokio::test]
-    async fn a_refusal_keeps_a_file_it_cannot_remove_or_a_playing_song_holds() -> Result<()> {
+    async fn a_refusal_keeps_a_file_it_cannot_remove_or_a_play_or_reader_holds() -> Result<()> {
         let db = Db::memory()?;
         db.migrate(&crate::MIGRATIONS)?;
         let album = recording(Some(298));
@@ -973,10 +975,17 @@ mod tests {
         cache.certify(&album, &file).await?;
 
         let hold = cache.pin(&album.id);
-        cache.refuse(&album, &file).await?;
+        cache.refuse(&album, &file, &[]).await?;
         assert!(on_disk.exists(), "a playing song's file is not removed");
         assert_eq!(rows().await?, 1, "and stays tracked");
         drop(hold);
+
+        // Another release's play still reads the very file: it stays, tracked, whatever this
+        // song's evidence says.
+        cache.refuse(&album, &file, std::slice::from_ref(&on_disk)).await?;
+        assert!(on_disk.exists(), "a file another fetch uses is not removed");
+        assert_eq!(rows().await?, 1, "and stays tracked");
+        cache.certify(&album, &file).await?;
 
         // A directory where the file should be: the unlink fails.
         tokio::fs::remove_file(&on_disk)
@@ -987,7 +996,7 @@ mod tests {
             .map_err(|e| Error::internal(e.to_string()))?;
         cache.certify(&album, &file).await?;
         assert!(
-            cache.refuse(&album, &file).await.is_err(),
+            cache.refuse(&album, &file, &[]).await.is_err(),
             "the failed unlink is reported"
         );
         assert_eq!(rows().await?, 1, "and the row stays");

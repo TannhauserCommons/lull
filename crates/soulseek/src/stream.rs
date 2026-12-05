@@ -26,13 +26,19 @@ pub async fn serve(mut fetch: Arc<Fetch>, headers: &HeaderMap) -> Result<Respons
     let requested = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
     // Start fast's race: another fetch may become the song's before this one sends a byte; the
     // response serves that one (its successor), as the player's next request would.
+    // A request waiting for its first byte is a reader already: its entry's transfer is not let
+    // go for another entry's opening while the player waits on it.
+    let mut reader = fetch.reading();
     let (rx, ask, span, p) = loop {
         let mut rx = fetch.progress();
         match ready(&mut rx, requested, |byte| fetch.ask_for(byte)).await {
             Ok(Ready::Serve(ask, span, p)) => break (rx, ask, span, *p),
             Ok(Ready::Unsatisfiable(size)) => return Ok(unsatisfiable(size)),
             Err(e) => match fetch.successor() {
-                Some(next) => fetch = next,
+                Some(next) => {
+                    reader = next.reading();
+                    fetch = next;
+                }
                 None => return Err(e),
             },
         }
@@ -55,7 +61,7 @@ pub async fn serve(mut fetch: Arc<Fetch>, headers: &HeaderMap) -> Result<Respons
         _ => resp.status(StatusCode::OK),
     };
     let body = Body::from_stream(chunks(Feed {
-        _reader: fetch.reading(),
+        _reader: reader,
         fetch: fetch.clone(),
         asked: None,
         rx,
