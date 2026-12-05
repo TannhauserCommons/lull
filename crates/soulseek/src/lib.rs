@@ -273,11 +273,16 @@ impl Service {
 impl lull_core::seams::Copies for Service {
     async fn finished(&self, track: &Track) -> Vec<(SourceRef, PathBuf)> {
         match self.cache.complete(&track.id).await {
-            Ok(entries) => entries
-                .into_iter()
-                .filter(|e| !youtube::is_youtube(&e.source))
-                .map(|e| (e.source, e.path))
-                .collect(),
+            Ok(entries) => {
+                // Same id, other recording: a copy no match vouched for is no sound reference.
+                let mut own = Vec::new();
+                for e in entries.into_iter().filter(|e| !youtube::is_youtube(&e.source)) {
+                    if self.cache.certified(track, &e.source).await.unwrap_or(false) {
+                        own.push((e.source, e.path));
+                    }
+                }
+                own
+            }
             Err(e) => {
                 tracing::debug!(error = %e, "the song's finished copies");
                 Vec::new()
@@ -309,7 +314,7 @@ impl Transfers for Service {
         let ordered = self.sources.ordered(&track, &rules, Purpose::Save);
         let picks = ordered.iter().filter(|r| !r.queue_too_long);
         let best = picks.clone().next();
-        let mut here = self.fetcher.copies_here(id);
+        let mut here = self.fetcher.copies_here(&track);
         if here.is_empty() {
             here.extend(
                 self.fetcher

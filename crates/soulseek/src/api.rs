@@ -186,8 +186,8 @@ async fn youtube_row(svc: &Service, track: &Track, rules: &crate::rules::Rules) 
 struct Pick {
     peer: Option<String>,
     path: Option<String>,
+    /// The peer and path name a search result's file as evidence, not a pick to play.
     result: Option<bool>,
-    video: Option<String>,
 }
 
 async fn stream(
@@ -198,49 +198,33 @@ async fn stream(
     headers: HeaderMap,
 ) -> Result<Response> {
     let track = svc.track(&TrackId(id)).await?;
-    let result_pick = pick.result.unwrap_or(false);
-    let pick = match (pick.peer, pick.path, pick.video, result_pick) {
-        (None, None, Some(video), true) => Some(
-            svc.fetcher
-                .youtube
-                .find_result(
-                    &track,
-                    &video,
-                    Want::Stream {
-                        max_kbps: profile.max_kbps,
-                    },
-                )
-                .await?
-                .ok_or_else(|| Error::NotFound("The selected upload no longer matches this search result".into()))?
-                .source,
-        ),
-        (Some(peer), Some(path), None, true) => {
-            let wanted = SourceRef {
-                user: peer,
-                path,
-                size: 0,
-            };
-            Some(
-                svc.sources
-                    .get_for_result(&track, &wanted)
-                    .ok_or_else(|| {
-                        Error::NotFound("The selected search result is no longer available; search again".into())
-                    })?
-                    .source_ref(),
+    // A search result's own file is evidence, not an override: it plays only while matching still
+    // vouches for it and this device's rules take it (format, cap, minimum); otherwise the song
+    // plays as any other, and a song with no other evidence has no copy.
+    let evidence = match (&pick.peer, &pick.path, pick.result.unwrap_or(false)) {
+        (Some(peer), Some(path), true) => svc
+            .sources
+            .get_for_result(
+                &track,
+                &SourceRef {
+                    user: peer.clone(),
+                    path: path.clone(),
+                    size: 0,
+                },
             )
-        }
-        (Some(peer), Some(path), None, false) => Some(known_source(&svc, &track, peer, path, &profile).await?),
-        (None, None, None, false) => None,
-        _ => {
-            return Err(Error::BadRequest(
-                "peer and path go together with a selected result".into(),
-            ));
-        }
+            .filter(|s| crate::policy::may_start(&profile, s, track.duration)),
+        _ => None,
     };
-    let fetch = match (pick, result_pick) {
-        (Some(pick), true) => svc.fetcher.stream_result(track, pick, &profile).await?,
-        (pick, false) => svc.fetcher.stream(track, pick, &profile).await?,
-        (None, true) => return Err(Error::BadRequest("a result needs a source".into())),
+    let fetch = match evidence {
+        Some(source) => svc.fetcher.stream_result(track, source.source_ref(), &profile).await?,
+        None => {
+            let pick = match (pick.peer, pick.path, pick.result.unwrap_or(false)) {
+                (_, _, true) | (None, None, _) => None,
+                (Some(peer), Some(path), false) => Some(known_source(&svc, &track, peer, path, &profile).await?),
+                _ => return Err(Error::BadRequest("peer and path go together".into())),
+            };
+            svc.fetcher.stream(track, pick, &profile).await?
+        }
     };
     crate::stream::serve(fetch, &headers).await
 }

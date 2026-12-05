@@ -18,7 +18,7 @@ use lull_core::http::Limit;
 use lull_core::ids::{loose_artist, loose_title};
 use lull_core::model::Track;
 use lull_core::seams::{Copies, Library, Previews};
-use lull_core::youtube::{Format, Reference, Want};
+use lull_core::youtube::{Format, Match, Reference, Want};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -26,7 +26,7 @@ use tokio::sync::watch;
 
 use crate::sound::{self, Print, Zone};
 use crate::ytdlp::Problem;
-use crate::{Service, formats, search};
+use crate::{Service, formats, matching, search};
 
 /// A verdict is good for a month; "couldn't check" is tried again after a day.
 const VERDICT_FOR: i64 = 30 * 86_400;
@@ -197,7 +197,7 @@ pub async fn verdict(svc: &Service, track: &Track, video: &str) -> Result<Verdic
     if let Some(v) = remembered(svc, track, video).await {
         return Ok(v);
     }
-    let key = (track.id.as_str().to_owned(), video.to_owned());
+    let key = (stamp(track), video.to_owned());
     let waiting = svc.checks.running.lock().ok().and_then(|r| r.get(&key).cloned());
     if let Some(mut rx) = waiting {
         if let Ok(Ok(Some(v))) = tokio::time::timeout(WAIT_FOR_CHECK, rx.wait_for(Option::is_some))
@@ -344,12 +344,12 @@ async fn references(svc: &Service, track: &Track, itself: Itself<'_>) -> Vec<Kep
     let catalog = catalog_refs(svc, track).await;
     let soulseek = soulseek_refs(svc, track, itself).await;
     let official = match itself {
-        Itself::Upload(video) => prints_like(svc, &format!("youtube:{}:", track.id.as_str()))
+        Itself::Upload(video) => prints_like(svc, &format!("youtube:{}:", stamp(track)))
             .await
             .into_iter()
             .filter(|k| !k.key.ends_with(&format!(":{video}")))
             .collect(),
-        Itself::File(_) => prints_like(svc, &format!("youtube:{}:", track.id.as_str())).await,
+        Itself::File(_) => prints_like(svc, &format!("youtube:{}:", stamp(track))).await,
     };
     refs.extend(chosen(catalog, soulseek, official));
     refs
@@ -392,7 +392,7 @@ fn agreeing(copies: &[Kept]) -> Vec<Kept> {
 
 /// Confirmed copies and the saved library file.
 async fn own_refs(svc: &Service, track: &Track) -> Vec<Kept> {
-    let mut refs = prints_like(svc, &format!("listener:{}:", track.id.as_str())).await;
+    let mut refs = prints_like(svc, &format!("listener:{}:", stamp(track))).await;
     if let Some(k) = library_ref(svc, track).await {
         refs.push(k);
     }
@@ -402,19 +402,24 @@ async fn own_refs(svc: &Service, track: &Track) -> Vec<Kept> {
 /// The song's saved library file, fingerprinted once (its first 4 minutes).
 async fn library_ref(svc: &Service, track: &Track) -> Option<Kept> {
     let library = svc.checks.library.get()?.clone();
-    let key = format!("library:{}", track.id.as_str());
+    let key = format!("library:{}", stamp(track));
     if let Some(items) = kept_print(svc, &key).await {
         return Some(kept("library", track.id.as_str(), &key, &items));
     }
     let saved = library.saved(std::slice::from_ref(&track.id)).await.ok()?;
-    if saved.is_empty() {
+    // The file under this id must be this recording: a missing length is no evidence of it.
+    let wanted = matching::Wanted::named(&track.artist, &track.title, track.duration);
+    if !saved.iter().any(|t| {
+        t.duration
+            .is_some_and(|d| wanted.length_agrees(d, matching::slack_s(Match::default())))
+    }) {
         return None;
     }
     let resp = library.stream(&track.id, None).await.ok()?;
     let bytes = axum::body::to_bytes(resp.into_body(), LIBRARY_MAX).await.ok()?;
     let dir = svc.dir.join("check");
     tokio::fs::create_dir_all(&dir).await.ok()?;
-    let path = dir.join(format!("library-{}", plain(track.id.as_str())));
+    let path = dir.join(format!("library-{}", plain(&stamp(track))));
     tokio::fs::write(&path, &bytes).await.ok()?;
     let p = path.clone();
     let print = tokio::task::spawn_blocking(move || sound::print_file(&p, Some(FILE_SPAN_S)))
@@ -465,14 +470,26 @@ fn kept(source: &str, id: &str, key: &str, items: &[u32]) -> Kept {
     }
 }
 
+/// What remembered sound evidence is filed under: the recording, not the song's id. Two
+/// recordings (another edit, another length) can share an id, and one's verdict, previews and
+/// prints say nothing of the other.
+fn stamp(track: &Track) -> String {
+    let hash = lull_core::catalog::recording_key(track)
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+    format!("{}~{hash:016x}", track.id.as_str())
+}
+
 /// The key an official upload's print is kept under for the song.
 fn official_key(track: &Track, video: &str) -> String {
-    format!("youtube:{}:{video}", track.id.as_str())
+    format!("youtube:{}:{video}", stamp(track))
 }
 
 /// The key a copy the listener confirmed is kept under for the song.
 pub fn listener_key(track: &Track, copy: &str) -> String {
-    format!("listener:{}:{copy}", track.id.as_str())
+    format!("listener:{}:{copy}", stamp(track))
 }
 
 async fn kept_print(svc: &Service, key: &str) -> Option<Vec<u32>> {
@@ -562,7 +579,7 @@ async fn copy_file(svc: &Service, video: &str) -> Result<PathBuf, Problem> {
 
 /// The catalog's reference prints: kept, else its previews fetched and fingerprinted.
 async fn catalog_refs(svc: &Service, track: &Track) -> Vec<Kept> {
-    let id = track.id.as_str().to_owned();
+    let id = stamp(track);
     let kept: Option<(String, i64)> = svc
         .ctx
         .db
@@ -617,10 +634,7 @@ async fn catalog_refs(svc: &Service, track: &Track) -> Vec<Kept> {
             c.with_reference += 1;
         }
     });
-    let (id, json) = (
-        track.id.as_str().to_owned(),
-        serde_json::to_string(&refs).unwrap_or_default(),
-    );
+    let (id, json) = (stamp(track), serde_json::to_string(&refs).unwrap_or_default());
     let stored = svc
         .ctx
         .db
@@ -673,7 +687,7 @@ fn plain(id: &str) -> String {
 }
 
 async fn remembered(svc: &Service, track: &Track, video: &str) -> Option<Verdict> {
-    let (id, video) = (track.id.as_str().to_owned(), video.to_owned());
+    let (id, video) = (stamp(track), video.to_owned());
     let row: Option<(String, Option<f64>, i64)> = svc
         .ctx
         .db
@@ -779,7 +793,7 @@ pub async fn refused(svc: &Service, track: &Track, video: &str) -> bool {
 }
 
 async fn remember(svc: &Service, track: &Track, video: &str, v: Verdict, reference: Option<String>) {
-    let (id, video, name, score) = (track.id.as_str().to_owned(), video.to_owned(), v.name(), v.score());
+    let (id, video, name, score) = (stamp(track), video.to_owned(), v.name(), v.score());
     let stored = svc
         .ctx
         .db
@@ -1270,6 +1284,36 @@ pub(crate) mod tests {
             ..song()
         };
         assert!(remembered(&svc, &unknown, Match::Close).await?.is_none());
+        let _ = std::fs::remove_dir_all(data);
+        Ok(())
+    }
+    /// Sound evidence is for the recording it was measured against: an upload found not to be
+    /// the studio take says nothing of another length of the song that shares its id.
+    #[tokio::test]
+    async fn a_sound_verdict_and_print_are_for_one_recording_not_every_one_of_the_id()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let (svc, data) = service("verdict-length").await?;
+        let studio = Track {
+            duration: Some(252),
+            ..song()
+        };
+        let edit = Track {
+            duration: Some(238),
+            ..song()
+        };
+        remember(&svc, &studio, "vid", Verdict::Other(0.1), None).await;
+        assert!(refused(&svc, &studio, "vid").await);
+        assert!(!refused(&svc, &edit, "vid").await, "another length is not judged by it");
+        keep_print(&svc, &official_key(&studio, "vid"), &[1, 2, 3]).await;
+        assert_eq!(
+            prints_like(&svc, &format!("youtube:{}:", stamp(&studio))).await.len(),
+            1
+        );
+        assert!(
+            prints_like(&svc, &format!("youtube:{}:", stamp(&edit)))
+                .await
+                .is_empty()
+        );
         let _ = std::fs::remove_dir_all(data);
         Ok(())
     }

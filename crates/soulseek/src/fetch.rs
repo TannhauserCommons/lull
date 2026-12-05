@@ -548,8 +548,17 @@ impl Fetcher {
             .is_ok_and(|l| l.iter().any(|(k, other)| k != but && Arc::ptr_eq(other, f)))
     }
 
-    /// The running fetches of `track` in `map`, whatever their profile, each once.
-    fn of_song(map: &Mutex<HashMap<Key, Arc<Fetch>>>, track: &TrackId) -> Vec<Arc<Fetch>> {
+    /// The running fetches of the song `track` in `map`, whatever their profile, each once. A
+    /// fetch of the same id under other facts (another length, edition) is another recording's,
+    /// never one to join or to read copies from; `of_id` is for what only names the id.
+    fn of_song(map: &Mutex<HashMap<Key, Arc<Fetch>>>, track: &Track) -> Vec<Arc<Fetch>> {
+        Self::of_id(map, &track.id)
+            .into_iter()
+            .filter(|f| same_recording(f, track))
+            .collect()
+    }
+
+    fn of_id(map: &Mutex<HashMap<Key, Arc<Fetch>>>, track: &TrackId) -> Vec<Arc<Fetch>> {
         let Ok(m) = map.lock() else { return Vec::new() };
         let mut found: Vec<Arc<Fetch>> = Vec::new();
         for ((t, _), f) in m.iter() {
@@ -573,10 +582,9 @@ impl Fetcher {
             let (copies, _) = usable(self.sources.ordered(track, &rules, Purpose::Stream));
             first_choice(&copies, profile, track.duration).map(|r| r.source.source_ref())
         };
-        Self::of_song(&self.live, &key.0).into_iter().find(|f| {
-            if f.result_pick.load(Ordering::Relaxed)
-                || lull_core::catalog::recording_key(&f.track) != lull_core::catalog::recording_key(track)
-            {
+        Self::of_song(&self.live, track).into_iter().find(|f| {
+            // A copy only a search result vouched for is shared with a request that names it.
+            if f.result_pick.load(Ordering::Relaxed) && pick.is_none() {
                 return false;
             }
             let p = f.now();
@@ -595,7 +603,7 @@ impl Fetcher {
     fn held_elsewhere(&self, f: &Fetch) -> Vec<SourceRef> {
         [&self.live, &self.upgrades]
             .into_iter()
-            .flat_map(|map| Self::of_song(map, &f.track.id))
+            .flat_map(|map| Self::of_song(map, &f.track))
             .filter(|other| other.profile != f.profile && !other.now().ended())
             .filter_map(|other| other.now().source.map(|s| s.source_ref()))
             .collect()
@@ -660,10 +668,7 @@ impl Fetcher {
             return Ok(f);
         }
         let live = match self.live(&key) {
-            Some(f)
-                if f.result_pick.load(Ordering::Relaxed) != result_pick
-                    || lull_core::catalog::recording_key(&f.track) != lull_core::catalog::recording_key(&track) =>
-            {
+            Some(f) if f.result_pick.load(Ordering::Relaxed) != result_pick || !same_recording(&f, &track) => {
                 self.let_go(&key, &f);
                 None
             }
@@ -723,7 +728,12 @@ impl Fetcher {
         }
         let cached = match &pick {
             Some(copy) => match self.cache.finished(&track.id, copy).await? {
-                Some(entry) if result_pick || self.cache.certified(&track, copy).await? => Some(entry),
+                Some(entry)
+                    if self.cache.certified(&track, copy).await?
+                        || (result_pick && self.sources.get_for_result(&track, copy).is_some()) =>
+                {
+                    Some(entry)
+                }
                 _ => None,
             },
             None => self.best_cached(&track, Purpose::Stream, &rules).await?,
@@ -751,12 +761,11 @@ impl Fetcher {
             }
             None => self.start(
                 track,
-                pick,
+                (pick, result_pick),
                 Purpose::Stream,
                 Want::default(),
                 Slot::Live,
                 profile,
-                result_pick,
             ),
         };
         want(&f, |w| w.streaming = true);
@@ -1168,11 +1177,15 @@ impl Fetcher {
     pub fn prefetch(&self, track: Track, profile: &StreamProfile) -> Arc<Fetch> {
         let key: Key = (track.id.clone(), profile.clone());
         if let Some(f) = self.live(&key) {
-            want(&f, |w| w.prefetch = true);
-            return f;
+            if same_recording(&f, &track) {
+                want(&f, |w| w.prefetch = true);
+                return f;
+            }
+            self.let_go(&key, &f);
         }
         if let Some(f) = self
             .upgrade(&key)
+            .filter(|u| same_recording(u, &track))
             .or_else(|| self.joinable_elsewhere(&track, &key, None))
         {
             return f;
@@ -1181,15 +1194,18 @@ impl Fetcher {
             prefetch: true,
             ..Want::default()
         };
-        self.start(track, None, Purpose::Stream, listed, Slot::Live, profile, false)
+        self.start(track, (None, false), Purpose::Stream, listed, Slot::Live, profile)
     }
 
     /// Whether the song has a fetch for a device of `profile` (live, an upgrade, or another
     /// preset's on a copy that suits it); a live one is marked as listed for preloading.
     pub fn list_live(&self, track: &Track, profile: &StreamProfile) -> bool {
         let key: Key = (track.id.clone(), profile.clone());
-        self.live(&key).inspect(|f| want(f, |w| w.prefetch = true)).is_some()
-            || self.upgrade(&key).is_some()
+        self.live(&key)
+            .filter(|f| same_recording(f, track))
+            .inspect(|f| want(f, |w| w.prefetch = true))
+            .is_some()
+            || self.upgrade(&key).is_some_and(|u| same_recording(&u, track))
             || self.joinable_elsewhere(track, &key, None).is_some()
     }
 
@@ -1248,9 +1264,9 @@ impl Fetcher {
                 && (p.source.as_ref().is_some_and(|s| s.is(&source))
                     || (p.status == Status::Finding && f.on_youtube.load(Ordering::Relaxed) == from_youtube))
         };
-        let running = Self::of_song(&self.live, &track.id)
+        let running = Self::of_song(&self.live, &track)
             .into_iter()
-            .chain(Self::of_song(&self.upgrades, &track.id))
+            .chain(Self::of_song(&self.upgrades, &track))
             .find(joinable);
         let f = match running {
             Some(f) => f,
@@ -1272,18 +1288,17 @@ impl Fetcher {
     /// A save's own fetch: out of the player's way, beside the song's live fetch, when the
     /// player is streaming something else. Its profile only places it.
     fn start_save(&self, track: Track, source: SourceRef) -> Arc<Fetch> {
-        let (slot, profile) = match Self::of_song(&self.live, &track.id).first() {
+        let (slot, profile) = match Self::of_song(&self.live, &track).first() {
             Some(f) => (Slot::Upgrade, f.profile.clone()),
             None => (Slot::Live, self.rules.get().stream),
         };
         self.start(
             track,
-            Some(source),
+            (Some(source), false),
             Purpose::Save,
             Want::default(),
             slot,
             &profile,
-            false,
         )
     }
 
@@ -1378,12 +1393,11 @@ impl Fetcher {
         Ok(self
             .start(
                 track,
-                None,
+                (None, false),
                 Purpose::Stream,
                 Want::default(),
                 Slot::Live,
                 profile,
-                false,
             )
             .job_id
             .clone())
@@ -1413,7 +1427,7 @@ impl Fetcher {
 
     /// The copies of the song playing or on their way, the better one first: a save that can
     /// take one of them needs no second transfer.
-    pub fn copies_here(&self, track: &TrackId) -> Vec<SourceRef> {
+    pub fn copies_here(&self, track: &Track) -> Vec<SourceRef> {
         Self::of_song(&self.upgrades, track)
             .into_iter()
             .chain(Self::of_song(&self.live, track))
@@ -1541,16 +1555,18 @@ impl Fetcher {
         Ok(f)
     }
 
+    /// `pick`: the copy the listener chose, and whether it is a search result's file (advisory:
+    /// the fetch drops it for the ordinary rules when matching doesn't vouch for it).
     fn start(
         &self,
         track: Track,
-        pick: Option<SourceRef>,
+        pick: (Option<SourceRef>, bool),
         purpose: Purpose,
         wanted: Want,
         slot: Slot,
         profile: &StreamProfile,
-        result_pick: bool,
     ) -> Arc<Fetch> {
+        let (pick, result_pick) = pick;
         let f = self.new_fetch(track, purpose, Progress::new(Status::Finding), wanted, slot, profile);
         f.result_pick.store(result_pick, Ordering::Relaxed);
         f.picked
@@ -2265,7 +2281,7 @@ impl Fetcher {
         };
         let f = match job_id {
             Some(_) => self.all().into_iter().find(is),
-            None => Self::of_song(&self.live, track).into_iter().next(),
+            None => Self::of_id(&self.live, track).into_iter().next(),
         }
         .or_else(|| self.ended_fetches.lock().ok()?.iter().rev().find(|f| is(f)).cloned())?;
         if f.now().status != Status::Failed {
@@ -2310,7 +2326,7 @@ impl Fetcher {
     /// The listener said a copy isn't the song ("Right song? No", ADR-0016): it leaves the cache
     /// and the song's live fetch lets go of it, so the player's next opening takes the next copy.
     pub async fn refused(&self, track: &TrackId, copy: &SourceRef) -> Result<()> {
-        for f in Self::of_song(&self.live, track).iter().filter(|f| holds(f, copy)) {
+        for f in Self::of_id(&self.live, track).iter().filter(|f| holds(f, copy)) {
             self.forget(f);
         }
         self.cache.forget(copy).await
@@ -2412,7 +2428,9 @@ impl Fetcher {
             };
             // A copy of YouTube's (the better copy the policy named, or the listener's choice
             // when asked) downloads as YouTube's always do; failing, the next copy is tried.
-            if !youtube::is_youtube(&next.source_ref()) {
+            // Only a copy matching vouched for is remembered for ordinary playback and saves; one
+            // only a search result named stays that result's.
+            if !youtube::is_youtube(&next.source_ref()) && self.sources.get(&f.track, &next.source_ref()).is_some() {
                 self.cache
                     .certify(&f.track, &next.source_ref())
                     .await
@@ -2973,6 +2991,11 @@ impl NotSwitched {
             NotSwitched::Failed => "switching didn't work out",
         }
     }
+}
+
+/// Whether `f` transfers the recording `track` names: the same id under other facts is another.
+fn same_recording(f: &Fetch, track: &Track) -> bool {
+    lull_core::catalog::recording_key(&f.track) == lull_core::catalog::recording_key(track)
 }
 
 /// Where a fetch is a running fetch in `map`, not one that failed or was cancelled.
@@ -3703,6 +3726,75 @@ mod tests {
                 queue: 0,
                 length: Some(200),
             }
+        }
+
+        /// The same id is not the same recording: after a restart the hub still plays the pick
+        /// for the recording it was accepted for, and none of it for another length of the song.
+        #[tokio::test]
+        async fn a_restart_serves_a_pick_to_its_own_recording_and_never_to_another_of_the_same_id() -> Result<()> {
+            let bytes: Vec<u8> = vec![5u8; 300_000];
+            let peer = Peer {
+                per_tick: 32_768,
+                overwrite: false,
+                reported: None,
+                settles: Duration::ZERO,
+            };
+            let fake = Fake::start(HashMap::from([(REMOTE.to_owned(), bytes.clone())]), peer)
+                .await
+                .map_err(|e| Error::internal(e.to_string()))?;
+            let db = lull_core::db::Db::memory()?;
+            db.migrate(&crate::MIGRATIONS)?;
+            let bus = Bus::new();
+            let cache = Cache::new(db.clone(), Services::new(bus.clone()), fake.root.clone(), u64::MAX / 2);
+            let peers = Peers::load(db.clone()).await?;
+            let hub = || {
+                let sources = Sources::new(peers.clone(), Vec::new());
+                Fetcher::new(
+                    fake.slskd.clone(),
+                    Arc::new(RwLock::new(fake.layout.clone())),
+                    cache.clone(),
+                    peers.clone(),
+                    sources.clone(),
+                    Searches::new(fake.slskd.clone(), bus.clone(), db.clone(), sources),
+                    bus.clone(),
+                    Current::from(Rules::default()),
+                    Arc::new(NoYoutube),
+                )
+            };
+            let copy = shared("peer", REMOTE, bytes.len() as u64, "mp3", Some(320), false);
+            let before = hub();
+            before.sources.add(HashMap::from([(track().id, vec![copy.clone()])]));
+            let f = before.play(track(), Some(copy.source_ref())).await?;
+            assert_eq!(ended(&f).await?.status, Status::Done);
+
+            // Same artist, title, album and id, a different edit: 200 s against 280 s.
+            let mut other = track();
+            other.duration = Some(280);
+            assert_ne!(track().duration, other.duration);
+            let after = hub();
+            let named = SourceRef {
+                user: "peer".into(),
+                path: REMOTE.into(),
+                size: 0,
+            };
+            assert!(
+                after.picked(&track(), &named).await?.is_some(),
+                "its own recording keeps the pick"
+            );
+            assert!(
+                after.picked(&other, &named).await?.is_none(),
+                "another recording of the id has no evidence for the cached file"
+            );
+            let played = after.play(other, None).await;
+            let served = match played {
+                Ok(f) => ended(&f).await.map(|p| p.status == Status::Done).unwrap_or(false),
+                Err(_) => false,
+            };
+            assert!(
+                !served,
+                "the cached file of the other recording is not served without a match"
+            );
+            Ok(())
         }
 
         #[tokio::test]

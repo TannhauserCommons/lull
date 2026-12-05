@@ -281,36 +281,6 @@ impl Youtube for Service {
         }))
     }
 
-    async fn find_result(&self, track: &Track, video: &str, want: Want) -> Result<Option<Found>> {
-        self.lanes.wanted_now(&track.id);
-        let settings = self.settings();
-        if settings.mode == Mode::Off {
-            return Ok(None);
-        }
-        self.backed_off()?;
-        let Some(matched) = search::selected(self, track, video, settings.matching)
-            .await
-            .map_err(|p| self.failed(p))?
-        else {
-            return Ok(None);
-        };
-        let (info, _) = search::info(self, &matched.video, false)
-            .await
-            .map_err(|p| self.failed(p))?;
-        let Some(chosen) = formats::choose(&info, want, settings.format) else {
-            return Err(Error::upstream(
-                "youtube",
-                "the selected upload has no audio lull can stream",
-            ));
-        };
-        Ok(Some(Found {
-            source: chosen.copy.source_ref(chosen.size),
-            title: info.title.clone(),
-            channel: info.channel.clone().or(info.uploader.clone()).unwrap_or_default(),
-            official: matched.official,
-        }))
-    }
-
     async fn download(&self, source: &SourceRef, dest: &Path) -> Result<()> {
         let copy =
             Copy::of(source).ok_or_else(|| Error::BadRequest(format!("{} is not a YouTube copy", source.path)))?;

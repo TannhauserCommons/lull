@@ -144,9 +144,6 @@ pub struct SongHit {
     pub duration: Option<u32>,
     pub isrcs: Vec<String>,
     pub mbid: Option<String>,
-    /// An exact upload named by this result, not a name-based match to another row.
-    #[serde(default)]
-    pub youtube_video: Option<String>,
     /// 0..1 (`popularity`).
     pub popularity: f64,
     /// How many times it was played, where a catalog counts them (YouTube Music): the one count of
@@ -486,7 +483,6 @@ fn same_artist(a: &ArtistHit, b: &ArtistHit, namesakes: bool) -> bool {
 /// hasn't been shown, a saved copy or a named release replaces its identity.
 fn fill_song(row: &mut SongHit, hit: SongHit, may_rename: bool) -> bool {
     let before = row.clone();
-    row.youtube_video = None;
     // The catalog's album id goes with the release it names.
     if row.album_source.is_none() && loose_title(&row.album) == loose_title(&hit.album) {
         row.album_source = hit.album_source;
