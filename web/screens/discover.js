@@ -796,7 +796,7 @@
     return html`<section class="card disc-card disc-files" aria-labelledby="disc-h-files">
       ${ui.labelRule('files', { id: 'disc-h-files' })}
       ${S.slsk ? scanLine() : html`<p class="disc-note">Type at least three characters to ask Soulseek peers.</p>`}
-      ${songs.length ? html`<ol class="tlist tlist--dense" data-ids="${songs.map(function (t) { return t.id; }).join(',')}" aria-label="Songs peers share">${songs.map(songRow)}</ol>` : ''}
+      ${songs.length ? html`<ol class="tlist tlist--dense" data-ids="${songs.map(function (t) { return t.id; }).join(',')}" data-result-files="${resultFiles(songs)}" aria-label="Songs peers share">${songs.map(songRow)}</ol>` : ''}
       ${folders.length ? html`${ui.labelRule('folders', { level: 'h3', sm: true })}<div class="shelf disc-shelf">${folders.map(folderTile)}</div>` : ''}
     </section>`;
   }
