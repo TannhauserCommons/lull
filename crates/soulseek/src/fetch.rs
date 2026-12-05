@@ -50,10 +50,11 @@ mod race_tests;
 #[cfg(test)]
 mod start_tests;
 
-use crate::cache::{Cache, Entry, Pin};
+use crate::cache::{Cache, Entry, FileHold, Pin};
 use crate::files;
 use crate::layout::Layout;
 use lull_core::quality::{SaveBelow, StreamBelow};
+use lull_core::seams::FileStamp;
 
 use self::lanes::{Lanes, Priority};
 use crate::peers::Peers;
@@ -318,6 +319,12 @@ pub struct Fetch {
     asked: Mutex<Vec<(u64, u64, Instant)>>,
     asks: AtomicU64,
     _pin: Pin,
+    /// The file this fetch transfers or reads, held in the cache while the fetch lives (until
+    /// its last response is done), so no refusal or eviction of another song removes it.
+    file: Mutex<Option<FileHold>>,
+    /// What that file was when the fetch finished (`Done`): the audio a listener's answer about
+    /// the sound is about, however the path is written again afterwards.
+    stamp: Mutex<Option<FileStamp>>,
 }
 
 #[derive(Default)]
@@ -388,6 +395,13 @@ impl Fetch {
 
     pub fn now(&self) -> Progress {
         self.progress.borrow().clone()
+    }
+
+    /// Lets go of the file hold: this fetch's copy was refused, so its file is no longer kept for it.
+    fn release_file(&self) {
+        if let Ok(mut file) = self.file.lock() {
+            *file = None;
+        }
     }
 
     /// Marks a response body in flight; the fetch counts as playing while any is.
@@ -1783,6 +1797,10 @@ impl Fetcher {
         profile: &StreamProfile,
     ) -> Arc<Fetch> {
         let n = self.next.fetch_add(1, Ordering::Relaxed);
+        let held = progress.path.as_deref().map(|p| self.cache.hold_file(p));
+        let finished = (progress.status == Status::Done)
+            .then(|| progress.path.as_deref().and_then(stamp_of))
+            .flatten();
         Arc::new(Fetch {
             job_id: format!("job-{:x}{n}", lull_core::now()),
             purpose,
@@ -1813,6 +1831,8 @@ impl Fetcher {
             asked: Mutex::default(),
             asks: AtomicU64::new(0),
             _pin: self.cache.pin(&track.id),
+            file: Mutex::new(held),
+            stamp: Mutex::new(finished),
             track,
         })
     }
@@ -2683,12 +2703,7 @@ impl Fetcher {
     /// has now with the file it plays (the audio the listener heard), read from that one fetch: what the listener's answers about the sound ("Right
     /// song?") are about, whichever track record the id resolves to now, and never a copy of
     /// another fetch.
-    pub fn playing(
-        &self,
-        track: &TrackId,
-        profile: &StreamProfile,
-        heard: Heard<'_>,
-    ) -> Option<(Track, Option<SourceRef>, Option<PathBuf>)> {
+    pub fn playing(&self, track: &TrackId, profile: &StreamProfile, heard: Heard<'_>) -> Option<Playing> {
         let key = (track.clone(), profile.clone());
         let f = match heard.play.filter(|p| !p.is_empty()) {
             Some(play) => self.by_play(&key, play)?,
@@ -2701,7 +2716,13 @@ impl Fetcher {
             return None;
         }
         let copy = now.source.map(|s| s.source_ref());
-        Some((f.track.clone(), copy, now.path))
+        // The file only once the play finished: until then there is no audio to have heard whole.
+        let file = now.path.zip(f.stamp.lock().ok().and_then(|s| *s));
+        Some(Playing {
+            track: f.track.clone(),
+            copy,
+            file,
+        })
     }
 
     /// The listener said a copy isn't the song ("Right song? No", ADR-0016): it leaves the cache
@@ -2720,23 +2741,21 @@ impl Fetcher {
         self.drop_from_cache(track, copy).await
     }
 
-    /// The cache's refusal of `copy` for `track`, told which files other fetches still use: a file
-    /// a play of another release, size or recording transfers or reads is theirs, whatever this
-    /// song's evidence says, and stays until they let go.
+    /// The cache's refusal of `copy` for `track`. The file holds of the fetches carrying exactly
+    /// this recording and copy go first (the listener said no to what they carry); a file another
+    /// song's, release's or recording's fetch holds is theirs, whatever this song's evidence
+    /// says, and stays until its last reader is done.
     async fn drop_from_cache(&self, track: &Track, copy: &SourceRef) -> Result<()> {
-        self.cache.refuse(track, copy, &|| self.files_in_use(track, copy)).await
-    }
-
-    /// The files fetches other than the refused copy's own still transfer or read.
-    fn files_in_use(&self, track: &Track, copy: &SourceRef) -> Vec<PathBuf> {
         let side = self.side.lock().map(|s| s.clone()).unwrap_or_default();
-        self.all()
+        for f in self
+            .all()
             .iter()
             .chain(&side)
-            .filter(|f| !(same_recording(f, track) && holds_exactly(f, copy)))
-            .filter(|f| !f.now().ended() || f.readers.load(Ordering::Relaxed) > 0)
-            .filter_map(|f| f.now().path)
-            .collect()
+            .filter(|f| same_recording(f, track) && holds_exactly(f, copy))
+        {
+            f.release_file();
+        }
+        self.cache.refuse(track, copy).await
     }
 
     /// A Soulseek copy that arrived is checked by its sound, out of the way (ADR-0016): one that
@@ -2760,6 +2779,7 @@ impl Fetcher {
             }
             tracing::info!(track = %track.id, peer = copy.user, path = copy.path, "a Soulseek copy isn't the song by its sound");
             this.sources.mark_wrong(track, &copy);
+            f.release_file();
             if let Err(e) = this.drop_from_cache(track, &copy).await {
                 tracing::warn!(error = %e, "dropping a Soulseek copy that isn't the song");
             }
@@ -3159,6 +3179,17 @@ impl Fetcher {
         let before = f.now();
         f.progress.send_modify(change);
         let p = f.now();
+        if p.path != before.path
+            && let (Some(path), Ok(mut file)) = (&p.path, f.file.lock())
+        {
+            *file = Some(self.cache.hold_file(path));
+        }
+        if p.status == Status::Done
+            && (before.status != Status::Done || p.path != before.path)
+            && let Ok(mut stamp) = f.stamp.lock()
+        {
+            *stamp = p.path.as_deref().and_then(stamp_of);
+        }
         let moved = p.status != before.status
             || p.ranges != before.ranges
             || p.ahead != before.ahead
@@ -3559,6 +3590,18 @@ pub struct Heard<'a> {
     pub play: Option<&'a str>,
     pub job: Option<&'a str>,
     pub attempt: Option<u32>,
+}
+
+/// What one fetch is playing, read at one moment: the recording, the copy it has now and, once
+/// the play finished, the file that was heard with what it was then.
+pub struct Playing {
+    pub track: Track,
+    pub copy: Option<SourceRef>,
+    pub file: Option<(PathBuf, FileStamp)>,
+}
+
+fn stamp_of(path: &std::path::Path) -> Option<FileStamp> {
+    std::fs::metadata(path).ok().map(|m| FileStamp::of(&m))
 }
 
 pub fn stream_event(f: &Fetch, p: &Progress) -> serde_json::Value {
@@ -4420,6 +4463,17 @@ mod tests {
                 "an attempt that is not the one heard"
             );
             ended(&first).await?;
+            // The heard file is the one the play finished, as it was then.
+            let file = hub
+                .playing(&id, &profile, heard(Some("a"), None, None))
+                .ok_or_else(|| Error::internal("the play is gone"))?
+                .file;
+            let (path, stamp) = file.ok_or_else(|| Error::internal("a finished play has no heard file"))?;
+            assert_eq!(
+                Some(stamp),
+                super::stamp_of(&path),
+                "the stamp is the finished file's own"
+            );
             Ok(())
         }
 
@@ -4836,18 +4890,34 @@ mod tests {
                     Ok(())
                 })
                 .await?;
-            hub.cache.refuse(&single, &file.source_ref(), &Vec::new).await?;
+            hub.cache.refuse(&single, &file.source_ref()).await?;
             hub.cache.certify(&album, &file.source_ref()).await?;
             assert!(!hub.cache.is_pinned(&album.id), "nothing pins the album's song");
+            // The single's fetch has left the maps; its open response is the last reader.
             let held = open_range(&first, "bytes=0-").await?;
-            assert_eq!(
-                hub.files_in_use(&album, &file.source_ref()),
-                std::slice::from_ref(&on_disk),
-                "the single's open reader is counted as using the file"
-            );
+            hub.forget(&first);
             hub.refused(&album, &file.source_ref()).await?;
             assert!(on_disk.exists(), "the refusal removed a file another release reads");
             assert_eq!(drained(held).await?, bytes, "the reader got the whole file");
+
+            // The last reader is done: the same refusal now retires exactly that file.
+            // The hub's history of ended fetches is the last other handle on it.
+            let weak = Arc::downgrade(&first);
+            drop(first);
+            hub.ended_fetches
+                .lock()
+                .map_err(|_| Error::internal("the history is poisoned"))?
+                .clear();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while weak.strong_count() > 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .map_err(|_| Error::internal("a handle on the single's fetch outlived its last reader"))?;
+            hub.cache.certify(&album, &file.source_ref()).await?;
+            hub.refused(&album, &file.source_ref()).await?;
+            assert!(!on_disk.exists(), "nothing holds the file any more");
             Ok(())
         }
 
@@ -5691,7 +5761,47 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_cache_that_cannot_be_read_stops_the_better_copy_race_instead_of_starting_a_transfer() -> Result<()> {
+        async fn a_finished_copy_of_a_peer_the_race_would_not_ask_still_wins_its_band() -> Result<()> {
+            // LUL2-49 round 13: the finished check looked only at the copies the lanes would ask,
+            // so a finished copy of a peer lull had cancelled on too often today was passed over
+            // (and, as the band's only copy, the race failed with "no better copy").
+            let bytes: Vec<u8> = (0..300_000).map(|i| (i % 241) as u8).collect();
+            let (fake, fetcher) = racing(
+                HashMap::from([(REMOTE.to_owned(), bytes.clone())]),
+                start_fast_rules(),
+                Timed::new(Duration::ZERO, true),
+            )
+            .await?;
+            let known = shared("peer", REMOTE, bytes.len() as u64, "mp3", Some(320), false);
+            fetcher.sources.add(HashMap::from([(track().id, vec![known])]));
+            fetcher.sources.mark_searched(&track());
+            let yt = fetcher.play(track(), None).await?;
+            first_bytes(&yt).await?;
+            let key = (track().id, fetcher.rules.get().stream);
+            let first = fetcher
+                .upgrade(&key)
+                .ok_or_else(|| Error::internal("Soulseek's copy stopped"))?;
+            let done = ended(&first).await?;
+            assert_eq!(done.status, Status::Done, "{:?}", done.error);
+
+            for _ in 0..3 {
+                fetcher.lanes.cancelled("peer");
+            }
+            fetcher.forget(&first);
+            yt.raced.store(false, std::sync::atomic::Ordering::Relaxed);
+            fetcher.better_later(&yt);
+            let again = fetcher
+                .upgrade(&key)
+                .ok_or_else(|| Error::internal("the race did not start"))?;
+            let reused = ended(&again).await?;
+            assert_eq!(reused.status, Status::Done, "{:?}", reused.error);
+            assert_eq!(reused.path, done.path, "the finished copy wins as it lies");
+            assert_eq!(fake.starts().len(), 1, "the peer was not asked again");
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn a_cache_that_cannot_be_read_stops_the_better_copy_race_and_starts_no_transfer() -> Result<()> {
             // LUL2-49 round 11: an unreadable cache read as "nothing finished", and the race went
             // on to ask the peer for a file that may already lie in the cache.
             let bytes: Vec<u8> = (0..300_000).map(|i| (i % 241) as u8).collect();
@@ -5721,10 +5831,21 @@ mod tests {
                     Ok(())
                 })
                 .await?;
-            let stopped = fetcher.finished_copy(&yt, &known).await;
+            // The song's race runs again over the unreadable cache: it stops, and asks nobody.
+            fetcher.forget(&first);
+            yt.raced.store(false, std::sync::atomic::Ordering::Relaxed);
+            fetcher.better_later(&yt);
+            let again = fetcher
+                .upgrade(&key)
+                .ok_or_else(|| Error::internal("the race did not start"))?;
+            let stopped = ended(&again).await?;
+            assert_eq!(stopped.status, Status::Failed, "an unreadable cache stops the race");
+            // The race itself ends with the cache's own error, before it opens any lane: a race
+            // that went on would end with "no better copy sent in time".
             assert!(
-                matches!(stopped, Err(super::super::Stop::Failed(_))),
-                "an unreadable cache is a stop, not 'no finished copy'"
+                stopped.error.as_deref().is_some_and(|e| e.contains("no such table")),
+                "the race stopped on the read error: {:?}",
+                stopped.error
             );
             assert_eq!(fake.starts().len(), asked, "no transfer was started");
             Ok(())

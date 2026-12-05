@@ -361,15 +361,13 @@ async fn switch(
 ) -> Result<Json<Value>> {
     let Json(copy) = body.map_err(|e| Error::BadRequest(e.body_text()))?;
     let id = TrackId(id);
-    let (play, job) = (copy.play.clone(), copy.job.clone());
-    let f = svc.fetcher.adopt(
-        &id,
-        &profile,
-        &copy.source_ref(),
-        false,
-        play.as_deref(),
-        job.as_deref(),
-    )?;
+    // A switch answers an offer: the job that made it says which (a copy named without one
+    // could be another entry's, or an earlier offer's, of the same file).
+    let job = offer_job(copy.job.as_deref())?.to_owned();
+    let play = copy.play.clone();
+    let f = svc
+        .fetcher
+        .adopt(&id, &profile, &copy.source_ref(), false, play.as_deref(), Some(&job))?;
     Ok(Json(svc.fetcher.event(&f)))
 }
 
@@ -400,9 +398,16 @@ async fn not_switched(
         path: b.path,
         size: 0,
     };
+    let job = offer_job(b.job.as_deref())?;
     svc.fetcher
-        .not_switched(&id, &profile, &copy, b.why, b.play.as_deref(), b.job.as_deref())?;
+        .not_switched(&id, &profile, &copy, b.why, b.play.as_deref(), Some(job))?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The offer an action names: no job, no offer.
+fn offer_job(job: Option<&str>) -> Result<&str> {
+    job.filter(|j| !j.is_empty())
+        .ok_or_else(|| Error::BadRequest("the offer's job is needed".into()))
 }
 
 #[derive(Deserialize)]
@@ -462,7 +467,11 @@ async fn verify(
     };
     let id = TrackId(id);
     // The recording and the copy come from the one fetch that plays: the answer is about both.
-    let (track, copy, heard_file) = svc
+    let crate::fetch::Playing {
+        track,
+        copy,
+        file: heard_file,
+    } = svc
         .fetcher
         .playing(
             &id,
@@ -483,12 +492,19 @@ async fn verify(
         e.source.user == copy.user
             && e.source.path == copy.path
             && (copy.size == 0 || e.source.size == copy.size)
-            && heard_file.as_ref().is_some_and(|heard| *heard == e.path)
+            && heard_file.as_ref().is_some_and(|(heard, _)| *heard == e.path)
     });
     let copy = file.as_ref().map_or(copy, |e| e.source.clone());
     svc.fetcher
         .youtube
-        .confirm(&track, &copy, file.as_ref().map(|e| e.path.as_path()), yes)
+        .confirm(
+            &track,
+            &copy,
+            file.as_ref()
+                .zip(heard_file.as_ref())
+                .map(|(e, (_, stamp))| (e.path.as_path(), *stamp)),
+            yes,
+        )
         .await?;
     if !yes {
         svc.fetcher.refused(&track, &copy).await?;
@@ -605,4 +621,18 @@ async fn clear_cache(State(svc): State<Arc<Service>>) -> Result<Json<Value>> {
     Ok(Json(
         json!({ "files": c.files, "freedBytes": c.freed_bytes, "keptBytes": c.kept_bytes }),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::offer_job;
+
+    /// LUL2-49 round 13: a switch or a not-switched report answers one offer; naming none could
+    /// reach another entry's, or an earlier offer's, copy of the same file.
+    #[test]
+    fn an_action_on_an_offer_must_name_the_offers_job() {
+        assert!(offer_job(None).is_err(), "no job, no offer");
+        assert!(offer_job(Some("")).is_err(), "an empty job names no offer");
+        assert_eq!(offer_job(Some("job-1")).ok(), Some("job-1"));
+    }
 }

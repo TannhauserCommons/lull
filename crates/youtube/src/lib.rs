@@ -26,7 +26,7 @@ use axum::Router;
 use lull_core::db::Migrations;
 use lull_core::ids::TrackId;
 use lull_core::model::{SourceRef, Track};
-use lull_core::seams::{Copies, Library, Previews, Youtube};
+use lull_core::seams::{Copies, FileStamp, Library, Previews, Youtube};
 use lull_core::status::State;
 use lull_core::youtube::{Copy, Found, FoundPlaylist, FoundSong, Listing, Mode, Settings, Want};
 use lull_core::{Ctx, Error, Result};
@@ -375,9 +375,15 @@ impl Youtube for Service {
         check::played(self, track, &copy.video, path).await
     }
 
-    async fn confirm(&self, track: &Track, source: &SourceRef, path: Option<&Path>, yes: bool) -> Result<()> {
+    async fn confirm(
+        &self,
+        track: &Track,
+        source: &SourceRef,
+        heard: Option<(&Path, FileStamp)>,
+        yes: bool,
+    ) -> Result<()> {
         let copy = Copy::of(source).ok_or_else(|| Error::BadRequest("only a YouTube copy is asked about".into()))?;
-        check::confirm(self, track, &copy.video, path.map(|p| (p, source.size)), yes).await;
+        check::confirm(self, track, &copy.video, heard, yes).await;
         Ok(())
     }
 

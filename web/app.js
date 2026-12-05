@@ -4535,7 +4535,10 @@
     /* "Right song?" for a YouTube copy no reference could check (ADR-0016): no plays the next copy */
     'verify': function (el) {
       var t = P.current(), yes = el.getAttribute('data-answer') === 'yes'; if (!t) return;
-      M.api('/api/tracks/' + encodeURIComponent(t.id) + '/verify', { method: 'POST', body: { answer: yes ? 'yes' : 'no', play: P.currentPlay(), jobId: cur && cur.job, attempt: cur ? cur.attempt : undefined } }).then(function () {
+      var asked = cur, play = P.currentPlay();
+      M.api('/api/tracks/' + encodeURIComponent(t.id) + '/verify', { method: 'POST', body: { answer: yes ? 'yes' : 'no', play: play, jobId: asked && asked.job, attempt: asked ? asked.attempt : undefined } }).then(function () {
+        /* the reply is about the play that was asked: a song that moved on meanwhile is not touched by it */
+        if (cur !== asked || P.currentPlay() !== play) return;
         ps.unverified = false; changed('status');
         if (!yes) load(ps.index, { at: ps.pos, autoplay: ps.playing, keepPlay: true });
       }, function (err) { App.toast(err.message, { kind: 'error' }); });
