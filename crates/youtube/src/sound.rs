@@ -79,9 +79,15 @@ pub fn item_s() -> f64 {
 /// what can't be read (an Opus file, a broken one).
 pub fn print_file(path: &Path, limit_s: Option<f64>) -> Result<Print, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("can't open {}: {e}", path.display()))?;
+    print_open(file, path.extension().and_then(|e| e.to_str()), limit_s)
+}
+
+/// `print_file` of a file the caller already opened: the audio decoded is the audio of that
+/// handle, whatever happens to the path after.
+pub fn print_open(file: std::fs::File, extension: Option<&str>, limit_s: Option<f64>) -> Result<Print, String> {
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+    if let Some(ext) = extension {
         hint.with_extension(ext);
     }
     let probed = symphonia::default::get_probe()

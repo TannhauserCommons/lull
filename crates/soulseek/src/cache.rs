@@ -368,14 +368,16 @@ impl Cache {
     /// song. The pins stay locked across the unlink, a short synchronous call, so a pin cannot
     /// land between the check and the removal.
     async fn remove_unless_pinned(&self, e: &Entry, in_use: &(dyn Fn() -> Vec<PathBuf> + Send + Sync)) -> Result<()> {
+        // The fetches' files are read before the pins are locked, never under them: dropping a
+        // fetch takes the fetch maps and then the pins, so a read of the maps under the pins
+        // would take the two locks in the opposite order and could deadlock with that drop.
+        let in_use = in_use();
         {
             let pins = self
                 .pins
                 .lock()
                 .map_err(|_| Error::internal("the cache's pins are poisoned"))?;
-            // Read under the pins, beside the unlink: a transfer or reader that began since the
-            // caller looked still protects the very file.
-            if pins.contains_key(&e.track) || in_use().contains(&e.path) {
+            if pins.contains_key(&e.track) || in_use.contains(&e.path) {
                 return Ok(());
             }
             match std::fs::remove_file(&e.path) {
@@ -990,7 +992,19 @@ mod tests {
 
         // Another release's play still reads the very file: it stays, tracked, whatever this
         // song's evidence says.
-        cache.refuse(&album, &file, &|| vec![on_disk.clone()]).await?;
+        let pins_free = std::sync::atomic::AtomicBool::new(false);
+        cache
+            .refuse(&album, &file, &|| {
+                // Dropping a fetch takes the fetch maps and then the pins: the callback reads the
+                // maps, so the pins must not be held while it runs.
+                pins_free.store(cache.pins.try_lock().is_ok(), std::sync::atomic::Ordering::Relaxed);
+                vec![on_disk.clone()]
+            })
+            .await?;
+        assert!(
+            pins_free.load(std::sync::atomic::Ordering::Relaxed),
+            "the in-use files are read before the pins are locked"
+        );
         assert!(on_disk.exists(), "a file another fetch uses is not removed");
         assert_eq!(rows().await?, 1, "and stays tracked");
         cache.certify(&album, &file).await?;

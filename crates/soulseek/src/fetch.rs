@@ -2643,6 +2643,24 @@ impl Fetcher {
             .unwrap_or_default()
     }
 
+    /// Whether a pick naming `job` still answers its offer: the better copy on its way for `copy`
+    /// is that job's, or the entry's own running fetch already plays `copy` (its later range
+    /// requests carry the same pick).
+    pub fn offer_open(
+        &self,
+        track: &TrackId,
+        profile: &StreamProfile,
+        play: Option<&str>,
+        copy: &SourceRef,
+        job: &str,
+    ) -> bool {
+        let key: Key = (track.clone(), profile.clone());
+        self.upgrade_of(&key, copy).is_some_and(|u| u.job_id == job)
+            || play
+                .and_then(|p| self.by_play(&key, p))
+                .is_some_and(|f| holds(&f, copy))
+    }
+
     /// The copy the waiting play `play` listed as a choice (Ask) that `pick` names, and whether
     /// that play's own selected file offered it: only the play that asked can accept the answer.
     pub fn offered(
@@ -2840,7 +2858,7 @@ impl Fetcher {
             // What another transfer finished while this one waited for the file is served as it
             // is, when matching vouched for it: no second request goes to the peer.
             if !youtube::is_youtube(&next.source_ref())
-                && let Some(path) = self.finished_copy(f, &next).await
+                && let Some(path) = self.finished_copy(f, &next).await?
             {
                 drop(claim);
                 return Ok(path);
@@ -2936,12 +2954,18 @@ impl Fetcher {
     /// The whole copy of `next` in the cache, shown as this fetch's own attempt, when matching
     /// vouched for it for this recording (never a result-only file's bytes, which have no
     /// provenance to reuse).
-    async fn finished_copy(&self, f: &Fetch, next: &Source) -> Option<PathBuf> {
+    ///
+    /// A cache that can't be read is an error, never "nothing finished": the caller would go on to
+    /// write the very file the cache could not be asked about.
+    async fn finished_copy(&self, f: &Fetch, next: &Source) -> Result<Option<PathBuf>, Stop> {
         let source = next.source_ref();
-        if !self.cache.certified(&f.track, &source).await.ok()? {
-            return None;
+        let read = |e: Error| Stop::Failed(reason(&e));
+        if !self.cache.certified(&f.track, &source).await.map_err(read)? {
+            return Ok(None);
         }
-        let entry = self.cache.finished(&f.track.id, &source).await.ok()??;
+        let Some(entry) = self.cache.finished(&f.track.id, &source).await.map_err(read)? else {
+            return Ok(None);
+        };
         let (attempt, below) = (f.now().attempt + 1, !next.meets(&f.profile.minimum, f.track.duration));
         self.update(f, |p| {
             p.attempt = attempt;
@@ -2955,7 +2979,7 @@ impl Fetcher {
             p.error = None;
             p.status = Status::Streaming;
         });
-        Some(entry.path)
+        Ok(Some(entry.path))
     }
 
     /// Whether the start on `next` is hedged (ADR-0019): a playing song's start on a copy lull
@@ -2966,7 +2990,8 @@ impl Fetcher {
             return false;
         }
         let partial = self.cache.partial(&f.track.id, &next.source_ref()).await;
-        !partial.is_ok_and(|e| e.and_then(|e| e.ranges).is_some_and(|r| r.has(0)))
+        // A cache that can't be read hedges nothing: the one leg that follows meets the error.
+        partial.is_ok_and(|e| !e.and_then(|e| e.ranges).is_some_and(|r| r.has(0)))
     }
 
     /// The listener's pick first, then the first untried copy in the profile's order that
@@ -4795,23 +4820,29 @@ mod tests {
             drained(open_range(&first, "bytes=0-").await?).await?;
             let second = hub.stream_entry(album.clone(), entry("album"), &profile).await?;
             drained(open_range(&second, "bytes=0-").await?).await?;
-            hub.stop_streaming(&album.id, &profile);
-            // The single's play opens a response and leaves it unread: it holds the file the
-            // cache now keeps under the album's row.
-            let held = open_range(&first, "bytes=0-").await?;
+            // The single's evidence goes while the file is in use, so what keeps the file for the
+            // album's refusal below is the album's own pin and the single's open reader.
             let on_disk = second
                 .now()
                 .path
                 .ok_or_else(|| Error::internal("the album's play has no file"))?;
+            hub.cache
+                .refuse(&single, &file.source_ref(), &|| vec![on_disk.clone()])
+                .await?;
+            // The single's play opens a response and leaves it unread: it holds the file the
+            // cache keeps under the album's row.
+            let held = open_range(&first, "bytes=0-").await?;
             assert_eq!(
                 first.now().path.as_ref(),
                 Some(&on_disk),
                 "one file on disk for both releases"
             );
+            // Refusal reaches the unlink (no evidence of another release is left): the file stays
+            // only by the guards, which the cache's own test takes apart one at a time.
             assert_eq!(
                 hub.files_in_use(&album, &file.source_ref()),
                 std::slice::from_ref(&on_disk),
-                "the single's open reader keeps the file the album's refusal would remove"
+                "the single's open reader is counted as using the file"
             );
             hub.refused(&album, &file.source_ref()).await?;
             assert!(on_disk.exists(), "the refusal removed a file another release reads");
@@ -5551,6 +5582,8 @@ mod tests {
                 ),
                 Err(Error::Conflict(_))
             ));
+            assert!(!fetcher.offer_open(&track().id, &stream, None, &copy, "job-of-an-earlier-offer"));
+            assert!(fetcher.offer_open(&track().id, &stream, None, &copy, &up.job_id));
             assert!(fetcher.copy(&track().id, &stream, &copy, None, own).is_ok());
             let switched = fetcher.adopt(&track().id, &stream, &copy, false, None, own)?;
             let event = fetcher.event(&switched);

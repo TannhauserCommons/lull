@@ -33,8 +33,6 @@ const VERDICT_FOR: i64 = 30 * 86_400;
 const UNCHECKED_FOR: i64 = 86_400;
 const REFERENCE_FOR: i64 = 30 * 86_400;
 const NO_REFERENCE_FOR: i64 = 86_400;
-/// The library's file read for its print: 4 minutes of a 24-bit FLAC fit.
-const LIBRARY_MAX: usize = 96 * 1024 * 1024;
 /// A preview is about 1 MB; anything much larger isn't one.
 const PREVIEW_MAX: usize = 4 * 1024 * 1024;
 const PREVIEW_TIME: Duration = Duration::from_secs(20);
@@ -421,13 +419,14 @@ async fn saved_recording(library: &Arc<dyn Library>, track: &Track) -> Option<Sa
         t.id == track.id && t.duration.is_some_and(|d| d > 0) && lull_core::catalog::recording_key(t) == recording
     })?;
     Some(SavedFile {
-        size_bytes: row.file.as_ref().and_then(|f| f.size_bytes),
+        file: row.file.clone()?,
     })
 }
 
+/// The saved row's file as the library reports it: what a read of the file must still agree with.
 #[derive(PartialEq)]
 struct SavedFile {
-    size_bytes: Option<u64>,
+    file: lull_core::model::FileFacts,
 }
 
 /// The song's saved library file, fingerprinted once (its first 4 minutes).
@@ -438,21 +437,32 @@ async fn library_ref(svc: &Service, track: &Track) -> Option<Kept> {
         return Some(kept("library", track.id.as_str(), &key, &items));
     }
     let row = saved_recording(&library, track).await?;
+    // The row must name its file's size: the bytes read are the row's file only when they are as
+    // many as it says, whichever file the library's stream chose.
+    let size = row.file.size_bytes?;
     let resp = library.stream(&track.id, None).await.ok()?;
-    let bytes = axum::body::to_bytes(resp.into_body(), LIBRARY_MAX).await.ok()?;
-    // The bytes opened must be the file of that row: its size when it has one, and the row is
-    // still this recording after the read (a save replacing the file in between is not it).
-    if row.size_bytes.is_some_and(|n| n != bytes.len() as u64) || saved_recording(&library, track).await? != row {
-        return None;
-    }
-    let print = print_bytes(
-        svc,
-        &format!("library-{}", plain(&stamp(track))),
-        None,
-        &bytes,
-        Some(FILE_SPAN_S),
-    )
-    .await?;
+    let dir = svc.dir.join("check");
+    tokio::fs::create_dir_all(&dir).await.ok()?;
+    // One file per read: two checks of the same song never write or remove each other's bytes.
+    static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let read = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = dir.join(format!("library-{}-{read}", plain(&stamp(track))));
+    let written = copy_body(resp.into_body(), &path, size).await;
+    // And the row is still this recording and file after the read (a save replacing the file in
+    // between is not it).
+    let same = written == Some(size) && saved_recording(&library, track).await? == row;
+    let print = if same {
+        let p = path.clone();
+        tokio::task::spawn_blocking(move || sound::print_file(&p, Some(FILE_SPAN_S)))
+            .await
+            .ok()
+    } else {
+        None
+    };
+    let _ = tokio::fs::remove_file(&path).await;
+    let print = print?
+        .map_err(|why| tracing::debug!(why, "fingerprinting the library's copy"))
+        .ok()?;
     // The decoded audio is as long as the saved recording: the bytes are its own.
     if is_the_audio(track, print.seconds, Some(FILE_SPAN_S)) != Some(true) {
         return None;
@@ -461,34 +471,24 @@ async fn library_ref(svc: &Service, track: &Track) -> Option<Kept> {
     Some(kept("library", track.id.as_str(), &key, &print.items))
 }
 
-/// Fingerprints exactly `bytes`, the ones a caller opened and checked: written once to a private
-/// file of their own (two checks never write or remove each other's), so the audio decoded is
-/// the audio read, whatever happens to the original file after.
-async fn print_bytes(
-    svc: &Service,
-    name: &str,
-    extension: Option<&str>,
-    bytes: &[u8],
-    limit: Option<f64>,
-) -> Option<Print> {
-    let dir = svc.dir.join("check");
-    tokio::fs::create_dir_all(&dir).await.ok()?;
-    static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let read = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mut file = format!("read-{name}-{read}");
-    if let Some(ext) = extension {
-        file = format!("{file}.{ext}");
+/// Writes a response body to `path`, no more than `at_most` bytes, and answers how many it wrote
+/// (`None` when it failed or ran past the limit): streamed, so a long file is never held in memory.
+async fn copy_body(body: axum::body::Body, path: &Path, at_most: u64) -> Option<u64> {
+    use futures_util::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    let mut out = tokio::fs::File::create(path).await.ok()?;
+    let mut stream = body.into_data_stream();
+    let mut written = 0u64;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.ok()?;
+        written += chunk.len() as u64;
+        if written > at_most {
+            return None;
+        }
+        out.write_all(&chunk).await.ok()?;
     }
-    let path = dir.join(file);
-    tokio::fs::write(&path, bytes).await.ok()?;
-    let p = path.clone();
-    let print = tokio::task::spawn_blocking(move || sound::print_file(&p, limit))
-        .await
-        .ok()?;
-    let _ = tokio::fs::remove_file(&path).await;
-    print
-        .map_err(|why| tracing::debug!(why, "fingerprinting the opened bytes"))
-        .ok()
+    out.flush().await.ok()?;
+    Some(written)
 }
 
 /// The song's finished Soulseek copies, each fingerprinted once (but the one being checked).
@@ -783,16 +783,18 @@ pub async fn confirm(svc: &Service, track: &Track, video: &str, path: Option<&Pa
     }
     remember(svc, track, video, Verdict::Same(0.0), listener).await;
     let Some(path) = path else { return };
-    // The file is read once and the print is of those bytes: a file replaced after the read, or
-    // growing while it is read, can't make the print one of other audio than was opened.
+    // The file is opened once and the print is of that handle's audio, streamed (a long mix is
+    // never held in memory): a file replaced after the open can't make the print one of other
+    // audio than was opened.
     let extension = path.extension().and_then(|e| e.to_str()).map(str::to_owned);
-    let bytes = match tokio::fs::read(path).await {
-        Ok(bytes) if bytes.len() as u64 <= LIBRARY_MAX as u64 => bytes,
-        Ok(_) => return tracing::info!(video, "the confirmed file is too large to fingerprint"),
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
         Err(e) => return tracing::info!(video, error = %e, "can't open the confirmed copy"),
     };
-    let Some(whole) = print_bytes(svc, "confirmed", extension.as_deref(), &bytes, None).await else {
-        return tracing::info!(video, "can't fingerprint the confirmed copy");
+    let whole = match tokio::task::spawn_blocking(move || sound::print_open(file, extension.as_deref(), None)).await {
+        Ok(Ok(print)) => print,
+        Ok(Err(why)) => return tracing::info!(video, why, "can't fingerprint the confirmed copy"),
+        Err(_) => return,
     };
     if is_the_audio(track, whole.seconds, None) == Some(false) {
         return tracing::info!(
@@ -1476,7 +1478,7 @@ pub(crate) mod tests {
         let bytes = std::fs::read(&file)?;
         let song = song();
 
-        let (other, long) = (
+        let (other, long, unsized_row) = (
             Track {
                 id: TrackId("t-other".into()),
                 ..song.clone()
@@ -1486,8 +1488,13 @@ pub(crate) mod tests {
                 duration: Some(200),
                 ..song.clone()
             },
+            Track {
+                id: TrackId("t-unsized".into()),
+                ..song.clone()
+            },
         );
         svc.use_library(Arc::new(Shelf(vec![
+            saved_as(&unsized_row, &bytes, None),
             saved_as(&song, &bytes, Some(bytes.len() as u64)),
             saved_as(&other, &bytes, Some(bytes.len() as u64 + 1)),
             saved_as(&long, &bytes, Some(bytes.len() as u64)),
@@ -1508,6 +1515,10 @@ pub(crate) mod tests {
         assert!(
             library_ref(&svc, &long).await.is_none(),
             "a 20 s file is not the audio of a 200 s recording"
+        );
+        assert!(
+            library_ref(&svc, &unsized_row).await.is_none(),
+            "a row that names no size does not say which file the stream chose"
         );
         let _ = std::fs::remove_dir_all(&data);
         Ok(())

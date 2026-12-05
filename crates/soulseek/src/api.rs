@@ -276,12 +276,31 @@ async fn stream(
                     play,
                     job,
                 },
-                None => crate::fetch::Opening {
-                    pick: Some(known_source(&svc, &track, peer, path, &profile).await?),
-                    evidence,
-                    play,
-                    job,
-                },
+                None => {
+                    // A pick that names the job that offered it answers that offer or nothing:
+                    // an offer that is gone never becomes a manual pick of the same file.
+                    if let Some(job) = &job
+                        && !svc.fetcher.offer_open(
+                            &track.id,
+                            &profile,
+                            play.as_deref(),
+                            &SourceRef {
+                                user: peer.clone(),
+                                path: path.clone(),
+                                size: 0,
+                            },
+                            job,
+                        )
+                    {
+                        return Err(Error::Conflict("that offer is no longer open".into()));
+                    }
+                    crate::fetch::Opening {
+                        pick: Some(known_source(&svc, &track, peer, path, &profile).await?),
+                        evidence,
+                        play,
+                        job,
+                    }
+                }
             }
         }
         _ => return Err(Error::BadRequest("peer and path go together".into())),
