@@ -2420,6 +2420,10 @@ impl Fetcher {
             }
             self.cache.certify(&f.track, copy_ref).await.map_err(failed)?;
         }
+        // One writer per YouTube copy, whichever route reached it (an automatic start, the
+        // listener's pick, an Ask answer): the others wait for it and are served what it
+        // finished, below.
+        let _writer = self.wait_for_claim(copy_ref, stop).await?;
         let attempt = f.now().attempt + 1;
         let below = !policy::passes(&f.profile, &source, f.track.duration);
         let begin = |p: &mut Progress| {
@@ -2694,7 +2698,7 @@ impl Fetcher {
     /// The claim on `copy`'s file once its holder lets go, within `CLAIM_WAIT`.
     async fn wait_for_claim(
         &self,
-        copy: &Source,
+        copy: &SourceRef,
         stop: &mut watch::Receiver<bool>,
     ) -> Result<Option<lanes::Claim>, Stop> {
         let deadline = tokio::time::Instant::now() + CLAIM_WAIT;
@@ -2744,19 +2748,30 @@ impl Fetcher {
             // A copy a race (or another fetch's start) holds is not taken: the claim is kept for
             // the whole transfer, so no lane rewrites or deletes the file this fetch plays. A
             // named copy (the listener's pick, a save's) waits for its holder instead.
-            let mut claim = self.lanes.claim(&next.user, &next.path);
-            if claim.is_none() {
-                // A YouTube copy has one writer too, and what its holder finishes is served from
-                // the cache when this fetch gets its turn; only a copy lull chose from Soulseek
-                // is passed over for the next.
+            let mut claim = if youtube::is_youtube(&next.source_ref()) {
+                None
+            } else {
+                self.lanes.claim(&next.user, &next.path)
+            };
+            if claim.is_none() && !youtube::is_youtube(&next.source_ref()) {
+                // Only a copy lull chose from Soulseek is passed over for the next, and only when
+                // another can be taken; a YouTube copy is claimed where it is written.
                 let another = !self.untried(f, &tried, &self.rules_of(f)).0.is_empty();
-                if patience == Patience::Brisk && another && !youtube::is_youtube(&next.source_ref()) {
+                if patience == Patience::Brisk && another {
                     tracing::debug!(peer = %next.user, "a copy another fetch holds is passed over");
                     continue;
                 }
                 // A named copy (a pick, a save's) waits for the writer that holds the file: two
                 // transfers to one cache file would truncate each other.
-                claim = self.wait_for_claim(&next, &mut stop).await?;
+                claim = self.wait_for_claim(&next.source_ref(), &mut stop).await?;
+            }
+            // What another transfer finished while this one waited for the file is served as it
+            // is, when matching vouched for it: no second request goes to the peer.
+            if !youtube::is_youtube(&next.source_ref())
+                && let Some(path) = self.finished_copy(f, &next).await
+            {
+                drop(claim);
+                return Ok(path);
             }
             // A song's start asks a second peer while the first is silent (ADR-0019); what sends
             // first carries on below as the copy.
@@ -2846,24 +2861,36 @@ impl Fetcher {
         )))
     }
 
+    /// The whole copy of `next` in the cache, shown as this fetch's own attempt, when matching
+    /// vouched for it for this recording (never a result-only file's bytes, which have no
+    /// provenance to reuse).
+    async fn finished_copy(&self, f: &Fetch, next: &Source) -> Option<PathBuf> {
+        let source = next.source_ref();
+        if !self.cache.certified(&f.track, &source).await.ok()? {
+            return None;
+        }
+        let entry = self.cache.finished(&f.track.id, &source).await.ok()??;
+        let (attempt, below) = (f.now().attempt + 1, !next.meets(&f.profile.minimum, f.track.duration));
+        self.update(f, |p| {
+            p.attempt = attempt;
+            p.source = Some(next.clone());
+            p.below = below;
+            p.choices.clear();
+            p.ranges = Ranges::front(source.size);
+            p.speed = 0;
+            p.queue_pos = None;
+            p.path = Some(entry.path.clone());
+            p.error = None;
+            p.status = Status::Streaming;
+        });
+        Some(entry.path)
+    }
+
     /// Whether the start on `next` is hedged (ADR-0019): a playing song's start on a copy lull
     /// chose, from a peer. Not a preload or a side fetch (nobody waits on them), nor a copy whose
     /// first bytes are already here from an earlier fetch: it plays them at once.
     async fn hedges(&self, f: &Fetch, patience: Patience, next: &Source) -> bool {
         if patience != Patience::Brisk || priority_of(f) != Priority::Start || youtube::is_youtube(&next.source_ref()) {
-            return false;
-        }
-        // A copy another transfer finished while this one waited for its file is here whole, when
-        // matching vouched for it; a result-only file's bytes have no provenance to reuse.
-        let source = next.source_ref();
-        let vouched = self.cache.certified(&f.track, &source).await.unwrap_or(false);
-        if vouched
-            && self
-                .cache
-                .finished(&f.track.id, &source)
-                .await
-                .is_ok_and(|e| e.is_some())
-        {
             return false;
         }
         let partial = self.cache.partial(&f.track.id, &next.source_ref()).await;
@@ -4377,9 +4404,11 @@ mod tests {
         /// fetch, stopping one leaves the other running, and an entry that never opened is refused.
         #[tokio::test]
         async fn repeated_entries_keep_their_own_transfer_and_stopping_one_leaves_the_other() -> Result<()> {
-            let bytes: Vec<u8> = vec![7u8; 300_000];
+            // Every offset holds its own byte, so a range that is served another range's bytes,
+            // or the file's head, differs from the slice it asked for.
+            let bytes: Vec<u8> = (0..300_000usize).map(|i| (i % 251) as u8).collect();
             let peer = Peer {
-                per_tick: 32_768,
+                per_tick: 4_096,
                 overwrite: false,
                 reported: None,
                 settles: Duration::ZERO,
@@ -4399,7 +4428,14 @@ mod tests {
                 ..Default::default()
             };
             let first = hub.stream_entry(track(), entry("a"), &profile).await?;
-            let _heard = first.reading();
+            // The first player's request is open (its reader is what keeps its entry's transfer
+            // when the song is opened again).
+            let a_range = open_range(&first, "bytes=0-199999").await?;
+            assert_ne!(
+                first.now().status,
+                Status::Done,
+                "the first entry's transfer is still running"
+            );
             let second = hub.stream_entry(track(), entry("b"), &profile).await?;
             assert!(!Arc::ptr_eq(&first, &second), "each entry has its own transfer");
             let key: crate::fetch::Key = (track().id, profile.clone());
@@ -4414,13 +4450,21 @@ mod tests {
                 hub.checked(&key, Some("c")).is_err(),
                 "an entry that never opened is refused"
             );
-            let (one, two) = tokio::join!(first_bytes(&first), first_bytes(&second));
-            for (name, body) in [("a", one?.0), ("b", two?.0)] {
-                assert!(
-                    !body.is_empty() && body.iter().all(|b| *b == 7),
-                    "entry {name}'s range is served the file's bytes while the other's is open"
-                );
-            }
+            // Both players' requests are open before either entry has a byte: b's waits for the
+            // file's writer, a's is the writer's, and each is served its own slice.
+            let (one, two) = tokio::join!(drained(a_range), async {
+                drained(open_range(&second, "bytes=120000-").await?).await
+            });
+            assert!(one? == bytes[..200_000], "entry a's range is its own slice of the file");
+            assert!(
+                two? == bytes[120_000..],
+                "entry b's range is its own slice, from its offset"
+            );
+            assert_eq!(
+                fake.starts().len(),
+                1,
+                "the file is requested from the peer once: b is served what a finished"
+            );
             hub.stop_play(&track().id, &profile, Some("a"));
             assert!(
                 first.now().ended() || first.now().status == Status::Done,
@@ -4440,6 +4484,59 @@ mod tests {
                 "the other entry's player still wants its stream"
             );
             assert_eq!(ended(&second).await?.status, Status::Done, "and it plays through");
+            Ok(())
+        }
+
+        /// Downloads slowly and counts them: one YouTube copy has one writer however many queue
+        /// entries select it.
+        struct Counting(Arc<std::sync::atomic::AtomicUsize>);
+
+        #[async_trait]
+        impl Youtube for Counting {
+            async fn find(&self, _: &Track, _: Want) -> Result<Option<Found>> {
+                Ok(Some(Found {
+                    source: upload("rightupload"),
+                    title: "Song".into(),
+                    channel: "Artist - Topic".into(),
+                    official: true,
+                }))
+            }
+            async fn download(&self, _: &SourceRef, dest: &std::path::Path) -> Result<()> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                std::fs::write(dest, vec![7u8; SIZE as usize]).map_err(|e| Error::internal(e.to_string()))
+            }
+        }
+
+        #[tokio::test]
+        async fn two_entries_selecting_one_youtube_copy_download_it_once() -> Result<()> {
+            let downloads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let (_fake, hub) = racing(
+                HashMap::from([(REMOTE.to_owned(), vec![5u8; 40_000])]),
+                start_fast_rules(),
+                Arc::new(Counting(downloads.clone())),
+            )
+            .await?;
+            let profile = start_fast_rules().stream;
+            let pick = upload("rightupload");
+            let entry = |play: &str| crate::fetch::Opening {
+                evidence: Some(pick.clone()),
+                play: Some(play.into()),
+                ..Default::default()
+            };
+            let first = hub.stream_entry(track(), entry("a"), &profile).await?;
+            let _held = first.reading();
+            let second = hub.stream_entry(track(), entry("b"), &profile).await?;
+            assert!(!Arc::ptr_eq(&first, &second), "each entry has its own fetch");
+            let (a, b) = tokio::join!(ended(&first), ended(&second));
+            let (a, b) = (a?, b?);
+            assert_eq!(a.status, Status::Done, "a: {:?}", a.error);
+            assert_eq!(b.status, Status::Done, "b: {:?}", b.error);
+            assert_eq!(
+                downloads.load(std::sync::atomic::Ordering::Relaxed),
+                1,
+                "the second entry waits for the writer and is served the finished file"
+            );
             Ok(())
         }
 
@@ -4853,6 +4950,30 @@ mod tests {
         }
 
         /// The first bytes a response to the player's request gets, and how long they took.
+        /// A player's `Range` request, answered and held open.
+        async fn open_range(f: &Arc<Fetch>, range: &str) -> Result<axum::body::BodyDataStream> {
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert(
+                axum::http::header::RANGE,
+                range.parse().map_err(|_| Error::internal("a bad range"))?,
+            );
+            let response = crate::stream::serve(f.clone(), &headers).await?;
+            Ok(response.into_body().into_data_stream())
+        }
+
+        /// What a held request's response carries to its end.
+        async fn drained(mut body: axum::body::BodyDataStream) -> Result<Vec<u8>> {
+            use futures_util::StreamExt;
+            let mut all = Vec::new();
+            while let Some(chunk) = tokio::time::timeout(Duration::from_secs(30), body.next())
+                .await
+                .map_err(|_| Error::internal("no bytes"))?
+            {
+                all.extend_from_slice(&chunk.map_err(|e| Error::internal(e.to_string()))?);
+            }
+            Ok(all)
+        }
+
         async fn first_bytes(f: &Arc<Fetch>) -> Result<(Vec<u8>, Duration)> {
             use futures_util::StreamExt;
             let t0 = std::time::Instant::now();
