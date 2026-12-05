@@ -316,8 +316,14 @@ impl Cache {
     /// The listener said this copy isn't `track`: that recording's evidence for it goes, and the
     /// cached file only while no other recording of the same id still holds evidence for it.
     pub async fn refuse(&self, track: &Track, source: &SourceRef) -> Result<()> {
+        let file = self
+            .entries_for(&track.id)
+            .await?
+            .into_iter()
+            .find(|e| e.source.user == source.user && e.source.path == source.path);
         let (track, source) = (track.clone(), source.clone());
-        self.db
+        let gone = self
+            .db
             .call(move |c| {
                 c.execute(
                     "DELETE FROM soulseek_match_evidence WHERE track_id = ?1 AND user = ?2 AND remote_path = ?3
@@ -334,9 +340,23 @@ impl Cache {
                      AND NOT EXISTS (SELECT 1 FROM soulseek_match_evidence WHERE user = ?2 AND remote_path = ?3)",
                     params![track.id.as_str(), source.user, source.path],
                 )?;
-                Ok(())
+                Ok(c.query_row(
+                    "SELECT NOT EXISTS (SELECT 1 FROM soulseek_files WHERE user = ?1 AND remote_path = ?2)",
+                    params![source.user, source.path],
+                    |row| row.get::<_, bool>(0),
+                )?)
             })
-            .await
+            .await?;
+        // The bytes go with the row: nothing else can name a refused copy's file, and a file
+        // left behind would be served again by the next scan of the cache folder.
+        if gone && let Some(file) = file {
+            match tokio::fs::remove_file(&file.path).await {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(Error::internal(format!("remove {}: {err}", file.path.display()))),
+            }
+        }
+        Ok(())
     }
 
     pub async fn forget(&self, source: &SourceRef) -> Result<()> {

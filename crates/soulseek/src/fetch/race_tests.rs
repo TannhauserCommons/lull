@@ -534,7 +534,7 @@ async fn r10_losers_are_cancelled_at_once_and_their_files_forgotten() -> Result<
             file.display()
         );
         assert!(
-            h.fetcher.copy(&t.id, &h.profile(), &copy).is_err(),
+            h.fetcher.copy(&t.id, &h.profile(), &copy, None).is_err(),
             "R10 {loser}'s copy can still be served"
         );
     }
@@ -581,7 +581,7 @@ async fn r12_one_switch_per_play() -> Result<()> {
         .ok_or_else(|| Error::internal("R12 no offer in 25 s"))?;
     assert_eq!(peer_of(&offer), "fast320", "R12 first offer: {offer}");
     h.fetcher
-        .adopt(&t.id, &h.profile(), &the("fast320", &mp3("Song")), false)?;
+        .adopt(&t.id, &h.profile(), &the("fast320", &mp3("Song")), false, None)?;
     // The player's event stream reconnects: the song is opened again.
     let again = h.fetcher.play(t.clone(), None).await?;
     let asked = h.fake.requests().len();
@@ -946,7 +946,7 @@ async fn s2_after_the_switch_a_seek_anywhere_reads_the_winners_bytes() -> Result
     assert_eq!(peer_of(&offer), "fast", "S2 ready offer: {offer}");
     let live = h
         .fetcher
-        .adopt(&t.id, &h.profile(), &the("fast", &mp3("Song")), false)?;
+        .adopt(&t.id, &h.profile(), &the("fast", &mp3("Song")), false, None)?;
     let byte = (SIZE * 3 / 4) as u64;
     let _asking = live.ask_for(byte);
     let deadline = Instant::now() + SECS(20);

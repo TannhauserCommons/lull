@@ -43,6 +43,19 @@ const WAIT_FOR_CHECK: Duration = Duration::from_secs(45);
 /// A Soulseek file is fingerprinted over its first this many seconds: every preview the trial
 /// met starts before 3:10, and a long file costs no more.
 const FILE_SPAN_S: f64 = 240.0;
+
+/// How far the decoded audio's length may be from the recording's before the file is not that
+/// recording's audio (intros and silences differ by seconds, another edit by more).
+const AUDIO_LENGTH_SLACK_S: f64 = 10.0;
+
+/// Whether audio decoded for `seconds` (all of the file, or the `span` of it that was read) is
+/// as long as `track` says it is: the proof that the bytes opened are the recording they stand
+/// for. A track with no length has nothing to compare, so nothing to prove.
+fn is_the_audio(track: &Track, seconds: f64, span: Option<f64>) -> Option<bool> {
+    let length = f64::from(track.duration.filter(|d| *d > 0)?);
+    let expected = span.map_or(length, |s| length.min(s));
+    Some((seconds - expected).abs() <= AUDIO_LENGTH_SLACK_S)
+}
 /// After this many tracks looked up and none with a reference, the status says sound checks
 /// are idle here (a store that answers nothing).
 const IDLE_AFTER: u32 = 10;
@@ -444,6 +457,10 @@ async fn library_ref(svc: &Service, track: &Track) -> Option<Kept> {
     let print = print
         .map_err(|why| tracing::debug!(why, "fingerprinting the library's copy"))
         .ok()?;
+    // The decoded audio is as long as the saved recording: the bytes are its own.
+    if is_the_audio(track, print.seconds, Some(FILE_SPAN_S)) != Some(true) {
+        return None;
+    }
     keep_print(svc, &key, &print.items).await;
     Some(kept("library", track.id.as_str(), &key, &print.items))
 }
@@ -745,6 +762,13 @@ pub async fn confirm(svc: &Service, track: &Track, video: &str, path: Option<&Pa
         Ok(Err(why)) => return tracing::info!(video, why, "can't fingerprint the confirmed copy"),
         Err(_) => return,
     };
+    if is_the_audio(track, whole.seconds, None) == Some(false) {
+        return tracing::info!(
+            video,
+            seconds = whole.seconds,
+            "the confirmed file is not as long as the song"
+        );
+    }
     let span = whole.items.len().min((FILE_SPAN_S / sound::item_s()) as usize);
     keep_print(svc, &listener_key(track, video), &whole.items[..span]).await;
     contribute(svc, track, &whole).await;
@@ -1331,5 +1355,34 @@ pub(crate) mod tests {
         );
         let _ = std::fs::remove_dir_all(data);
         Ok(())
+    }
+
+    /// A confirmation or a saved-library fingerprint stands for the recording only when the audio
+    /// opened is as long as the recording (whole, or the span read): a short clip, a longer edit
+    /// or a different file's bytes under the same name are not that recording's audio.
+    #[test]
+    fn audio_that_is_not_as_long_as_the_recording_is_not_its_audio() {
+        let mut song = song();
+        song.duration = Some(200);
+        assert_eq!(
+            is_the_audio(&song, 203.0, None),
+            Some(true),
+            "an intro's worth of difference"
+        );
+        assert_eq!(is_the_audio(&song, 30.0, None), Some(false), "a thirty-second clip");
+        assert_eq!(is_the_audio(&song, 400.0, None), Some(false), "a longer edit");
+        song.duration = Some(600);
+        assert_eq!(
+            is_the_audio(&song, FILE_SPAN_S, Some(FILE_SPAN_S)),
+            Some(true),
+            "the span read of a long mix"
+        );
+        assert_eq!(
+            is_the_audio(&song, 60.0, Some(FILE_SPAN_S)),
+            Some(false),
+            "a short read of a long mix"
+        );
+        song.duration = None;
+        assert_eq!(is_the_audio(&song, 60.0, None), None, "no length, nothing to compare");
     }
 }

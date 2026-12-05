@@ -313,8 +313,8 @@ async fn copy(
     headers: HeaderMap,
 ) -> Result<Response> {
     let id = TrackId(id);
-    ours(&svc, &id, &profile, copy.play.as_deref())?;
-    let fetch = svc.fetcher.copy(&id, &profile, &copy.source_ref())?;
+    let play = copy.play.clone();
+    let fetch = svc.fetcher.copy(&id, &profile, &copy.source_ref(), play.as_deref())?;
     crate::stream::serve(fetch, &headers).await
 }
 
@@ -330,8 +330,10 @@ async fn switch(
 ) -> Result<Json<Value>> {
     let Json(copy) = body.map_err(|e| Error::BadRequest(e.body_text()))?;
     let id = TrackId(id);
-    ours(&svc, &id, &profile, copy.play.as_deref())?;
-    let f = svc.fetcher.adopt(&id, &profile, &copy.source_ref(), false)?;
+    let play = copy.play.clone();
+    let f = svc
+        .fetcher
+        .adopt(&id, &profile, &copy.source_ref(), false, play.as_deref())?;
     Ok(Json(svc.fetcher.event(&f)))
 }
 
@@ -355,13 +357,13 @@ async fn not_switched(
 ) -> Result<StatusCode> {
     let Json(b) = body.map_err(|e| Error::BadRequest(e.body_text()))?;
     let id = TrackId(id);
-    ours(&svc, &id, &profile, b.play.as_deref())?;
     let copy = SourceRef {
         user: b.peer,
         path: b.path,
         size: 0,
     };
-    svc.fetcher.not_switched(&id, &profile, &copy, b.why)?;
+    svc.fetcher
+        .not_switched(&id, &profile, &copy, b.why, b.play.as_deref())?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -514,24 +516,13 @@ async fn stop(
     Asking(profile): Asking,
 ) -> StatusCode {
     let id = TrackId(id);
-    if svc.fetcher.owns_play(&id, &profile, q.play.as_deref()) {
-        svc.fetcher.stop_streaming(&id, &profile);
-    }
+    svc.fetcher.stop_play(&id, &profile, q.play.as_deref());
     StatusCode::NO_CONTENT
 }
 
 #[derive(Deserialize)]
 struct PlayQuery {
     play: Option<String>,
-}
-
-/// A control for the song's stream (switch, copy, not-switched) is for the queue entry that
-/// sent it: 409 when another entry of the same song owns the live fetch now.
-fn ours(svc: &Service, id: &TrackId, profile: &StreamProfile, play: Option<&str>) -> Result<()> {
-    match svc.fetcher.owns_play(id, profile, play) {
-        true => Ok(()),
-        false => Err(Error::Conflict("another play of this song owns its stream now".into())),
-    }
 }
 
 /// What slskd itself sees, for when Soulseek misbehaves and slskd's own UI and logs are out of

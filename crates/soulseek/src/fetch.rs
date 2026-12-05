@@ -275,6 +275,9 @@ pub struct Fetch {
     /// The player's own identity for the play (its queue entry): two entries choosing the same
     /// file, a replay and a preload are told apart by it, a range request shares it.
     play: std::sync::OnceLock<String>,
+    /// The other entries sharing this transfer: a repeated entry with no selected file of its own
+    /// joins a running bare fetch of the same recording instead of starting a second writer.
+    joined: Mutex<Vec<String>>,
     /// An upgrade's bar: it fetches only a copy better than the one the player has.
     bar: Option<Bar>,
     /// What it was started for beside the player's fetch, if it was: fixed when it starts, so
@@ -329,6 +332,27 @@ impl Want {
 }
 
 impl Fetch {
+    /// Whether the queue entry `play` plays through this fetch.
+    fn has_play(&self, play: &str) -> bool {
+        self.play.get().map(String::as_str) == Some(play)
+            || self.joined.lock().is_ok_and(|j| j.iter().any(|p| p == play))
+    }
+
+    fn join_play(&self, play: &str) {
+        if !self.has_play(play)
+            && let Ok(mut joined) = self.joined.lock()
+        {
+            joined.push(play.to_owned());
+        }
+    }
+
+    /// Every entry playing through this fetch.
+    fn plays(&self) -> Vec<String> {
+        let mut all: Vec<String> = self.play.get().cloned().into_iter().collect();
+        all.extend(self.joined.lock().map(|j| j.clone()).unwrap_or_default());
+        all
+    }
+
     /// A search result's file selected for this play joins the ordinary choice of copies.
     fn add_evidence(&self, file: &SourceRef) {
         if let Ok(mut all) = self.evidence.lock()
@@ -466,6 +490,9 @@ pub struct Fetcher {
     /// song: out of the player's way, so its song never jumps until the player switches. Kept
     /// under the key of the live fetch they are beside.
     upgrades: Arc<Mutex<HashMap<Key, Arc<Fetch>>>>,
+    /// Fetches another entry's opening of the same song displaced from `live` while their own
+    /// entry still reads them: each keeps its ranges, events and controls by its play id.
+    side: Arc<Mutex<Vec<Arc<Fetch>>>>,
     /// Ended fetches, newest last, for the Activity panel.
     ended: Arc<Mutex<VecDeque<serde_json::Value>>>,
     /// The latest fetches that ended, for a player asking what became of its job.
@@ -523,6 +550,7 @@ impl Fetcher {
             youtube,
             live: Arc::default(),
             upgrades: Arc::default(),
+            side: Arc::default(),
             ended: Arc::default(),
             ended_fetches: Arc::default(),
             resumes: Arc::new(AtomicBool::new(true)),
@@ -538,6 +566,56 @@ impl Fetcher {
 
     fn upgrade(&self, key: &Key) -> Option<Arc<Fetch>> {
         running(&self.upgrades, key)
+    }
+
+    /// The running fetch the queue entry `play` plays through: the song's live one, or one that
+    /// another entry's opening displaced while this entry still read it.
+    fn by_play(&self, key: &Key, play: &str) -> Option<Arc<Fetch>> {
+        self.live(key).filter(|f| f.has_play(play)).or_else(|| {
+            let side = self.side.lock().ok()?;
+            side.iter()
+                .find(|f| self::key(f) == *key && f.has_play(play) && !f.now().ended())
+                .cloned()
+        })
+    }
+
+    /// The fetch a control for the entry `play` acts on: that entry's own (`Err` when the song
+    /// has fetches but none of them is this entry's), or the song's live one for a caller with no
+    /// entry. Controls act on the fetch returned here and no other looked up later.
+    fn checked(&self, key: &Key, play: Option<&str>) -> Result<Option<Arc<Fetch>>> {
+        match play.filter(|p| !p.is_empty()) {
+            None => Ok(self.live(key)),
+            Some(play) => match self.by_play(key, play) {
+                Some(f) => Ok(Some(f)),
+                None if self.live(key).is_none() => Ok(None),
+                None => Err(Error::Conflict("another play of this song owns its stream now".into())),
+            },
+        }
+    }
+
+    /// The listener's entry stops: its own fetch lets go, another entry's never does.
+    pub fn stop_play(&self, track: &TrackId, profile: &StreamProfile, play: Option<&str>) {
+        let key: Key = (track.clone(), profile.clone());
+        let Some(play) = play.filter(|p| !p.is_empty()) else {
+            return self.stop_streaming(track, profile);
+        };
+        match self.by_play(&key, play) {
+            Some(f) if self.live(&key).is_some_and(|live| Arc::ptr_eq(&live, &f)) => {
+                self.stop_streaming(track, profile)
+            }
+            Some(f) => {
+                if let Ok(mut side) = self.side.lock() {
+                    side.retain(|other| !Arc::ptr_eq(other, &f));
+                }
+                if want(&f, |w| {
+                    w.streaming = false;
+                    w.unwanted()
+                }) {
+                    self.cancel_fetch(&f);
+                }
+            }
+            None => {}
+        }
     }
 
     /// The upgrade running beside `f`: one of another recording sharing the id is let go, never
@@ -739,7 +817,7 @@ impl Fetcher {
         if let Some(copy) = &pick
             && self.upgrade_of(&key, copy).is_some_and(|u| same_recording(&u, &track))
         {
-            let f = self.adopt(&track.id, profile, copy, true)?;
+            let f = self.adopt(&track.id, profile, copy, true, play.as_deref())?;
             self.cache.touch(&track.id).await?;
             return Ok(f);
         }
@@ -747,12 +825,33 @@ impl Fetcher {
         if let Some(stale) = self.upgrade(&self.lane(&key)).filter(|u| !same_recording(u, &track)) {
             self.forget(&stale);
         }
+        // An entry another entry's opening displaced from `live` while it still read its fetch
+        // goes on with that fetch: its range requests keep their own bytes and events.
+        if let Some(own) = play
+            .as_deref()
+            .and_then(|p| self.by_play(&key, p))
+            .filter(|own| self.live(&key).is_none_or(|live| !Arc::ptr_eq(&live, own)))
+            && pick.is_none()
+            && same_recording(&own, &track)
+            && same_entry(&own, evidence.as_ref(), play.as_deref())
+        {
+            want(&own, |w| w.streaming = true);
+            self.cache.touch(&track.id).await?;
+            self.bus.publish("stream", self.player_event(&own, &own.now()));
+            return Ok(own);
+        }
         let live = match self.live(&key) {
             // A play's selected file belongs to its queue entry, whose stream address carries it on
             // every range request. A request that carries another file or none is another entry's
-            // (a replay, the same song through an album): it never borrows the play's bytes.
+            // (a replay, the same song through an album): it never borrows the play's bytes. An
+            // entry still reading the fetch keeps it, beside the new one (`side`); only an
+            // unread one is let go.
             Some(f) if !same_recording(&f, &track) || !same_entry(&f, evidence.as_ref(), play.as_deref()) => {
-                self.let_go(&key, &f);
+                if f.readers.load(Ordering::Relaxed) > 0 && f.play.get().is_some() && same_recording(&f, &track) {
+                    self.displace(&key, &f);
+                } else {
+                    self.let_go(&key, &f);
+                }
                 None
             }
             Some(f) if pick.is_none() && self.superseded(&f).await? => {
@@ -762,6 +861,9 @@ impl Fetcher {
             other => other,
         };
         if let Some(f) = live {
+            if let Some(p) = &play {
+                f.join_play(p);
+            }
             let current = f.now().source.map(|s| s.source_ref());
             // A copy in a format streaming switched off (a save's, or one cached before the
             // switch) isn't joined: only the listener's own pick of it plays (`policy::allowed`).
@@ -860,6 +962,18 @@ impl Fetcher {
         };
         want(&f, |w| w.streaming = true);
         Ok(f)
+    }
+
+    /// Another entry opens the song while `f`'s entry still reads it: `f` leaves `live` for the
+    /// side list, running on for its own entry, which finds it again by its play id.
+    fn displace(&self, key: &Key, f: &Arc<Fetch>) {
+        if let Ok(mut live) = self.live.lock() {
+            live.retain(|k, other| k != key || !Arc::ptr_eq(other, f));
+        }
+        if let Ok(mut side) = self.side.lock() {
+            side.retain(|other| !other.now().ended());
+            side.push(f.clone());
+        }
     }
 
     /// The device playing under `key` lets go of `f` (it switched copy, or `f`'s copy doesn't
@@ -1032,11 +1146,21 @@ impl Fetcher {
 
     /// The fetch holding `copy` of the song, playing for the device of `profile` or on its way
     /// beside it: what `GET /api/stream/{id}/copy` serves, changing nothing.
-    pub fn copy(&self, track: &TrackId, profile: &StreamProfile, copy: &SourceRef) -> Result<Arc<Fetch>> {
+    pub fn copy(
+        &self,
+        track: &TrackId,
+        profile: &StreamProfile,
+        copy: &SourceRef,
+        play: Option<&str>,
+    ) -> Result<Arc<Fetch>> {
         let key: Key = (track.clone(), profile.clone());
-        self.live(&key)
+        let base = self.checked(&key, play)?;
+        base.clone()
             .filter(|f| holds(f, copy))
-            .or_else(|| self.upgrade_of(&key, copy))
+            .or_else(|| {
+                self.upgrade_of(&key, copy)
+                    .filter(|u| base.as_ref().is_none_or(|b| beside_of(u, b)))
+            })
             .ok_or_else(|| Error::NotFound("that copy isn't playing or on its way; search again".into()))
     }
 
@@ -1049,15 +1173,25 @@ impl Fetcher {
         profile: &StreamProfile,
         copy: &SourceRef,
         picked: bool,
+        play: Option<&str>,
     ) -> Result<Arc<Fetch>> {
         let key: Key = (track.clone(), profile.clone());
+        let base = self.checked(&key, play)?;
         let u = self
             .upgrade_of(&key, copy)
+            .filter(|u| base.as_ref().is_none_or(|b| beside_of(u, b)))
             .ok_or_else(|| Error::Conflict("that copy is no longer on its way".into()))?;
         let old = {
             let (Ok(mut live), Ok(mut upgrades)) = (self.live.lock(), self.upgrades.lock()) else {
                 return Err(Error::internal("the fetch maps are poisoned"));
             };
+            // The fetch the play was checked against is still the song's live one: a different
+            // entry's fetch that took its place in between is never swapped for this entry's.
+            if let Some(base) = &base
+                && live.get(&key).is_some_and(|now| !Arc::ptr_eq(now, base))
+            {
+                return Err(Error::Conflict("another play of this song owns its stream now".into()));
+            }
             upgrades.retain(|_, other| !Arc::ptr_eq(other, &u));
             let old = live.insert(key, u.clone());
             if let Some(old) = &old {
@@ -1098,9 +1232,13 @@ impl Fetcher {
         profile: &StreamProfile,
         copy: &SourceRef,
         why: NotSwitched,
+        play: Option<&str>,
     ) -> Result<()> {
+        let key: Key = (track.clone(), profile.clone());
+        let base = self.checked(&key, play)?;
         let u = self
-            .upgrade_of(&(track.clone(), profile.clone()), copy)
+            .upgrade_of(&key, copy)
+            .filter(|u| base.as_ref().is_none_or(|b| beside_of(u, b)))
             .ok_or_else(|| Error::Conflict("that copy is no longer on its way".into()))?;
         let note = format!("not switched to mid-song: {}; it plays from the next play", why.words());
         tracing::info!(track = %track, job = u.job_id, note, "the player didn't switch to the better copy");
@@ -1621,6 +1759,7 @@ impl Fetcher {
             picked_copy: std::sync::OnceLock::new(),
             evidence: Mutex::new(Vec::new()),
             play: std::sync::OnceLock::new(),
+            joined: Mutex::default(),
             bar,
             beside,
             racing: AtomicBool::new(beside == Some(Beside::Racer)),
@@ -2444,16 +2583,15 @@ impl Fetcher {
     /// The selected file the song's live play `play` was opened with (`Some(None)`: none), when
     /// that play is running: its range requests keep it whatever the search listing says now.
     pub fn evidence_of_play(&self, track: &TrackId, profile: &StreamProfile, play: &str) -> Option<Option<SourceRef>> {
-        let f = self.live(&(track.clone(), profile.clone()))?;
-        (f.play.get().map(String::as_str) == Some(play)).then(|| f.evidence().first().cloned())
+        let f = self.by_play(&(track.clone(), profile.clone()), play)?;
+        Some(f.evidence().first().cloned())
     }
 
     /// The selected files the running play `play` carries, for the picker that entry opened.
     pub fn evidence_for_play(&self, track: &TrackId, profile: &StreamProfile, play: &str) -> Vec<SourceRef> {
-        match self.live(&(track.clone(), profile.clone())) {
-            Some(f) if f.play.get().map(String::as_str) == Some(play) => f.evidence(),
-            _ => Vec::new(),
-        }
+        self.by_play(&(track.clone(), profile.clone()), play)
+            .map(|f| f.evidence())
+            .unwrap_or_default()
     }
 
     /// The copy the waiting play `play` listed as a choice (Ask) that `pick` names, and whether
@@ -2465,26 +2603,10 @@ impl Fetcher {
         play: &str,
         pick: &SourceRef,
     ) -> Option<(SourceRef, bool)> {
-        let f = self.live(&(track.clone(), profile.clone()))?;
-        if f.play.get().map(String::as_str) != Some(play) {
-            return None;
-        }
+        let f = self.by_play(&(track.clone(), profile.clone()), play)?;
         let p = f.now();
         let choice = p.choices.iter().find(|c| c.source.is(pick))?;
         Some((choice.source.source_ref(), f.evidence_names(pick)))
-    }
-
-    /// Whether the song's live fetch for `profile` belongs to the queue entry `play`: a stop, a
-    /// switch or any control from another entry of the same song never acts on it. Without a
-    /// play (a caller that has no entry) or with no live fetch there is nothing to protect.
-    pub fn owns_play(&self, track: &TrackId, profile: &StreamProfile, play: Option<&str>) -> bool {
-        match (
-            self.live(&(track.clone(), profile.clone())),
-            play.filter(|p| !p.is_empty()),
-        ) {
-            (Some(f), Some(heard)) => f.play.get().map(String::as_str) == Some(heard),
-            _ => true,
-        }
     }
 
     /// The recording the song's live fetch for a device of `profile` is playing, and the copy it
@@ -2497,11 +2619,12 @@ impl Fetcher {
         profile: &StreamProfile,
         heard: Heard<'_>,
     ) -> Option<(Track, Option<SourceRef>)> {
-        let f = self.live(&(track.clone(), profile.clone()))?;
-        if heard
-            .play
-            .is_some_and(|play| f.play.get().map(String::as_str) != Some(play))
-            || heard.job.is_some_and(|job| f.job_id != job)
+        let key = (track.clone(), profile.clone());
+        let f = match heard.play.filter(|p| !p.is_empty()) {
+            Some(play) => self.by_play(&key, play)?,
+            None => self.live(&key)?,
+        };
+        if heard.job.is_some_and(|job| f.job_id != job)
             || heard.attempt.is_some_and(|attempt| f.now().attempt != attempt)
         {
             return None;
@@ -2513,7 +2636,14 @@ impl Fetcher {
     /// The listener said a copy isn't the song ("Right song? No", ADR-0016): it leaves the cache
     /// and the song's live fetch lets go of it, so the player's next opening takes the next copy.
     pub async fn refused(&self, track: &Track, copy: &SourceRef) -> Result<()> {
-        for f in Self::of_song(&self.live, track).iter().filter(|f| holds(f, copy)) {
+        let side = self.side.lock().map(|s| s.clone()).unwrap_or_default();
+        for f in self
+            .all()
+            .iter()
+            .chain(&side)
+            .filter(|f| same_recording(f, track) && holds(f, copy))
+        {
+            self.replace(f);
             self.forget(f);
         }
         self.cache.refuse(track, copy).await
@@ -3226,7 +3356,10 @@ fn same_entry(f: &Fetch, evidence: Option<&SourceRef>, play: Option<&str>) -> bo
         }
         None => own.is_empty(),
     };
-    same_file && f.play.get().is_none_or(|mine| play.is_none_or(|theirs| mine == theirs))
+    // Two entries with no selected file of their own want the same ordinary copy of the
+    // recording: they share the transfer (the later one joins it), never a file one selected.
+    let bare = evidence.is_none() && f.evidence().is_empty();
+    same_file && (bare || f.play.get().is_none() || play.is_none_or(|theirs| f.has_play(theirs)))
 }
 
 /// Whether a fetch beside the play (a race, a better copy, a preload) is for `play`'s entry and
@@ -3306,6 +3439,7 @@ pub fn stream_event(f: &Fetch, p: &Progress) -> serde_json::Value {
         "unplayable": p.unplayable,
         "replaces": f.replaces.get(),
         "play": f.play.get(),
+        "plays": f.plays(),
     });
     if p.status == Status::Choosing {
         event["choices"] = json!(p.choices);
@@ -4099,9 +4233,24 @@ mod tests {
             let first = hub.stream_entry(track(), entry, &profile).await?;
             let id = track().id;
 
-            assert!(hub.owns_play(&id, &profile, Some("a")), "its own entry");
-            assert!(!hub.owns_play(&id, &profile, Some("b")), "another entry of the song");
-            assert!(hub.owns_play(&id, &profile, None), "a caller with no entry");
+            let key: crate::fetch::Key = (id.clone(), profile.clone());
+            assert!(
+                matches!(hub.checked(&key, Some("a")), Ok(Some(_))),
+                "its own entry gets its own fetch"
+            );
+            assert!(
+                hub.checked(&key, Some("b")).is_err(),
+                "another entry of the song is refused, never handed the live fetch"
+            );
+            assert!(
+                matches!(hub.checked(&key, None), Ok(Some(_))),
+                "a caller with no entry acts on the song's live fetch"
+            );
+            hub.stop_play(&id, &profile, Some("b"));
+            assert!(
+                hub.live(&key).is_some_and(|f| !f.now().ended()),
+                "another entry's stop leaves the play running"
+            );
             let heard = |play, job, attempt| crate::fetch::Heard { play, job, attempt };
             assert!(
                 hub.playing(
@@ -4187,6 +4336,54 @@ mod tests {
                 Err(_) => false,
             };
             assert!(!served, "another entry is never served the selected file's bytes");
+            Ok(())
+        }
+
+        /// Two entries of one song (a repeat, the song in an album and in a mix) with a selected
+        /// file each keep their own transfer, range and play: a control from one finds its own
+        /// fetch, stopping one leaves the other running, and an entry that never opened is refused.
+        #[tokio::test]
+        async fn repeated_entries_keep_their_own_transfer_and_stopping_one_leaves_the_other() -> Result<()> {
+            let bytes: Vec<u8> = vec![7u8; 300_000];
+            let peer = Peer {
+                per_tick: 32_768,
+                overwrite: false,
+                reported: None,
+                settles: Duration::ZERO,
+            };
+            let fake = Fake::start(HashMap::from([(REMOTE.to_owned(), bytes.clone())]), peer)
+                .await
+                .map_err(|e| Error::internal(e.to_string()))?;
+            let hub = with_youtube(&fake, Rules::default(), Arc::new(NoYoutube)).await?;
+            let mut file = shared("peer", REMOTE, bytes.len() as u64, "mp3", Some(320), false);
+            file.length = None;
+            let profile = Rules::default().stream;
+            hub.sources.add(HashMap::from([(track().id, vec![file.clone()])]));
+            hub.sources.mark_exact(&track(), &file.source_ref());
+            let entry = |play: &str| crate::fetch::Opening {
+                evidence: Some(file.source_ref()),
+                play: Some(play.into()),
+                ..Default::default()
+            };
+            let first = hub.stream_entry(track(), entry("a"), &profile).await?;
+            let _heard = first.reading();
+            let second = hub.stream_entry(track(), entry("b"), &profile).await?;
+            assert!(!Arc::ptr_eq(&first, &second), "each entry has its own transfer");
+            let key: crate::fetch::Key = (track().id, profile.clone());
+            for (play, fetch) in [("a", &first), ("b", &second)] {
+                assert!(
+                    hub.checked(&key, Some(play))
+                        .is_ok_and(|f| f.is_some_and(|f| Arc::ptr_eq(&f, fetch))),
+                    "entry {play} finds its own fetch"
+                );
+            }
+            assert!(
+                hub.checked(&key, Some("c")).is_err(),
+                "an entry that never opened is refused"
+            );
+            hub.stop_play(&track().id, &profile, Some("a"));
+            assert!(!second.now().ended(), "stopping one entry leaves the other playing");
+            ended(&second).await?;
             Ok(())
         }
 
@@ -4817,7 +5014,7 @@ mod tests {
                 .source
                 .map(|s| s.source_ref())
                 .ok_or_else(|| Error::internal("no copy"))?;
-            let switched = fetcher.adopt(&track().id, &fetcher.rules.get().stream, &copy, false)?;
+            let switched = fetcher.adopt(&track().id, &fetcher.rules.get().stream, &copy, false, None)?;
             let event = fetcher.event(&switched);
             assert_eq!(event["replaces"], serde_json::json!(yt.job_id), "{event}");
             let note = switched.now().note.unwrap_or_default();

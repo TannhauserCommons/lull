@@ -74,16 +74,16 @@
   /* the copies in the order the streaming profile takes them, or with forSave the saving one (ADR-0008) */
   /* the playing entry's own selected file takes part in its picker (its Ask choices include it); a save's or another
      song's picker stays ordinary */
-  function sourcesPath(id, forSave) {
-    var play = !forSave && P.currentId() === id && P.currentPlay ? P.currentPlay() : null;
+  function sourcesPath(id, forSave, entryPlay) {
+    var play = forSave ? null : entryPlay || (P.currentId() === id && P.currentPlay ? P.currentPlay() : null);
     return '/api/tracks/' + encodeURIComponent(id) + '/sources' + (forSave ? '?for=save' : play ? '?play=' + encodeURIComponent(play) : '');
   }
   /* onUpdate({ sources, youtube, done }) after each answer (youtube: the song's YouTube copy while YouTube is on), or
      onUpdate({ error }); returns stop() */
-  function watchSources(id, onUpdate, forSave) {
+  function watchSources(id, onUpdate, forSave, entryPlay) {
     var timer = null, stopped = false;
     (function ask() {
-      M.api(sourcesPath(id, forSave)).then(function (res) {
+      M.api(sourcesPath(id, forSave, entryPlay)).then(function (res) {
         if (stopped) return;
         onUpdate({ sources: res.sources || [], youtube: res.youtube || null, done: !!res.done, why: res.why || null });
         if (!res.done) timer = setTimeout(ask, SOURCES_POLL_MS);
@@ -1202,7 +1202,7 @@
   function openPicker(trackId, o) {
     var t = M.track(trackId); if (!t) return null;
     var forSave = !!(o && o.forSave), choose = !!(o && o.choose);
-    var pk = picker = { trackId: trackId, forSave: forSave, choose: choose, sources: null, youtube: null, done: false, error: null, sort: 'score', stop: null, closed: false };
+    var pk = picker = { trackId: trackId, forSave: forSave, choose: choose, play: (o && o.play) || null, uid: (o && o.uid) || null, sources: null, youtube: null, done: false, error: null, sort: 'score', stop: null, closed: false };
     var sheet;
     function repaint() {
       if (pk.closed) return;
@@ -1217,7 +1217,7 @@
         if (res.error) pk.error = res.error; else { pk.sources = res.sources; pk.youtube = res.youtube; pk.done = res.done; pk.why = res.why; }
         repaint();
         if (pk.done && !wasDone) App.announce('Search finished: ' + plural(pk.sources.length, 'source'));
-      }, forSave);
+      }, forSave, pk.play);
     };
     sheet = App.openSheet({ title: 'pick a source', wide: true, className: 'disc-sheet disc-picker', body: pickerBody(t, pk),
       foot: html`${choose ? html`<button class="btn" data-act="disc-choose-skip" data-close>${icon('next')}Skip this song</button>` : html`<button class="btn" data-close>Cancel</button>`}<button class="btn btn--primary" data-act="disc-play-best" data-id="${t.id}" data-close>${forSave ? html`${icon('refresh')}Retry with the best source` : html`${icon('play')}Play best source`}</button>`,
@@ -1241,7 +1241,7 @@
       App.toast('Retrying the save from ' + s.peer + ', ' + fmt(s.format).label, { confirms: true, group: 'source', icon: 'soulseek' });
       return;
     }
-    P.useSource(pk.trackId, sourceFor(s));
+    P.useSource(pk.trackId, sourceFor(s), pk.uid);
     /* a YouTube copy's format already names YouTube ("YouTube · Opus 160") */
     var label = s.peer === 'YouTube' ? String(s.format).replace(/^YouTube · /, '') : fmt(s.format).label;
     App.toast((note ? 'Trying ' + s.peer + ' again, ' : 'Playing from ' + s.peer + ', ') + label, { confirms: true, group: 'source', icon: s.peer === 'YouTube' ? 'globe' : 'soulseek' });

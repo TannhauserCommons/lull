@@ -89,6 +89,8 @@ struct Side {
     leg: Leg,
     t: Option<Transfer>,
     asked: Instant,
+    /// The other peer's file is written by this leg alone: no other fetch opens it meanwhile.
+    _claim: super::lanes::Claim,
 }
 
 #[derive(Default)]
@@ -424,17 +426,21 @@ impl Fetcher {
                 && let Some(at) = jump(waiting, &copy.arrived(), &leg, speed, JUMP_S)
                 && let Some(other) = self.other_peer(f, source, copy)
             {
-                tracing::info!(peer = %other.user, at, "another peer starts the copy where the listener seeks");
-                match self.start_leg(&other, at).await {
-                    Ok(leg) => {
-                        copy.side_leg = Some(Side {
-                            source: other,
-                            leg,
-                            t: None,
-                            asked: Instant::now() - POLL,
-                        })
+                // A file another fetch transfers is not written a second time for a seek.
+                if let Some(claim) = self.lanes.claim(&other.user, &other.path) {
+                    tracing::info!(peer = %other.user, at, "another peer starts the copy where the listener seeks");
+                    match self.start_leg(&other, at).await {
+                        Ok(leg) => {
+                            copy.side_leg = Some(Side {
+                                source: other,
+                                leg,
+                                t: None,
+                                asked: Instant::now() - POLL,
+                                _claim: claim,
+                            })
+                        }
+                        Err(_) => copy.shunned.push(other.user),
                     }
-                    Err(_) => copy.shunned.push(other.user),
                 }
             }
             if copy.side_leg.is_none()
@@ -608,11 +614,13 @@ impl Fetcher {
     /// size and kind, a free slot and no queue in its search answer, no stall on record, not tried for this copy.
     fn other_peer(&self, f: &Fetch, source: &Source, copy: &Copy) -> Option<Source> {
         let rules = self.rules_of(f);
+        let held = self.held_elsewhere(f);
         self.sources
             .ordered_with(&f.track, &rules, f.purpose, &f.evidence())
             .into_iter()
             .filter(|r| {
-                r.peer != source.user
+                !held.iter().any(|h| h.user == r.peer && h.path == r.path)
+                    && r.peer != source.user
                     && r.size_bytes == source.size
                     && r.source.starts_promptly()
                     && !r.stalled_before
