@@ -283,8 +283,8 @@
   function absolute(url) { return new URL(url, location.href).href; }
   function sameOrigin(url) { return new URL(url).origin === location.origin; }
   /* a queue entry as a hand-off track; duration spares Webamp fetching each file's head, art feeds the OS overlay */
-  function handoffTrack(trackId, source) {
-    var t = M.track(trackId), url = t && P.streamUrl(t.id, source);
+  function handoffTrack(trackId, source, uid) {
+    var t = M.track(trackId), url = t && P.streamUrl(t.id, source, uid);
     if (!url || !sameOrigin(absolute(url))) return null;
     var art = t.albumId ? absolute(App.artUrl(t.albumId, 256)) : null;
     return { id: t.id, url: absolute(url), title: t.title || '', artist: t.artist || '', album: t.album || '',
@@ -295,7 +295,7 @@
   function handoff() {
     var ps = P.state, index = 0, tracks = [];
     ps.queue.forEach(function (q, i) {
-      var t = handoffTrack(q.trackId, q.source);
+      var t = handoffTrack(q.trackId, q.source, q.uid);
       if (!t) return;
       t.recommended = q.group === 'radio';
       t.group = q.group; t.source = q.source || null; t.orig = q.orig == null ? null : q.orig;

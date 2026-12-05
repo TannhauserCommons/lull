@@ -488,6 +488,15 @@ mod tests {
             "Song",
             "Live at Wembley"
         ));
+        assert!(
+            live_mismatch_in(
+                &["Artist - Live at Wembley", "Song (Live at Hammersmith)"],
+                false,
+                "Song",
+                "Live at Wembley"
+            ),
+            "conflicting annotations in two fields"
+        );
         assert!(live_mismatch_in(
             &["Artist - Live at Wembley", "Song"],
             false,

@@ -409,12 +409,14 @@ impl Service {
 
     /// Waits for a turn at an availability check, which is one at a time and behind everything
     /// the listener waits on: it starts only once no other yt-dlp run is in flight (a play, a
-    /// preload, a search), however long that takes. `None` when YouTube is off or backed off.
+    /// preload, a search), however long that takes. `None` when YouTube is off; while it is backed off that is an error, so
+    /// a caller never reads a pause as the provider being switched off.
     async fn availability_turn(&self) -> Result<Option<Turn<'_>>> {
         let settings = self.settings();
-        if settings.mode == Mode::Off || self.backed_off().is_err() {
+        if settings.mode == Mode::Off {
             return Ok(None);
         }
+        self.backed_off()?;
         let one = self
             .availability
             .acquire()

@@ -203,7 +203,9 @@ impl Fetcher {
             p.path = (copy.ranges.total() > 0).then(|| copy.path.clone());
             p.error = None;
         });
-        drop(claim);
+        // The race's claim stays until every leg is done: a seek's later legs are this copy's
+        // writes too, and no other fetch may open the file between them.
+        let _claim = claim;
         // Each leg starts where a reader waits, else at the first byte missing: after a jump
         // reaches the end, the gap it left fills from its start.
         let mut jump = None;

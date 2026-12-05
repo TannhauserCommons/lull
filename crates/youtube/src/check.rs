@@ -399,6 +399,24 @@ async fn own_refs(svc: &Service, track: &Track) -> Vec<Kept> {
     refs
 }
 
+/// The saved row under the track's id when it is this very recording (artist, title, album and
+/// a real length, not another sharing the id), with its file's size when the library knows it.
+async fn saved_recording(library: &Arc<dyn Library>, track: &Track) -> Option<SavedFile> {
+    let recording = lull_core::catalog::recording_key(track);
+    let saved = library.saved(std::slice::from_ref(&track.id)).await.ok()?;
+    let row = saved.iter().find(|t| {
+        t.id == track.id && t.duration.is_some_and(|d| d > 0) && lull_core::catalog::recording_key(t) == recording
+    })?;
+    Some(SavedFile {
+        size_bytes: row.file.as_ref().and_then(|f| f.size_bytes),
+    })
+}
+
+#[derive(PartialEq)]
+struct SavedFile {
+    size_bytes: Option<u64>,
+}
+
 /// The song's saved library file, fingerprinted once (its first 4 minutes).
 async fn library_ref(svc: &Service, track: &Track) -> Option<Kept> {
     let library = svc.checks.library.get()?.clone();
@@ -406,17 +424,14 @@ async fn library_ref(svc: &Service, track: &Track) -> Option<Kept> {
     if let Some(items) = kept_print(svc, &key).await {
         return Some(kept("library", track.id.as_str(), &key, &items));
     }
-    let saved = library.saved(std::slice::from_ref(&track.id)).await.ok()?;
-    // The saved row whose file is opened below must be this very recording (its artist, title,
-    // album and length), not another sharing the id: a missing length is no evidence of it.
-    let recording = lull_core::catalog::recording_key(track);
-    if !saved.iter().any(|t| {
-        t.id == track.id && t.duration.is_some_and(|d| d > 0) && lull_core::catalog::recording_key(t) == recording
-    }) {
-        return None;
-    }
+    let row = saved_recording(&library, track).await?;
     let resp = library.stream(&track.id, None).await.ok()?;
     let bytes = axum::body::to_bytes(resp.into_body(), LIBRARY_MAX).await.ok()?;
+    // The bytes opened must be the file of that row: its size when it has one, and the row is
+    // still this recording after the read (a save replacing the file in between is not it).
+    if row.size_bytes.is_some_and(|n| n != bytes.len() as u64) || saved_recording(&library, track).await? != row {
+        return None;
+    }
     let dir = svc.dir.join("check");
     tokio::fs::create_dir_all(&dir).await.ok()?;
     let path = dir.join(format!("library-{}", plain(&stamp(track))));

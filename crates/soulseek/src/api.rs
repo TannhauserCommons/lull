@@ -288,6 +288,9 @@ async fn stream(
 struct Copy {
     peer: String,
     path: String,
+    /// The queue entry's play the request is for: another entry's fetch is never acted on.
+    #[serde(default)]
+    play: Option<String>,
 }
 
 impl Copy {
@@ -309,7 +312,9 @@ async fn copy(
     Asking(profile): Asking,
     headers: HeaderMap,
 ) -> Result<Response> {
-    let fetch = svc.fetcher.copy(&TrackId(id), &profile, &copy.source_ref())?;
+    let id = TrackId(id);
+    ours(&svc, &id, &profile, copy.play.as_deref())?;
+    let fetch = svc.fetcher.copy(&id, &profile, &copy.source_ref())?;
     crate::stream::serve(fetch, &headers).await
 }
 
@@ -324,7 +329,9 @@ async fn switch(
     body: std::result::Result<Json<Copy>, JsonRejection>,
 ) -> Result<Json<Value>> {
     let Json(copy) = body.map_err(|e| Error::BadRequest(e.body_text()))?;
-    let f = svc.fetcher.adopt(&TrackId(id), &profile, &copy.source_ref(), false)?;
+    let id = TrackId(id);
+    ours(&svc, &id, &profile, copy.play.as_deref())?;
+    let f = svc.fetcher.adopt(&id, &profile, &copy.source_ref(), false)?;
     Ok(Json(svc.fetcher.event(&f)))
 }
 
@@ -333,6 +340,8 @@ async fn switch(
 struct NotSwitched {
     peer: String,
     path: String,
+    #[serde(default)]
+    play: Option<String>,
     why: crate::fetch::NotSwitched,
 }
 
@@ -345,12 +354,14 @@ async fn not_switched(
     body: std::result::Result<Json<NotSwitched>, JsonRejection>,
 ) -> Result<StatusCode> {
     let Json(b) = body.map_err(|e| Error::BadRequest(e.body_text()))?;
+    let id = TrackId(id);
+    ours(&svc, &id, &profile, b.play.as_deref())?;
     let copy = SourceRef {
         user: b.peer,
         path: b.path,
         size: 0,
     };
-    svc.fetcher.not_switched(&TrackId(id), &profile, &copy, b.why)?;
+    svc.fetcher.not_switched(&id, &profile, &copy, b.why)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -387,6 +398,12 @@ struct Answer {
     /// of the same song id is refused. Absent: the song's live play.
     #[serde(default)]
     play: Option<String>,
+    /// The fetch's job and attempt the listener heard: after a fallback to another copy, an
+    /// answer about the earlier one is refused rather than applied to the new copy.
+    #[serde(default, rename = "jobId")]
+    job_id: Option<String>,
+    #[serde(default)]
+    attempt: Option<u32>,
 }
 
 /// "Right song?" for the YouTube copy playing unverified (ADR-0016): yes makes it the song's
@@ -407,7 +424,15 @@ async fn verify(
     // The recording and the copy come from the one fetch that plays: the answer is about both.
     let (track, copy) = svc
         .fetcher
-        .playing(&id, &profile, a.play.as_deref())
+        .playing(
+            &id,
+            &profile,
+            crate::fetch::Heard {
+                play: a.play.as_deref(),
+                job: a.job_id.as_deref(),
+                attempt: a.attempt,
+            },
+        )
         .ok_or_else(|| Error::Conflict("this song is not playing".into()))?;
     let copy = copy
         .filter(youtube::is_youtube)
@@ -482,9 +507,31 @@ async fn prefetch(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn stop(State(svc): State<Arc<Service>>, Path(id): Path<String>, Asking(profile): Asking) -> StatusCode {
-    svc.fetcher.stop_streaming(&TrackId(id), &profile);
+async fn stop(
+    State(svc): State<Arc<Service>>,
+    Path(id): Path<String>,
+    Query(q): Query<PlayQuery>,
+    Asking(profile): Asking,
+) -> StatusCode {
+    let id = TrackId(id);
+    if svc.fetcher.owns_play(&id, &profile, q.play.as_deref()) {
+        svc.fetcher.stop_streaming(&id, &profile);
+    }
     StatusCode::NO_CONTENT
+}
+
+#[derive(Deserialize)]
+struct PlayQuery {
+    play: Option<String>,
+}
+
+/// A control for the song's stream (switch, copy, not-switched) is for the queue entry that
+/// sent it: 409 when another entry of the same song owns the live fetch now.
+fn ours(svc: &Service, id: &TrackId, profile: &StreamProfile, play: Option<&str>) -> Result<()> {
+    match svc.fetcher.owns_play(id, profile, play) {
+        true => Ok(()),
+        false => Err(Error::Conflict("another play of this song owns its stream now".into())),
+    }
 }
 
 /// What slskd itself sees, for when Soulseek misbehaves and slskd's own UI and logs are out of

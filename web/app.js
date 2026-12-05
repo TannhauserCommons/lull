@@ -2252,7 +2252,7 @@
   function letGo(e) {
     if (!e || e === cur || e === nxt || !e.soulseek || e.complete) return;
     if ((cur && cur.trackId === e.trackId) || (nxt && nxt.trackId === e.trackId)) return;
-    M.api('/api/stream/' + encodeURIComponent(e.trackId), { method: 'DELETE' }).catch(function () {});
+    M.api('/api/stream/' + encodeURIComponent(e.trackId) + '?play=' + encodeURIComponent(playOf(e) || ''), { method: 'DELETE' }).catch(function () {});
   }
   function playRefused(err) {
     if (err && err.name === 'NotAllowedError') { ps.playing = false; changed('play'); }   // autoplay blocked until a tap
@@ -2497,7 +2497,7 @@
   /* move to queue[index] without touching the queue: jumpTo(index, { at, autoplay }) */
   P.jumpTo = function (index, opts) { load(index, Object.assign({ reason: 'skipped' }, opts)); };
   P.currentPlay = function () { return playOf(cur); };
-  P.streamUrl = function (trackId, source) { var t = M.track(trackId); return t ? streamUrl(t, source) : null; };
+  P.streamUrl = function (trackId, source, uid) { var t = M.track(trackId); return t ? streamUrl(t, source, false, uid ? playSalt + uid : null) : null; };
   /* The stream event a song's opening sends is lost when the player opens the stream before /api/events is
      connected (the page reloading, the app starting with a restored song) or while the events are down. The
      player then knows only what its own buffer holds and refuses to seek past it, which shows on a paused song.
@@ -2754,6 +2754,7 @@
   function onStreamEvent(ev) {
     var e = cur && cur.trackId === ev.trackId ? cur : nxt && nxt.trackId === ev.trackId ? nxt : null;
     if (!e || !e.soulseek) return;
+    if (ev.play && playOf(e) && ev.play !== playOf(e)) return;   // another queue entry's play of the same song
     if (ev.size && ev.received >= ev.size) e.complete = true;
     /* a fallback to another peer ends the old response: reopen the stream and seek back to where we were.
        The first event of a fetch only says which attempt the response already belongs to (the hub sends one on
@@ -2835,7 +2836,7 @@
     var up = ps.upgrade;
     if (!why || !up || e.better.told) return;
     e.better.told = true;
-    M.api('/api/stream/' + encodeURIComponent(e.trackId) + '/not-switched', { method: 'POST', body: { peer: up.peer, path: up.path, why: why } }).catch(function () {});
+    M.api('/api/stream/' + encodeURIComponent(e.trackId) + '/not-switched', { method: 'POST', body: { peer: up.peer, path: up.path, why: why, play: playOf(e) } }).catch(function () {});
   }
   /* switch when the song plays steadily, far enough from its end, from a copy nobody picked, with the better copy
      here up to a little past where the song is; anything else waits for a later tick */
@@ -2851,11 +2852,11 @@
     if (now !== 'switch') return;
     var t = M.track(e.trackId); if (!t) return;
     var id = encodeURIComponent(t.id), from = P.playingCopy().format, at = ps.pos;
-    var url = M.url('/api/stream/' + id + '/copy?peer=' + encodeURIComponent(up.peer) + '&path=' + encodeURIComponent(up.path));
+    var url = M.url('/api/stream/' + id + '/copy?peer=' + encodeURIComponent(up.peer) + '&path=' + encodeURIComponent(up.path) + '&play=' + encodeURIComponent(playOf(e) || ''));
     switching = true; up.state = 'switching'; releaseNext(); changed('source');
     out.switchTo(item(e, t, url), { commit: function () {
       /* the answer is the copy's own job's event: followed from here, so every surface names it as the fade begins */
-      return M.api('/api/stream/' + id + '/switch', { method: 'POST', body: { peer: up.peer, path: up.path } }).then(function (ev) {
+      return M.api('/api/stream/' + id + '/switch', { method: 'POST', body: { peer: up.peer, path: up.path, play: playOf(e) } }).then(function (ev) {
         if (cur !== e || !ev || !ev.jobId) return;
         e.job = ev.jobId; e.attempt = ev.attempt || 0;
         onStreamEvent(ev);
@@ -4518,7 +4519,7 @@
     /* "Right song?" for a YouTube copy no reference could check (ADR-0016): no plays the next copy */
     'verify': function (el) {
       var t = P.current(), yes = el.getAttribute('data-answer') === 'yes'; if (!t) return;
-      M.api('/api/tracks/' + encodeURIComponent(t.id) + '/verify', { method: 'POST', body: { answer: yes ? 'yes' : 'no', play: P.currentPlay() } }).then(function () {
+      M.api('/api/tracks/' + encodeURIComponent(t.id) + '/verify', { method: 'POST', body: { answer: yes ? 'yes' : 'no', play: P.currentPlay(), jobId: cur && cur.job, attempt: cur ? cur.attempt : undefined } }).then(function () {
         ps.unverified = false; changed('status');
         if (!yes) load(ps.index, { at: ps.pos, autoplay: ps.playing, keepPlay: true });
       }, function (err) { App.toast(err.message, { kind: 'error' }); });

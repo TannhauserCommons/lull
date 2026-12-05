@@ -321,15 +321,12 @@ impl Cache {
             .call(move |c| {
                 c.execute(
                     "DELETE FROM soulseek_match_evidence WHERE track_id = ?1 AND user = ?2 AND remote_path = ?3
-                     AND artist = ?4 AND title = ?5 AND album = ?6 AND duration IS ?7",
+                     AND recording = ?4",
                     params![
                         track.id.as_str(),
                         source.user,
                         source.path,
-                        track.artist,
-                        track.title,
-                        track.album,
-                        track.duration
+                        lull_core::catalog::recording_key(&track)
                     ],
                 )?;
                 c.execute(
@@ -363,16 +360,13 @@ impl Cache {
 pub(crate) fn certify_source(conn: &rusqlite::Connection, track: &Track, source: &SourceRef) -> Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO soulseek_match_evidence
-         (track_id, user, remote_path, size, artist, title, album, duration) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+         (track_id, user, remote_path, size, recording) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![
             track.id.as_str(),
             source.user,
             source.path,
             source.size as i64,
-            track.artist,
-            track.title,
-            track.album,
-            track.duration
+            lull_core::catalog::recording_key(track)
         ],
     )?;
     Ok(())
@@ -381,16 +375,13 @@ pub(crate) fn certify_source(conn: &rusqlite::Connection, track: &Track, source:
 pub(crate) fn source_certified(conn: &rusqlite::Connection, track: &Track, source: &SourceRef) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM soulseek_match_evidence WHERE track_id = ?1 AND user = ?2
-         AND remote_path = ?3 AND size = ?4 AND artist = ?5 AND title = ?6 AND album = ?7 AND duration IS ?8)",
+         AND remote_path = ?3 AND size = ?4 AND recording = ?5)",
         params![
             track.id.as_str(),
             source.user,
             source.path,
             source.size as i64,
-            track.artist,
-            track.title,
-            track.album,
-            track.duration
+            lull_core::catalog::recording_key(track)
         ],
         |row| row.get(0),
     )?)
@@ -764,6 +755,44 @@ mod tests {
         assert!(!asked(album, second).await?, "another peer's identical file");
         assert!(!asked(edit, first.clone()).await?, "another length of the same id");
         assert!(!asked(unknown, first).await?, "a track with no length");
+        Ok(())
+    }
+
+    /// LUL2-35's duration cases on the cache: a search result the listener picked for a song the
+    /// catalog has no length for is accepted as exactly that file and recording, and a wrong edit
+    /// or remix of the same id whose length is missing never inherits another recording's file.
+    #[tokio::test]
+    async fn a_lengthless_recording_is_certified_for_its_own_file_and_never_shares_one() -> Result<()> {
+        let db = Db::memory()?;
+        db.migrate(&crate::MIGRATIONS)?;
+        let (album, unknown) = (recording(Some(298)), recording(None));
+        let (exact, other) = (
+            SourceRef {
+                user: "peer".into(),
+                path: "xx\\Shelter.flac".into(),
+                size: 30 * MB,
+            },
+            SourceRef {
+                user: "peer".into(),
+                path: "xx\\Shelter (remix).flac".into(),
+                size: 20 * MB,
+            },
+        );
+        let cache = Cache::new(db, Status::new(lull_core::events::Bus::new()), std::env::temp_dir(), 0);
+        cache.certify(&unknown, &exact).await?;
+        assert!(
+            cache.certified(&unknown, &exact).await?,
+            "the exact file picked for the lengthless song"
+        );
+        assert!(
+            !cache.certified(&album, &exact).await?,
+            "a recording with a length never inherits it"
+        );
+        cache.certify(&album, &other).await?;
+        assert!(
+            !cache.certified(&unknown, &other).await?,
+            "a lengthless remix is not the album's file"
+        );
         Ok(())
     }
 
