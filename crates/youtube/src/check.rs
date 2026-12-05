@@ -17,6 +17,7 @@ use std::time::Duration;
 use lull_core::http::Limit;
 use lull_core::ids::{loose_artist, loose_title};
 use lull_core::model::Track;
+use lull_core::seams::FileStamp;
 use lull_core::seams::{Copies, Library, Previews};
 use lull_core::youtube::{Format, Reference, Want};
 use rusqlite::{OptionalExtension, params};
@@ -446,22 +447,25 @@ async fn library_ref(svc: &Service, track: &Track) -> Option<Kept> {
     // One file per read: two checks of the same song never write or remove each other's bytes.
     static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let read = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let path = dir.join(format!("library-{}-{read}", plain(&stamp(track))));
-    let written = copy_body(resp.into_body(), &path, size).await;
-    // And the row is still this recording and file after the read (a save replacing the file in
-    // between is not it).
-    // (Every path removes the scratch file below: nothing here returns before that.)
-    let same = written == Some(size) && saved_recording(&library, track).await.is_some_and(|now| now == row);
-    let print = if same {
-        let p = path.clone();
-        tokio::task::spawn_blocking(move || sound::print_file(&p, Some(FILE_SPAN_S)))
-            .await
-            .ok()
-    } else {
-        None
-    };
-    let _ = tokio::fs::remove_file(&path).await;
-    let print = print?
+    // Removed when this check ends however it does, a dropped (cancelled) one included.
+    let scratch = Scratch(dir.join(format!("library-{}-{read}", plain(&stamp(track)))));
+    let (written, digest) = copy_body(resp.into_body(), &scratch.0, size).await?;
+    // The row is still this recording and file after the read (a save replacing the file in
+    // between is not it), and a second read of the library's stream is these very bytes: a file
+    // of the same length written in between is not the audio that was fingerprinted.
+    let steady = written == size
+        && saved_recording(&library, track).await.is_some_and(|now| now == row)
+        && match library.stream(&track.id, None).await {
+            Ok(again) => digest_body(again.into_body(), size).await == Some((size, digest)),
+            Err(_) => false,
+        };
+    if !steady {
+        return None;
+    }
+    let p = scratch.0.clone();
+    let print = tokio::task::spawn_blocking(move || sound::print_file(&p, Some(FILE_SPAN_S)))
+        .await
+        .ok()?
         .map_err(|why| tracing::debug!(why, "fingerprinting the library's copy"))
         .ok()?;
     // The decoded audio is as long as the saved recording: the bytes are its own.
@@ -472,24 +476,53 @@ async fn library_ref(svc: &Service, track: &Track) -> Option<Kept> {
     Some(kept("library", track.id.as_str(), &key, &print.items))
 }
 
+/// A scratch file that goes with its owner, whether the check finishes, fails or is dropped.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// Writes a response body to `path`, no more than `at_most` bytes, and answers how many it wrote
-/// (`None` when it failed or ran past the limit): streamed, so a long file is never held in memory.
-async fn copy_body(body: axum::body::Body, path: &Path, at_most: u64) -> Option<u64> {
+/// and their SHA-256 (`None` when it failed or ran past the limit): streamed, so a long file is
+/// never held in memory.
+async fn copy_body(body: axum::body::Body, path: &Path, at_most: u64) -> Option<(u64, [u8; 32])> {
     use futures_util::StreamExt;
+    use sha2::{Digest, Sha256};
     use tokio::io::AsyncWriteExt;
     let mut out = tokio::fs::File::create(path).await.ok()?;
     let mut stream = body.into_data_stream();
-    let mut written = 0u64;
+    let (mut written, mut hash) = (0u64, Sha256::new());
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.ok()?;
         written += chunk.len() as u64;
         if written > at_most {
             return None;
         }
+        hash.update(&chunk);
         out.write_all(&chunk).await.ok()?;
     }
     out.flush().await.ok()?;
-    Some(written)
+    Some((written, hash.finalize().into()))
+}
+
+/// The length and SHA-256 of a response body, no more than `at_most` bytes of it.
+async fn digest_body(body: axum::body::Body, at_most: u64) -> Option<(u64, [u8; 32])> {
+    use futures_util::StreamExt;
+    use sha2::{Digest, Sha256};
+    let mut stream = body.into_data_stream();
+    let (mut read, mut hash) = (0u64, Sha256::new());
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.ok()?;
+        read += chunk.len() as u64;
+        if read > at_most {
+            return None;
+        }
+        hash.update(&chunk);
+    }
+    Some((read, hash.finalize().into()))
 }
 
 /// The song's finished Soulseek copies, each fingerprinted once (but the one being checked).
@@ -773,7 +806,7 @@ async fn remembered(svc: &Service, track: &Track, video: &str) -> Option<Verdict
 
 /// The listener's answer for an upload no reference could check (ADR-0016). Yes: the song, and
 /// its file the song's reference from now on. No: never offered for the song again.
-pub async fn confirm(svc: &Service, track: &Track, video: &str, heard: Option<(&Path, u64)>, yes: bool) {
+pub async fn confirm(svc: &Service, track: &Track, video: &str, heard: Option<(&Path, FileStamp)>, yes: bool) {
     let listener = Some("listener".to_owned());
     if !yes {
         remember(svc, track, video, Verdict::Other(1.0), listener).await;
@@ -783,17 +816,17 @@ pub async fn confirm(svc: &Service, track: &Track, video: &str, heard: Option<(&
         return;
     }
     remember(svc, track, video, Verdict::Same(0.0), listener).await;
-    let Some((path, heard_size)) = heard else { return };
+    let Some((path, stamp)) = heard else { return };
     // The file is opened once and the print is of that handle's audio, streamed (a long mix is
-    // never held in memory). The handle must be the file that was heard: its size is the one the
-    // heard copy's cache entry reports, so a file replaced at the path after the answer was
-    // matched to the play is not fingerprinted as that audio.
+    // never held in memory). The handle must be the file that was heard: its length and last
+    // write are what the play found when it finished, so a file replaced at the path afterwards
+    // (a re-download, even one of the same length) is not fingerprinted as that audio.
     let extension = path.extension().and_then(|e| e.to_str()).map(str::to_owned);
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(e) => return tracing::info!(video, error = %e, "can't open the confirmed copy"),
     };
-    if file.metadata().map(|m| m.len()).ok() != Some(heard_size) {
+    if file.metadata().map(|m| FileStamp::of(&m)).ok() != Some(stamp) {
         return tracing::info!(video, "the confirmed file is not the one that was heard");
     }
     let whole = match tokio::task::spawn_blocking(move || sound::print_open(file, extension.as_deref(), None)).await {
@@ -1136,6 +1169,10 @@ pub(crate) mod tests {
         std::fs::write(path, wav)
     }
 
+    fn stamped(path: &Path) -> std::io::Result<FileStamp> {
+        Ok(FileStamp::of(&std::fs::metadata(path)?))
+    }
+
     #[tokio::test]
     async fn the_listeners_yes_makes_the_copy_the_songs_reference_and_a_no_refuses_it()
     -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -1144,14 +1181,7 @@ pub(crate) mod tests {
         let file = data.join("upload.wav");
         tone(&file)?;
         assert!(own_refs(&svc, &track).await.is_empty(), "no reference before");
-        confirm(
-            &svc,
-            &track,
-            "fanupload01",
-            Some((&file, std::fs::metadata(&file)?.len())),
-            true,
-        )
-        .await;
+        confirm(&svc, &track, "fanupload01", Some((&file, stamped(&file)?)), true).await;
         let refs = own_refs(&svc, &track).await;
         assert_eq!(refs.iter().map(|k| k.source.as_str()).collect::<Vec<_>>(), ["listener"]);
         assert!(matches!(
@@ -1586,6 +1616,95 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// A library whose stream goes wrong on purpose: its second read is other bytes of the same
+    /// length (`Swap`), or its first read sends a little and then never ends (`Stall`).
+    enum Odd {
+        Swap(Vec<u8>),
+        Stall,
+    }
+
+    struct Misbehaving(Shelf, Odd, std::sync::atomic::AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl Library for Misbehaving {
+        async fn search(&self, q: &str, n: usize) -> lull_core::Result<Vec<Track>> {
+            self.0.search(q, n).await
+        }
+        async fn saved(&self, ids: &[TrackId]) -> lull_core::Result<Vec<Track>> {
+            self.0.saved(ids).await
+        }
+        async fn stream(
+            &self,
+            id: &TrackId,
+            range: Option<axum::http::HeaderValue>,
+        ) -> lull_core::Result<axum::response::Response> {
+            use futures_util::StreamExt;
+            let call = self.2.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            match &self.1 {
+                Odd::Swap(other) if call > 0 => Ok(axum::response::IntoResponse::into_response(other.clone())),
+                Odd::Stall if call == 0 => {
+                    let first = futures_util::stream::once(async { Ok::<_, std::io::Error>(vec![0u8; 4096]) });
+                    let body = axum::body::Body::from_stream(first.chain(futures_util::stream::pending()));
+                    Ok(axum::response::IntoResponse::into_response(body))
+                }
+                _ => self.0.stream(id, range).await,
+            }
+        }
+    }
+
+    fn scratch_files(svc: &Service) -> Vec<std::ffi::OsString> {
+        std::fs::read_dir(svc.dir.join("check"))
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name())
+            .filter(|n| n.to_string_lossy().starts_with("library-"))
+            .collect()
+    }
+
+    /// A library file of the same length written between the two reads is not the audio that was
+    /// fingerprinted, and a check dropped mid-read leaves no scratch copy of the library's file.
+    #[tokio::test]
+    async fn a_library_read_of_changing_bytes_or_a_dropped_check_is_not_a_reference_or_a_scratch_file()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let (svc, data) = service("odd").await?;
+        std::fs::create_dir_all(&data)?;
+        let file = data.join("saved.wav");
+        tone(&file)?;
+        let bytes = std::fs::read(&file)?;
+        let song = song();
+        let shelf = || Shelf(vec![saved_as(&song, &bytes, Some(bytes.len() as u64))]);
+
+        let mut other = bytes.clone();
+        let last = other.len() - 1;
+        other[last] ^= 0xff;
+        svc.use_library(Arc::new(Misbehaving(
+            shelf(),
+            Odd::Swap(other),
+            std::sync::atomic::AtomicUsize::new(0),
+        )));
+        assert!(
+            library_ref(&svc, &song).await.is_none(),
+            "bytes of the same length that differ between reads are not the saved file"
+        );
+        assert!(scratch_files(&svc).is_empty(), "left behind: {:?}", scratch_files(&svc));
+
+        svc.use_library(Arc::new(Misbehaving(
+            shelf(),
+            Odd::Stall,
+            std::sync::atomic::AtomicUsize::new(0),
+        )));
+        let dropped = tokio::time::timeout(Duration::from_millis(500), library_ref(&svc, &song)).await;
+        assert!(dropped.is_err(), "the stalled read never finished");
+        assert!(
+            scratch_files(&svc).is_empty(),
+            "a dropped check left {:?}",
+            scratch_files(&svc)
+        );
+        let _ = std::fs::remove_dir_all(&data);
+        Ok(())
+    }
+
     /// The listener's yes is kept as their word; the print behind it comes from the file they
     /// heard, and only when that file is as long as the recording.
     #[tokio::test]
@@ -1599,14 +1718,7 @@ pub(crate) mod tests {
             duration: Some(200),
             ..song()
         };
-        confirm(
-            &svc,
-            &long,
-            "fanupload09",
-            Some((&file, std::fs::metadata(&file)?.len())),
-            true,
-        )
-        .await;
+        confirm(&svc, &long, "fanupload09", Some((&file, stamped(&file)?)), true).await;
         assert!(
             matches!(remembered(&svc, &long, "fanupload09").await, Some(Verdict::Same(_))),
             "the listener's word is kept"
@@ -1616,15 +1728,20 @@ pub(crate) mod tests {
             "the 20 s audio is not a 200 s song's reference"
         );
         let song = song();
-        // The handle opened is not the file that was heard (replaced after the answer was matched
-        // to the play): its size is not the heard copy's, so nothing is fingerprinted from it.
-        let heard_size = std::fs::metadata(&file)?.len();
-        confirm(&svc, &song, "fanupload09", Some((&file, heard_size + 1)), true).await;
+        // The file was written again after the play finished, with the same length: it is not
+        // the audio that was heard, so nothing is fingerprinted from it.
+        let heard = stamped(&file)?;
+        std::fs::File::options()
+            .write(true)
+            .open(&file)?
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))?;
+        confirm(&svc, &song, "fanupload09", Some((&file, heard)), true).await;
         assert!(
             own_refs(&svc, &song).await.is_empty(),
-            "a file of another size than the heard copy's is not its audio"
+            "a file of the same length written after the play is not its audio"
         );
-        confirm(&svc, &song, "fanupload09", Some((&file, heard_size)), true).await;
+        let heard = stamped(&file)?;
+        confirm(&svc, &song, "fanupload09", Some((&file, heard)), true).await;
         assert_eq!(
             own_refs(&svc, &song).await.len(),
             1,

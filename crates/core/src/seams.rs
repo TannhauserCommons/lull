@@ -209,9 +209,16 @@ pub trait Youtube: Send + Sync {
     }
 
     /// The listener's answer to "Right song?" for a copy no reference could check (ADR-0016):
-    /// yes makes the copy (its file at `path`) the song's reference; no refuses it for the song,
-    /// and the next `find` gives the next copy.
-    async fn confirm(&self, _track: &Track, _source: &SourceRef, _path: Option<&Path>, _yes: bool) -> Result<()> {
+    /// yes makes the copy the song's reference, its audio the `heard` file (the path and what
+    /// the file was when the play finished: only a file still exactly that is fingerprinted); no
+    /// refuses it for the song, and the next `find` gives the next copy.
+    async fn confirm(
+        &self,
+        _track: &Track,
+        _source: &SourceRef,
+        _heard: Option<(&Path, FileStamp)>,
+        _yes: bool,
+    ) -> Result<()> {
         Err(Error::unavailable("youtube", "this hub can't check copies"))
     }
 
@@ -219,6 +226,23 @@ pub trait Youtube: Send + Sync {
     /// against the same references: `None` when there is no reference or the file can't be read.
     async fn check_file(&self, _track: &Track, _path: &Path) -> Option<bool> {
         None
+    }
+}
+
+/// What a file was when a play of it finished: its length and when it was last written. A file
+/// replaced afterwards (even by one of the same length) no longer matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStamp {
+    pub bytes: u64,
+    pub modified: Option<std::time::SystemTime>,
+}
+
+impl FileStamp {
+    pub fn of(meta: &std::fs::Metadata) -> Self {
+        FileStamp {
+            bytes: meta.len(),
+            modified: meta.modified().ok(),
+        }
     }
 }
 

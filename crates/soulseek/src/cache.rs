@@ -41,6 +41,29 @@ pub struct Cache {
     root: PathBuf,
     cap: u64,
     pins: Arc<Mutex<HashMap<TrackId, u32>>>,
+    /// The physical files fetches transfer or read, by path: a file stays on disk while any
+    /// fetch holds it, whichever song, release or recording the fetch is for. Locked after the
+    /// pins when both are, never the other way round.
+    files: Arc<Mutex<HashMap<PathBuf, u32>>>,
+}
+
+/// Keeps one file on disk while a fetch that transfers or reads it lives (until its last
+/// response is done: the fetch is dropped with its last reader).
+pub struct FileHold {
+    files: Arc<Mutex<HashMap<PathBuf, u32>>>,
+    path: PathBuf,
+}
+
+impl Drop for FileHold {
+    fn drop(&mut self) {
+        let Ok(mut files) = self.files.lock() else { return };
+        if let Some(n) = files.get_mut(&self.path) {
+            *n -= 1;
+            if *n == 0 {
+                files.remove(&self.path);
+            }
+        }
+    }
 }
 
 /// Keeps a track's files from eviction while it lives (playing, or being saved).
@@ -69,6 +92,35 @@ impl Cache {
             root,
             cap,
             pins: Arc::default(),
+            files: Arc::default(),
+        }
+    }
+
+    pub fn hold_file(&self, path: &Path) -> FileHold {
+        if let Ok(mut files) = self.files.lock() {
+            *files.entry(path.to_owned()).or_default() += 1;
+        }
+        FileHold {
+            files: self.files.clone(),
+            path: path.to_owned(),
+        }
+    }
+
+    /// Unlinks `path` unless a fetch holds it. The hold check and the unlink happen under one
+    /// hold of the files' lock, so no fetch can take the file between them. Answers whether it
+    /// is gone (or was); an unlink that fails is an error.
+    fn unlink_unless_held(&self, path: &Path) -> Result<bool> {
+        let files = self
+            .files
+            .lock()
+            .map_err(|_| Error::internal("the cache's file holds are poisoned"))?;
+        if files.contains_key(path) {
+            return Ok(false);
+        }
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(true),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            Err(err) => Err(Error::internal(format!("evict {}: {err}", path.display()))),
         }
     }
 
@@ -310,27 +362,21 @@ impl Cache {
         Ok(present)
     }
 
+    /// Evicts one file and its row, unless a fetch holds the file (it stays for a later pass).
     async fn remove(&self, e: &Entry) -> Result<()> {
-        match tokio::fs::remove_file(&e.path).await {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(Error::internal(format!("evict {}: {err}", e.path.display()))),
+        if !self.unlink_unless_held(&e.path)? {
+            return Ok(());
         }
         self.forget(&e.source).await
     }
 
     /// The listener said this copy isn't `track`: this recording's evidence for exactly this file
     /// (song, user, path and size) goes. The file itself is untouched while any recording still
-    /// holds evidence for it, a play, preload or save holds its song, or another fetch (`in_use`,
-    /// the paths of fetches still transferring or read, whatever their release, size or
-    /// recording) uses the very file; with none it is removed, the pin check and the unlink under one hold of the pins so no play pins the song
-    /// between them, and its row stays when the unlink fails.
-    pub async fn refuse(
-        &self,
-        track: &Track,
-        source: &SourceRef,
-        in_use: &(dyn Fn() -> Vec<PathBuf> + Send + Sync),
-    ) -> Result<()> {
+    /// holds evidence for it, a play, preload or save holds its song, or a fetch holds the very
+    /// file (`hold_file`: any release, size or recording, until its last reader is done); with
+    /// none it is removed, the checks and the unlink under one hold of the locks so no play or
+    /// fetch takes the file between them, and its row stays when the unlink fails or the file is held.
+    pub async fn refuse(&self, track: &Track, source: &SourceRef) -> Result<()> {
         let (recording, track_id, user, path, size) = (
             lull_core::catalog::recording_key(track),
             track.id.as_str().to_owned(),
@@ -365,31 +411,22 @@ impl Cache {
             .into_iter()
             .find(|e| e.source.user == source.user && e.source.path == source.path && e.source.size == source.size);
         match file {
-            Some(file) => self.remove_unless_pinned(&file, in_use).await,
+            Some(file) => self.remove_unless_pinned(&file).await,
             None => Ok(()),
         }
     }
 
     /// Removes exactly `e` (its size's row and evidence) unless a play, preload or save holds its
-    /// song. The pins stay locked across the unlink, a short synchronous call, so a pin cannot
-    /// land between the check and the removal.
-    async fn remove_unless_pinned(&self, e: &Entry, in_use: &(dyn Fn() -> Vec<PathBuf> + Send + Sync)) -> Result<()> {
-        // The fetches' files are read before the pins are locked, never under them: dropping a
-        // fetch takes the fetch maps and then the pins, so a read of the maps under the pins
-        // would take the two locks in the opposite order and could deadlock with that drop.
-        let in_use = in_use();
+    /// song or a fetch holds its file. The pins stay locked across the unlink, a short
+    /// synchronous call, so a pin cannot land between the check and the removal.
+    async fn remove_unless_pinned(&self, e: &Entry) -> Result<()> {
         {
             let pins = self
                 .pins
                 .lock()
                 .map_err(|_| Error::internal("the cache's pins are poisoned"))?;
-            if pins.contains_key(&e.track) || in_use.contains(&e.path) {
+            if pins.contains_key(&e.track) || !self.unlink_unless_held(&e.path)? {
                 return Ok(());
-            }
-            match std::fs::remove_file(&e.path) {
-                Ok(()) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => return Err(Error::internal(format!("evict {}: {err}", e.path.display()))),
             }
         }
         let (user, path, size) = (
@@ -920,18 +957,18 @@ mod tests {
             size: 8192,
             ..file.clone()
         };
-        cache.refuse(&album, &another_size, &Vec::new).await?;
+        cache.refuse(&album, &another_size).await?;
         assert!(
             cache.certified(&album, &file).await?,
             "another size of the path is another file"
         );
 
-        cache.refuse(&album, &file, &Vec::new).await?;
+        cache.refuse(&album, &file).await?;
         assert!(!cache.certified(&album, &file).await?, "the refused recording");
         assert!(cache.certified(&edit, &file).await?, "another recording of the id");
         assert!(on_disk.exists(), "the other recording still has its file");
 
-        cache.refuse(&edit, &file, &Vec::new).await?;
+        cache.refuse(&edit, &file).await?;
         assert!(!on_disk.exists(), "no recording holds the file any more");
         let rows = db
             .call(|c| Ok(c.query_row("SELECT COUNT(*) FROM soulseek_files", [], |r| r.get::<_, i64>(0))?))
@@ -991,28 +1028,18 @@ mod tests {
         cache.certify(&album, &file).await?;
 
         let hold = cache.pin(&album.id);
-        cache.refuse(&album, &file, &Vec::new).await?;
+        cache.refuse(&album, &file).await?;
         assert!(on_disk.exists(), "a playing song's file is not removed");
         assert_eq!(rows().await?, 1, "and stays tracked");
         drop(hold);
 
-        // Another release's play still reads the very file: it stays, tracked, whatever this
-        // song's evidence says.
-        let pins_free = std::sync::atomic::AtomicBool::new(false);
-        cache
-            .refuse(&album, &file, &|| {
-                // Dropping a fetch takes the fetch maps and then the pins: the callback reads the
-                // maps, so the pins must not be held while it runs.
-                pins_free.store(cache.pins.try_lock().is_ok(), std::sync::atomic::Ordering::Relaxed);
-                vec![on_disk.clone()]
-            })
-            .await?;
-        assert!(
-            pins_free.load(std::sync::atomic::Ordering::Relaxed),
-            "the in-use files are read before the pins are locked"
-        );
-        assert!(on_disk.exists(), "a file another fetch uses is not removed");
+        // Another release's fetch holds the very file: it stays, tracked, whatever this song's
+        // evidence says, until the last reader lets go.
+        let reader = cache.hold_file(&on_disk);
+        cache.refuse(&album, &file).await?;
+        assert!(on_disk.exists(), "a file a fetch holds is not removed");
         assert_eq!(rows().await?, 1, "and stays tracked");
+        drop(reader);
         cache.certify(&album, &file).await?;
 
         // A directory where the file should be: the unlink fails.
@@ -1024,7 +1051,7 @@ mod tests {
             .map_err(|e| Error::internal(e.to_string()))?;
         cache.certify(&album, &file).await?;
         assert!(
-            cache.refuse(&album, &file, &Vec::new).await.is_err(),
+            cache.refuse(&album, &file).await.is_err(),
             "the failed unlink is reported"
         );
         assert_eq!(rows().await?, 1, "and the row stays");
