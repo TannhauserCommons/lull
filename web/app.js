@@ -4338,14 +4338,17 @@
   }
   /* the files a search list's songs were found as ({ id: { peer, path } } in the list's data-result-files): for a song only
      peers know, that file is the evidence the hub matches it by. Saved songs play as any other. */
-  function resultSources(el) {
-    var l = el.closest('[data-result-files]'), id = (el.closest('[data-track-id]') || el).getAttribute('data-track-id') || el.getAttribute('data-id'), files;
-    if (!l || !id || App.isSaved(id)) return null;
+  function resultSources(el, only) {
+    var l = el && el.closest && el.closest('[data-result-files]'), files, out = {}, any = false;
+    if (!l) return null;
+    var own = (el.closest('[data-track-id]') || el).getAttribute('data-track-id') || el.getAttribute('data-id');
     try { files = JSON.parse(l.getAttribute('data-result-files')); } catch (e) { return null; }
-    var f = files && files[id];
-    if (!f || !f.peer || !f.path) return null;
-    var out = {}; out[id] = { peer: f.peer, path: f.path, result: true };
-    return out;
+    (only || [own]).forEach(function (id) {
+      var f = id && files && files[id];
+      if (!f || !f.peer || !f.path || App.isSaved(id)) return;
+      out[id] = { peer: f.peer, path: f.path, result: true }; any = true;
+    });
+    return any ? out : null;
   }
   function playRow(id, el) { var p = listPick(el); P.playTrack(id, p.ids, p.opts); }
   /* the Queue panel (phone: Now Playing, Queue tab) */
@@ -4412,8 +4415,8 @@
   function trackMenu(id, anchor) {
     var t = M.track(id); if (!t) return;
     App.menu(anchor, [
-      { label: 'Play next', icon: 'queue', run: function () { P.playNext([id]); } },
-      { label: 'Add to queue', icon: 'plus', run: function () { P.addToQueue([id]); } },
+      { label: 'Play next', icon: 'queue', run: function () { P.playNext([id], { sources: resultSources(anchor) }); } },
+      { label: 'Add to queue', icon: 'plus', run: function () { P.addToQueue([id], { sources: resultSources(anchor) }); } },
       { label: App.isSaved(id) ? 'In your library' : 'Save to library', icon: App.isSaved(id) ? 'saved' : 'save', run: function () { App.saves.start([id]); } },
       { label: 'Add to playlist', icon: 'playlists', run: function () { App.hooks.addToPlaylist([id]); } },
       { label: 'Start radio', icon: 'radio', run: function () { startRadio({ kind: 'track', id: id }); } },
@@ -4431,8 +4434,8 @@
   function songsMenu(list, anchor) {
     var unsaved = list.filter(function (id) { return !App.isSaved(id); }), unliked = list.filter(function (id) { return !App.isLiked(id); });
     App.menu(anchor, [
-      { label: 'Play next', icon: 'queue', run: function () { P.playNext(list); } },
-      { label: 'Add to queue', icon: 'plus', run: function () { P.addToQueue(list); } },
+      { label: 'Play next', icon: 'queue', run: function () { P.playNext(list, { sources: resultSources(anchor, list) }); } },
+      { label: 'Add to queue', icon: 'plus', run: function () { P.addToQueue(list, { sources: resultSources(anchor, list) }); } },
       { label: 'Add to playlist', icon: 'playlists', run: function () { App.hooks.addToPlaylist(list); } },
       unsaved.length ? { label: 'Save to library', icon: 'save', run: function () { App.saves.start(unsaved); } } : null,
       unliked.length ? { label: 'Like', icon: 'heart', run: function () { setLiked(unliked, true); App.toast('Added ' + unliked.length + ' to Liked songs', { confirms: true, group: 'like', n: unliked.length, together: liked, icon: 'heart-fill' }); } } : null,
@@ -4490,8 +4493,8 @@
     'play-ids': function (el) { P.playList(ids(el), 0); },
     'go-playing': function () { App.goPlaying(); },
     'view-cover': function (el) { App.viewCover({ kind: el.getAttribute('data-kind') || 'track', id: el.getAttribute('data-id') }); },
-    'queue-next': function (el) { P.playNext(ids(el), { sources: resultSources(el) }); },
-    'queue-add': function (el) { P.addToQueue(ids(el), { sources: resultSources(el) }); },
+    'queue-next': function (el) { P.playNext(ids(el), { sources: resultSources(el, ids(el)) }); },
+    'queue-add': function (el) { P.addToQueue(ids(el), { sources: resultSources(el, ids(el)) }); },
     'like': function (el) { var id = el.getAttribute('data-id') || P.currentId(); if (id) App.toggleLike(id); },
     'save': function (el) { var id = el.getAttribute('data-id') || P.currentId(), s = state.saves[id]; if (s && s.status === 'failed') App.saves.retry(id); else if (id || ids(el).length) App.saves.start(songIds(el)); },
     'save-album': function (el) { withAlbum(el.getAttribute('data-id'), App.saves.start); },
@@ -4824,7 +4827,7 @@
         if (n) { if (e.shiftKey) { if (!selFrom || rows.indexOf(selFrom) < 0) selFrom = row; selectRows(n, 'range'); } else selectRows(n, 'one'); n.focus(); }
         return;
       }
-      if (k === 'Enter' && a === row) { e.preventDefault(); if (e.shiftKey) P.playNext([row.getAttribute('data-track-id')]); else playRow(row.getAttribute('data-track-id'), row); return; }
+      if (k === 'Enter' && a === row) { e.preventDefault(); if (e.shiftKey) P.playNext([row.getAttribute('data-track-id')], { sources: resultSources(row) }); else playRow(row.getAttribute('data-track-id'), row); return; }
       if ((k === 'Delete' || k === 'Backspace') && a === row) { e.preventDefault(); App.emit('row:delete', { row: row, list: list, index: i }); return; }
     }
     var onControl = a && a.closest && a.closest('[role="slider"], input[type="range"], [role="tablist"], [role="menu"], [role="radiogroup"], select');
