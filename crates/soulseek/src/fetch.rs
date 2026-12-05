@@ -715,7 +715,7 @@ impl Fetcher {
 
     #[cfg(test)]
     pub async fn stream_result(&self, track: Track, pick: SourceRef, profile: &StreamProfile) -> Result<Arc<Fetch>> {
-        let entry = Opening {
+        let entry = crate::fetch::Opening {
             evidence: Some(pick),
             ..Opening::default()
         };
@@ -2474,6 +2474,19 @@ impl Fetcher {
         Some((choice.source.source_ref(), f.evidence_names(pick)))
     }
 
+    /// Whether the song's live fetch for `profile` belongs to the queue entry `play`: a stop, a
+    /// switch or any control from another entry of the same song never acts on it. Without a
+    /// play (a caller that has no entry) or with no live fetch there is nothing to protect.
+    pub fn owns_play(&self, track: &TrackId, profile: &StreamProfile, play: Option<&str>) -> bool {
+        match (
+            self.live(&(track.clone(), profile.clone())),
+            play.filter(|p| !p.is_empty()),
+        ) {
+            (Some(f), Some(heard)) => f.play.get().map(String::as_str) == Some(heard),
+            _ => true,
+        }
+    }
+
     /// The recording the song's live fetch for a device of `profile` is playing, and the copy it
     /// has now, read from that one fetch: what the listener's answers about the sound ("Right
     /// song?") are about, whichever track record the id resolves to now, and never a copy of
@@ -2482,10 +2495,15 @@ impl Fetcher {
         &self,
         track: &TrackId,
         profile: &StreamProfile,
-        play: Option<&str>,
+        heard: Heard<'_>,
     ) -> Option<(Track, Option<SourceRef>)> {
         let f = self.live(&(track.clone(), profile.clone()))?;
-        if play.is_some_and(|heard| f.play.get().map(String::as_str) != Some(heard)) {
+        if heard
+            .play
+            .is_some_and(|play| f.play.get().map(String::as_str) != Some(play))
+            || heard.job.is_some_and(|job| f.job_id != job)
+            || heard.attempt.is_some_and(|attempt| f.now().attempt != attempt)
+        {
             return None;
         }
         let copy = f.now().source.map(|s| s.source_ref());
@@ -3256,6 +3274,15 @@ fn transfer_state(s: Status) -> &'static str {
     }
 }
 
+/// What a listener's answer about the sound ("Right song?") says they heard: the queue
+/// entry's play, the fetch's job and its attempt (each fallback is another attempt, another copy).
+#[derive(Clone, Copy, Default)]
+pub struct Heard<'a> {
+    pub play: Option<&'a str>,
+    pub job: Option<&'a str>,
+    pub attempt: Option<u32>,
+}
+
 pub fn stream_event(f: &Fetch, p: &Progress) -> serde_json::Value {
     let mut event = json!({
         "trackId": f.track.id,
@@ -3278,6 +3305,7 @@ pub fn stream_event(f: &Fetch, p: &Progress) -> serde_json::Value {
         "unverified": p.unverified,
         "unplayable": p.unplayable,
         "replaces": f.replaces.get(),
+        "play": f.play.get(),
     });
     if p.status == Status::Choosing {
         event["choices"] = json!(p.choices);
@@ -4023,6 +4051,81 @@ mod tests {
                 !served(after.stream_result(track(), file.source_ref(), &profile).await).await,
                 "after a restart nothing vouches for the file, so the selection plays nothing"
             );
+            Ok(())
+        }
+
+        /// Controls for a song's stream (stop, switch, the answer to "Right song?") act on the
+        /// queue entry that owns the live fetch only: another entry of the same song, or the
+        /// same entry after a fallback to another attempt, changes nothing.
+        #[tokio::test]
+        async fn a_control_from_another_entry_of_the_song_never_acts_on_the_live_play() -> Result<()> {
+            let bytes: Vec<u8> = vec![7u8; 300_000];
+            let peer = Peer {
+                per_tick: 32_768,
+                overwrite: false,
+                reported: None,
+                settles: Duration::ZERO,
+            };
+            let fake = Fake::start(HashMap::from([(REMOTE.to_owned(), bytes.clone())]), peer)
+                .await
+                .map_err(|e| Error::internal(e.to_string()))?;
+            let db = lull_core::db::Db::memory()?;
+            db.migrate(&crate::MIGRATIONS)?;
+            let bus = Bus::new();
+            let cache = Cache::new(db.clone(), Services::new(bus.clone()), fake.root.clone(), u64::MAX / 2);
+            let peers = Peers::load(db.clone()).await?;
+            let sources = Sources::new(peers.clone(), Vec::new());
+            let hub = Fetcher::new(
+                fake.slskd.clone(),
+                Arc::new(RwLock::new(fake.layout.clone())),
+                cache.clone(),
+                peers.clone(),
+                sources.clone(),
+                Searches::new(fake.slskd.clone(), bus.clone(), db.clone(), sources),
+                bus.clone(),
+                Current::from(Rules::default()),
+                Arc::new(NoYoutube),
+            );
+            let mut file = shared("peer", REMOTE, bytes.len() as u64, "mp3", Some(320), false);
+            file.length = None;
+            let profile = Rules::default().stream;
+            hub.sources.add(HashMap::from([(track().id, vec![file.clone()])]));
+            hub.sources.mark_exact(&track(), &file.source_ref());
+            let entry = crate::fetch::Opening {
+                evidence: Some(file.source_ref()),
+                play: Some("a".into()),
+                ..Default::default()
+            };
+            let first = hub.stream_entry(track(), entry, &profile).await?;
+            let id = track().id;
+
+            assert!(hub.owns_play(&id, &profile, Some("a")), "its own entry");
+            assert!(!hub.owns_play(&id, &profile, Some("b")), "another entry of the song");
+            assert!(hub.owns_play(&id, &profile, None), "a caller with no entry");
+            let heard = |play, job, attempt| crate::fetch::Heard { play, job, attempt };
+            assert!(
+                hub.playing(
+                    &id,
+                    &profile,
+                    heard(Some("a"), Some(&first.job_id), Some(first.now().attempt))
+                )
+                .is_some()
+            );
+            assert!(
+                hub.playing(&id, &profile, heard(Some("b"), None, None)).is_none(),
+                "another entry's answer"
+            );
+            assert!(
+                hub.playing(&id, &profile, heard(Some("a"), Some("other-job"), None))
+                    .is_none(),
+                "another job"
+            );
+            assert!(
+                hub.playing(&id, &profile, heard(Some("a"), None, Some(first.now().attempt + 1)))
+                    .is_none(),
+                "an attempt that is not the one heard"
+            );
+            ended(&first).await?;
             Ok(())
         }
 
