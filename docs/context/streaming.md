@@ -4,7 +4,7 @@ How `GET /api/stream/{trackId}` plays a song while slskd is still downloading it
 
 ## Fetches
 
-A **fetch** gets one song onto disk. There is at most one live fetch per track and streaming profile, shared by everyone who wants the song (the player streaming it, a save completing it, a [preload](#preloading)), so the bytes cross the network once.
+A **fetch** gets one song onto disk. There is at most one live fetch per track and streaming profile, shared by everyone who wants the song (the player streaming it, a save completing it, a [preload](#preloading)), so the bytes cross the network once. A queue entry's play identity (`play=` on its stream address) is separate from that sharing: a song's transfer is shared, but a selected search file and the Ask or Start Fast choices of a play belong to that play alone, and a file is written by one transfer at a time, other fetches waiting for its release ([soulseek.md](soulseek.md#source-rules)).
 
 **Presets** (ADR-0017). Every request streams by the source preset of the device that asks (`Rules::profile_for`: its choice, else Phone for a phone and Desktop otherwise, [api.md](api.md) `GET /api/sources/presets`), and a fetch keeps the profile it was started for (`Fetch::profile`) for all it decides: its start, start fast's race, fallbacks, its better copy, preloads and later plays from the cache. Fetches are kept per song and profile (`Key`):
 - devices whose presets hold the same profile share one fetch, as before;

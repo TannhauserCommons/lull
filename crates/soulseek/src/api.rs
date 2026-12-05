@@ -74,6 +74,9 @@ async fn search(State(svc): State<Arc<Service>>, Query(q): Query<SearchQuery>) -
 struct For {
     #[serde(rename = "for")]
     purpose: Option<String>,
+    /// The playing queue entry asking (the picker opened from it): its own selected file takes
+    /// part in the list, as it does in the choices that entry's fetch makes.
+    play: Option<String>,
 }
 
 /// Sources in the order the streaming profile (or with `?for=save`, the saving one) takes
@@ -92,7 +95,11 @@ async fn sources(
     };
     let track = svc.track(&TrackId(id)).await?;
     let rules = svc.rules.get().with_stream(&profile);
-    let ranked = svc.sources.ordered(&track, &rules, purpose);
+    let evidence = match (purpose, q.play.as_deref()) {
+        (Purpose::Stream, Some(play)) => svc.fetcher.evidence_for_play(&track.id, &profile, play),
+        _ => Vec::new(),
+    };
+    let ranked = svc.sources.ordered_with(&track, &rules, purpose, &evidence);
     let mut searching = svc.searches.searching_for(&track);
     // Copies other searches came across (an album's folder, another query) don't stand for a
     // search for the song: live, two soundtrack folders' copies kept six more peers' unseen.
@@ -196,6 +203,8 @@ struct Pick {
     path: Option<String>,
     /// The peer and path name a search result's file as evidence, not a pick to play.
     result: Option<bool>,
+    /// The player's queue entry this request is for: every range request of one entry names it.
+    play: Option<String>,
 }
 
 async fn stream(
@@ -209,31 +218,68 @@ async fn stream(
     // A search result's own file is evidence, not an override: it takes part in the device's
     // ordinary choice of copies (format, cap, minimum, queue, order) and plays only where that
     // choice takes it. Matching has to vouch for it besides, or it is no evidence at all.
-    let evidence = match (&pick.peer, &pick.path, pick.result.unwrap_or(false)) {
-        (Some(peer), Some(path), true) => svc
-            .sources
-            .get_for_result(
-                &track,
-                &SourceRef {
-                    user: peer.clone(),
-                    path: path.clone(),
-                    size: 0,
-                },
-            )
-            .map(|s| s.source_ref()),
-        _ => None,
+    // A play already running keeps the file it opened with on every range request; a new play
+    // resolves its selected file once, here.
+    let running = pick
+        .play
+        .as_deref()
+        .and_then(|play| svc.fetcher.evidence_of_play(&track.id, &profile, play));
+    let evidence = match running {
+        Some(file) => file,
+        None => match (&pick.peer, &pick.path, pick.result.unwrap_or(false)) {
+            (Some(peer), Some(path), true) => svc
+                .sources
+                .get_for_result(
+                    &track,
+                    &SourceRef {
+                        user: peer.clone(),
+                        path: path.clone(),
+                        size: 0,
+                    },
+                )
+                .map(|s| s.source_ref()),
+            _ => None,
+        },
     };
-    let fetch = match evidence {
-        Some(source) => svc.fetcher.stream_result(track, source, &profile).await?,
-        None => {
-            let pick = match (pick.peer, pick.path, pick.result.unwrap_or(false)) {
-                (_, _, true) | (None, None, _) => None,
-                (Some(peer), Some(path), false) => Some(known_source(&svc, &track, peer, path, &profile).await?),
-                _ => return Err(Error::BadRequest("peer and path go together".into())),
+    let play = pick.play.clone();
+    let opening = match (evidence, pick.peer, pick.path, pick.result.unwrap_or(false)) {
+        (evidence, _, _, true) | (evidence, None, None, false) => crate::fetch::Opening {
+            pick: None,
+            evidence,
+            play,
+        },
+        (evidence, Some(peer), Some(path), false) => {
+            // The answer to the picker the play itself raised (Ask) is checked against that
+            // play's choices; any other pick is a copy a search reported.
+            let asked = match &play {
+                Some(play) => svc.fetcher.offered(
+                    &track.id,
+                    &profile,
+                    play,
+                    &SourceRef {
+                        user: peer.clone(),
+                        path: path.clone(),
+                        size: 0,
+                    },
+                ),
+                None => None,
             };
-            svc.fetcher.stream(track, pick, &profile).await?
+            match asked {
+                Some((copy, named_by_result)) => crate::fetch::Opening {
+                    evidence: named_by_result.then(|| copy.clone()).or(evidence),
+                    pick: Some(copy),
+                    play,
+                },
+                None => crate::fetch::Opening {
+                    pick: Some(known_source(&svc, &track, peer, path, &profile).await?),
+                    evidence,
+                    play,
+                },
+            }
         }
+        _ => return Err(Error::BadRequest("peer and path go together".into())),
     };
+    let fetch = svc.fetcher.stream_entry(track, opening, &profile).await?;
     crate::stream::serve(fetch, &headers).await
 }
 
@@ -337,6 +383,10 @@ async fn output_error(
 struct Answer {
     /// "yes" or "no".
     answer: String,
+    /// The play the listener heard (the web's per-entry play id): an answer about another play
+    /// of the same song id is refused. Absent: the song's live play.
+    #[serde(default)]
+    play: Option<String>,
 }
 
 /// "Right song?" for the YouTube copy playing unverified (ADR-0016): yes makes it the song's
@@ -357,7 +407,7 @@ async fn verify(
     // The recording and the copy come from the one fetch that plays: the answer is about both.
     let (track, copy) = svc
         .fetcher
-        .playing(&id, &profile)
+        .playing(&id, &profile, a.play.as_deref())
         .ok_or_else(|| Error::Conflict("this song is not playing".into()))?;
     let copy = copy
         .filter(youtube::is_youtube)

@@ -18,7 +18,7 @@ use lull_core::http::Limit;
 use lull_core::ids::{loose_artist, loose_title};
 use lull_core::model::Track;
 use lull_core::seams::{Copies, Library, Previews};
-use lull_core::youtube::{Format, Match, Reference, Want};
+use lull_core::youtube::{Format, Reference, Want};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -26,7 +26,7 @@ use tokio::sync::watch;
 
 use crate::sound::{self, Print, Zone};
 use crate::ytdlp::Problem;
-use crate::{Service, formats, matching, search};
+use crate::{Service, formats, search};
 
 /// A verdict is good for a month; "couldn't check" is tried again after a day.
 const VERDICT_FOR: i64 = 30 * 86_400;
@@ -407,11 +407,11 @@ async fn library_ref(svc: &Service, track: &Track) -> Option<Kept> {
         return Some(kept("library", track.id.as_str(), &key, &items));
     }
     let saved = library.saved(std::slice::from_ref(&track.id)).await.ok()?;
-    // The file under this id must be this recording: a missing length is no evidence of it.
-    let wanted = matching::Wanted::named(&track.artist, &track.title, track.duration);
+    // The saved row whose file is opened below must be this very recording (its artist, title,
+    // album and length), not another sharing the id: a missing length is no evidence of it.
+    let recording = lull_core::catalog::recording_key(track);
     if !saved.iter().any(|t| {
-        t.duration
-            .is_some_and(|d| wanted.length_agrees(d, matching::slack_s(Match::default())))
+        t.id == track.id && t.duration.is_some_and(|d| d > 0) && lull_core::catalog::recording_key(t) == recording
     }) {
         return None;
     }

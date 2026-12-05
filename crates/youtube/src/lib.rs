@@ -338,7 +338,14 @@ impl Youtube for Service {
             .await
             .map_err(|p| self.failed(p))?;
         self.succeeded();
-        Ok(Some(found))
+        // A plausible upload listed without its length is neither found nor missing: it is
+        // reported as not checkable yet, which is no provider failure and no confirmed absence.
+        found.map(Some).ok_or_else(|| {
+            Error::unavailable(
+                "youtube",
+                "this song's uploads can't be judged without their length yet",
+            )
+        })
     }
 
     async fn album_available(&self, artist: &str, album: &str) -> Result<Option<bool>> {
