@@ -151,6 +151,11 @@ pub trait Youtube: Send + Sync {
     /// `Unavailable` while YouTube is backed off (a sign-in check, too many requests).
     async fn find(&self, track: &Track, want: Want) -> Result<Option<Found>>;
 
+    /// Validate the exact upload named by a selected search result, without authorizing another result.
+    async fn find_result(&self, _track: &Track, _video: &str, _want: Want) -> Result<Option<Found>> {
+        Ok(None)
+    }
+
     /// `find` behind the listener's own lookups: for a song that isn't playing yet (a preload,
     /// warming a queued song's match). It never takes a yt-dlp turn the playing song's lookup is
     /// waiting for, and a `find` of the same song meanwhile raises it.

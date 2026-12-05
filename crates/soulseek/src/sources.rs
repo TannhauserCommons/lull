@@ -166,9 +166,10 @@ struct Map {
     /// other folders' ids are looked for.
     titled: HashMap<String, HashSet<TrackId>>,
     /// Songs a search for the song itself has looked for lately (`searched`).
-    searched: HashMap<TrackId, Instant>,
+    searched: HashMap<(TrackId, String), Instant>,
     /// Copies whose sound turned out not to be the song (ADR-0016), by (peer, path).
     wrong: HashMap<TrackId, HashSet<(String, String)>>,
+    exact: HashMap<TrackId, Vec<(Track, SourceRef)>>,
 }
 
 struct Held {
@@ -202,9 +203,14 @@ impl Sources {
         let Ok(mut map) = self.inner.write() else { return };
         let now = Instant::now();
         let Map {
-            held, titled, searched, ..
+            held,
+            titled,
+            searched,
+            exact,
+            ..
         } = &mut *map;
         held.retain(|_, h| now.duration_since(h.seen) < KEEP_FOR);
+        exact.retain(|id, _| held.contains_key(id));
         titled.retain(|_, ids| {
             ids.retain(|id| held.contains_key(id));
             !ids.is_empty()
@@ -226,10 +232,24 @@ impl Sources {
         }
     }
 
+    /// Retains the exact file named by a provider result, without lending that fact to other files.
+    pub fn mark_exact(&self, track: &Track, source: &SourceRef) {
+        if let Ok(mut map) = self.inner.write() {
+            let exact = map.exact.entry(track.id.clone()).or_default();
+            if !exact.iter().any(|(known, item)| known == track && item == source) {
+                exact.push((track.clone(), source.clone()));
+            }
+        }
+    }
+
     /// Every held file that is this song: its own id's, then those under other folders' ids
     /// that `matching` takes for it (artist and title loosely, lengths within 6 s, a remix or a
     /// cover another song).
     fn pool(&self, track: &Track) -> Vec<Source> {
+        self.pool_for_result(track, None)
+    }
+
+    fn pool_for_result(&self, track: &Track, selected: Option<&SourceRef>) -> Vec<Source> {
         let Ok(map) = self.inner.read() else {
             return Vec::new();
         };
@@ -252,9 +272,7 @@ impl Sources {
         ids.sort_by(|a, b| a.0.cmp(&b.0));
         let others = ids.into_iter().filter_map(|id| map.held.get(id));
         for s in others.flat_map(|h| &h.sources) {
-            let is_song =
-                || files::song(&s.path).is_some_and(|f| wanted.matches_named(&f.artist, &f.title, s.length, &s.path));
-            if !pool.iter().any(|p| p.user == s.user && p.path == s.path) && !is_wrong(s) && is_song() {
+            if !pool.iter().any(|p| p.user == s.user && p.path == s.path) && !is_wrong(s) && is_song(s) {
                 pool.push(s.clone());
             }
         }
@@ -283,8 +301,11 @@ impl Sources {
 
     /// A search for the song itself has run lately (`resolve`), not only searches that came
     /// across some of its files (an album's, another query's).
-    pub fn searched(&self, track: &TrackId) -> bool {
-        self.inner.read().is_ok_and(|m| m.searched.contains_key(track))
+    pub fn searched(&self, track: &Track) -> bool {
+        self.inner.read().is_ok_and(|m| {
+            m.searched
+                .contains_key(&(track.id.clone(), lull_core::catalog::recording_key(track)))
+        })
     }
 
     /// A copy whose sound isn't the song: never offered for it again (until the hub restarts).
@@ -298,15 +319,20 @@ impl Sources {
     }
 
     /// A search for the song itself ended after `since`.
-    pub fn searched_since(&self, track: &TrackId, since: Instant) -> bool {
-        self.inner
-            .read()
-            .is_ok_and(|m| m.searched.get(track).is_some_and(|at| *at >= since))
+    pub fn searched_since(&self, track: &Track, since: Instant) -> bool {
+        self.inner.read().is_ok_and(|m| {
+            m.searched
+                .get(&(track.id.clone(), lull_core::catalog::recording_key(track)))
+                .is_some_and(|at| *at >= since)
+        })
     }
 
-    pub fn mark_searched(&self, track: &TrackId) {
+    pub fn mark_searched(&self, track: &Track) {
         if let Ok(mut map) = self.inner.write() {
-            map.searched.insert(track.clone(), Instant::now());
+            map.searched.insert(
+                (track.id.clone(), lull_core::catalog::recording_key(track)),
+                Instant::now(),
+            );
         }
     }
 
@@ -341,6 +367,11 @@ impl Sources {
     /// One known source of the track, by reference.
     pub fn get(&self, track: &Track, r: &SourceRef) -> Option<Source> {
         self.pool(track).into_iter().find(|s| s.is(r))
+    }
+
+    /// An exact item is usable only when the caller carries that result's selection.
+    pub fn get_for_result(&self, track: &Track, r: &SourceRef) -> Option<Source> {
+        self.pool_for_result(track, Some(r)).into_iter().find(|s| s.is(r))
     }
 
     /// Whether any source is known for the track.

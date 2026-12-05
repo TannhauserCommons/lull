@@ -1127,6 +1127,7 @@ mod tests {
             path: REMOTE.into(),
             size: bytes.len() as u64,
         };
+        fetcher.sources.add(HashMap::from([(track().id, vec![found(&pick)])]));
         let f = fetcher.play(track(), Some(pick)).await?;
         done(&f).await?;
         let p = f.now();
@@ -1175,6 +1176,7 @@ mod tests {
                 ranges: Some(ranges),
             })
             .await?;
+        fetcher.sources.add(HashMap::from([(track().id, vec![found(&pick)])]));
         let f = fetcher.play(track(), Some(pick)).await?;
         done(&f).await?;
         assert_eq!(std::fs::read(&path).map_err(|e| Error::internal(e.to_string()))?, bytes);
@@ -1235,6 +1237,7 @@ mod tests {
             })
             .collect();
         fetcher.sources.add(HashMap::from([(track().id, all)]));
+        fetcher.sources.add(HashMap::from([(track().id, vec![found(&pick)])]));
         let f = fetcher.play(track(), Some(pick)).await?;
         let mut rx = f.progress();
         rx.wait_for(|p| p.received() > 0)

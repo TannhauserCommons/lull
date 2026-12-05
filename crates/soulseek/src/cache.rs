@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use lull_core::db::Db;
 use lull_core::ids::TrackId;
-use lull_core::model::SourceRef;
+use lull_core::model::{SourceRef, Track};
 use lull_core::status::{State, Status};
 use lull_core::{Error, Result, youtube};
 use rusqlite::params;
@@ -123,6 +123,20 @@ impl Cache {
                 Ok(())
             })
             .await
+    }
+
+    /// Keeps the exact source only after the recording matcher accepted it.
+    pub async fn certify(&self, track: &Track, source: &SourceRef) -> Result<()> {
+        let track = track.clone();
+        let source = source.clone();
+        self.db.call(move |conn| certify_source(conn, &track, &source)).await
+    }
+
+    /// A source's earlier acceptance applies only while the track's recording facts are unchanged.
+    pub async fn certified(&self, track: &Track, source: &SourceRef) -> Result<bool> {
+        let track = track.clone();
+        let source = source.clone();
+        self.db.call(move |conn| source_certified(conn, &track, &source)).await
     }
 
     /// Marks a track's files as just used (it's playing again).
@@ -307,10 +321,50 @@ impl Cache {
                     "DELETE FROM soulseek_files WHERE user = ?1 AND remote_path = ?2",
                     params![user, path],
                 )?;
+                c.execute(
+                    "DELETE FROM soulseek_match_evidence WHERE user = ?1 AND remote_path = ?2",
+                    params![user, path],
+                )?;
                 Ok(())
             })
             .await
     }
+}
+
+pub(crate) fn certify_source(conn: &rusqlite::Connection, track: &Track, source: &SourceRef) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO soulseek_match_evidence
+         (track_id, user, remote_path, size, artist, title, album, duration) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            track.id.as_str(),
+            source.user,
+            source.path,
+            source.size as i64,
+            track.artist,
+            track.title,
+            track.album,
+            track.duration
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn source_certified(conn: &rusqlite::Connection, track: &Track, source: &SourceRef) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM soulseek_match_evidence WHERE track_id = ?1 AND user = ?2
+         AND remote_path = ?3 AND size = ?4 AND artist = ?5 AND title = ?6 AND album = ?7 AND duration IS ?8)",
+        params![
+            track.id.as_str(),
+            source.user,
+            source.path,
+            source.size as i64,
+            track.artist,
+            track.title,
+            track.album,
+            track.duration
+        ],
+        |row| row.get(0),
+    )?)
 }
 
 /// What `Cache::clear` removed, and what it kept for songs still playing or being saved.
@@ -635,5 +689,52 @@ mod tests {
         let pinned = [TrackId("t-1".into()), TrackId("t-2".into())];
         let p = plan(&files, &pinned, 10_000 * MB, 30 * MB, 10 * MB);
         assert!(p.evict.is_empty() && p.disk_short);
+    }
+    fn recording(duration: Option<u32>) -> Track {
+        use lull_core::ids::{AlbumId, ArtistId};
+        Track {
+            id: TrackId("t-shelter".into()),
+            title: "Shelter".into(),
+            artist_id: ArtistId("ar-xx".into()),
+            artist: "The xx".into(),
+            album_id: AlbumId("al-coexist".into()),
+            album: "Coexist".into(),
+            year: None,
+            no: None,
+            disc: None,
+            duration,
+            tags: Vec::new(),
+            saved: false,
+            file: None,
+        }
+    }
+
+    /// Two files may be offered for one id; accepting one is not accepting the other, and a
+    /// different length of the same id (the drum edit) never inherits the acceptance.
+    #[tokio::test]
+    async fn a_certified_copy_serves_only_the_file_and_recording_it_was_accepted_for() -> Result<()> {
+        let db = Db::memory()?;
+        db.migrate(&crate::MIGRATIONS)?;
+        let (album, edit, unknown) = (recording(Some(298)), recording(Some(216)), recording(None));
+        let file = |peer: &str| SourceRef {
+            user: peer.into(),
+            path: "The xx\\Coexist\\02 - Shelter.flac".into(),
+            size: 30 * MB,
+        };
+        let (first, second) = (file("first"), file("second"));
+        db.call({
+            let (album, first) = (album.clone(), first.clone());
+            move |c| certify_source(c, &album, &first)
+        })
+        .await?;
+        let asked = |track: Track, source: SourceRef| {
+            let db = db.clone();
+            async move { db.call(move |c| source_certified(c, &track, &source)).await }
+        };
+        assert!(asked(album.clone(), first.clone()).await?);
+        assert!(!asked(album, second).await?, "another peer's identical file");
+        assert!(!asked(edit, first.clone()).await?, "another length of the same id");
+        assert!(!asked(unknown, first).await?, "a track with no length");
+        Ok(())
     }
 }

@@ -145,6 +145,10 @@ async fn remember_availability(
 }
 
 /// The remembered answer for the song under this strictness: `Some(None)` = nothing matched.
+fn recording_key(track: &Track) -> String {
+    lull_core::catalog::recording_key(track)
+}
+
 pub async fn remembered(svc: &Service, track: &Track, strictness: Match) -> Result<Option<Option<Matched>>> {
     let (id, how, length) = (
         track.id.as_str().to_owned(),
@@ -214,10 +218,58 @@ fn strictness_key(m: Match) -> &'static str {
     }
 }
 
+/// The uploads a catalog result named for exactly this track's facts (`catalog::provider_items`).
+async fn named_uploads(svc: &Service, track: &Track) -> Result<Vec<String>, Problem> {
+    let track = track.clone();
+    svc.ctx
+        .db
+        .call(move |conn| lull_core::catalog::provider_items(conn, &track, "youtube"))
+        .await
+        .map_err(|e| Problem::Other(e.to_string()))
+}
+
+/// Validates one upload a result named, on the sound and words every upload is judged by. Its
+/// own missing length is not held against it, and no other upload inherits that fact.
+async fn named(svc: &Service, track: &Track, video: &str, strictness: Match) -> Result<Option<Matched>, Problem> {
+    let url = format!("https://www.youtube.com/watch?v={video}");
+    let mut checks = CHECK_AT_MOST;
+    consider(
+        svc,
+        track,
+        &Wanted::of(track),
+        &url,
+        false,
+        strictness,
+        &mut checks,
+        Some(video),
+    )
+    .await
+}
+
+/// The upload the listener's selected result named: only one the catalog gave for this track's
+/// facts, so a stream address cannot name an arbitrary upload.
+pub async fn selected(
+    svc: &Service,
+    track: &Track,
+    video: &str,
+    strictness: Match,
+) -> Result<Option<Matched>, Problem> {
+    if !named_uploads(svc, track).await?.iter().any(|item| item == video) {
+        return Ok(None);
+    }
+    named(svc, track, video, strictness).await
+}
+
 /// Searches YouTube for the song: YouTube Music's songs, then videos. An upload today's words
 /// take that is official plays at once (its sound is checked while it plays); any other is
 /// checked before it is taken (`consider`).
 pub async fn search(svc: &Service, track: &Track, strictness: Match) -> Result<Option<Matched>, Problem> {
+    // A result that named its upload for these exact facts is the song's own copy before any search.
+    for video in named_uploads(svc, track).await? {
+        if let Some(m) = named(svc, track, &video, strictness).await? {
+            return Ok(Some(m));
+        }
+    }
     let wanted = Wanted::of(track);
     let query = Wanted::query(track);
     let music_query = Wanted::music_query(track);
@@ -229,7 +281,7 @@ pub async fn search(svc: &Service, track: &Track, strictness: Match) -> Result<O
     let titled = listed.iter().filter(|c| matching::title_matches(&wanted, &c.title));
     for c in titled.take(EXTRACT_AT_MOST) {
         let url = format!("https://music.youtube.com/watch?v={}", c.id);
-        if let Some(m) = consider(svc, track, &wanted, &url, true, strictness, &mut checks).await? {
+        if let Some(m) = consider(svc, track, &wanted, &url, true, strictness, &mut checks, None).await? {
             return Ok(Some(m));
         }
     }
@@ -239,7 +291,7 @@ pub async fn search(svc: &Service, track: &Track, strictness: Match) -> Result<O
         .take(EXTRACT_AT_MOST + 1)
     {
         let url = format!("https://www.youtube.com/watch?v={}", c.id);
-        if let Some(m) = consider(svc, track, &wanted, &url, false, strictness, &mut checks).await? {
+        if let Some(m) = consider(svc, track, &wanted, &url, false, strictness, &mut checks, None).await? {
             return Ok(Some(m));
         }
     }
@@ -288,12 +340,8 @@ async fn album(svc: &Service, track: &Track, wanted: &Wanted, strictness: Match)
     Ok(None)
 }
 
-/// One upload, on its full facts (music metadata, exact length) and its sound (ADR-0016):
-/// - official and taken by the words: taken now, checked while it plays;
-/// - otherwise checked first, when the words take it or it could be the song (`plausible`):
-///   the recording is taken however it is titled, another master or mix of it when the words
-///   agree, another recording never;
-/// - no reference to check against (or no checks left): the words decide, as before.
+/// One upload, on its full facts and sound (ADR-0016). A short sound reference cannot establish
+/// which edit an otherwise unproven upload contains; matching must establish the recording first.
 async fn consider(
     svc: &Service,
     track: &Track,
@@ -302,6 +350,7 @@ async fn consider(
     music: bool,
     strictness: Match,
     checks: &mut usize,
+    exact_video: Option<&str>,
 ) -> Result<Option<Matched>, Problem> {
     let info = match extract(svc, url).await {
         Ok(info) => info,
@@ -311,7 +360,7 @@ async fn consider(
         }
         Err(p) => return Err(p),
     };
-    if check::refused(svc, track, &info.id).await {
+    if exact_video.is_some_and(|video| video != info.id) || check::refused(svc, track, &info.id).await {
         return Ok(None);
     }
     let c = candidate(&info, music);
@@ -319,16 +368,20 @@ async fn consider(
     if strictness == Match::Official && !official {
         return Ok(None);
     }
-    let judged = matching::judge(wanted, &c, strictness).is_some();
+    let judged = match exact_video {
+        Some(_) => matching::judge_exact(wanted, &c, strictness),
+        None => matching::judge(wanted, &c, strictness),
+    }
+    .is_some();
     let matched = Matched {
         official,
         video: info.id.clone(),
         section: None,
     };
-    if judged && official {
+    if judged && (official || exact_video.is_some()) {
         return Ok(Some(matched));
     }
-    if !judged && !matching::plausible(wanted, &c) {
+    if !judged {
         return Ok(None);
     }
     if *checks == 0 {

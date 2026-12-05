@@ -1368,7 +1368,9 @@
     var n = opts.index != null ? opts.index : track.no;
     /* file facts as data (data-khz / data-kbps / data-bits / data-size in MB) + a hidden .trow__fmt line a design may show */
     var facts = raw(' data-khz="' + (kHz(track.khz) || '') + '" data-kbps="' + (track.kbps || '') + '" data-bits="' + (track.bits || '') + '" data-size="' + (track.sizeMB || '') + '"');
-    var open = html`<li class="${cls}" data-track-id="${track.id}" ${opts.queueIndex != null ? raw('data-queue-index="' + opts.queueIndex + '"') : ''}${facts} tabindex="0"${raw(drag)} aria-label="${track.title} by ${track.artist}"`;
+    var result = opts.resultSource;
+    var resultAttrs = result ? html` data-result-peer="${result.peer}" data-result-path="${result.path}"` : '';
+    var open = html`<li class="${cls}" data-track-id="${track.id}" ${opts.queueIndex != null ? raw('data-queue-index="' + opts.queueIndex + '"') : ''}${facts}${resultAttrs} tabindex="0"${raw(drag)} aria-label="${track.title} by ${track.artist}"`;
     return ui.row(open, function () {
       var saved = App.isSaved(track.id), line = formatLine(track), bars = App.player && App.player.currentId() === track.id ? raw(EQ) : '';
       return html`
@@ -2216,8 +2218,8 @@
   /* sound comes from an output (docs/context/web.md#output-interface): <audio> here, the native player in the app */
   var out = window.LullNative && window.LullNative.player ? nativeOutput(window.LullNative.player) : audioOutput();
   function streamUrl(t, source, forceSoulseek) {
-    if (App.isSaved(t.id) && !forceSoulseek) return M.url('/api/library/stream/' + encodeURIComponent(t.id));
-    var q = source ? '?peer=' + encodeURIComponent(source.peer) + '&path=' + encodeURIComponent(source.path) : '';
+    if (App.isSaved(t.id) && !forceSoulseek && !(source && source.result)) return M.url('/api/library/stream/' + encodeURIComponent(t.id));
+    var q = source ? '?peer=' + encodeURIComponent(source.peer) + '&path=' + encodeURIComponent(source.path) + (source.result ? '&result=true' : '') : '';
     return M.url('/api/stream/' + encodeURIComponent(t.id) + q);
   }
   /* ReplayGain in dB for Settings > Playback's mode, when the library supplies it (track.replayGain { track, album });
@@ -2231,7 +2233,7 @@
      device (App.downloads), otherwise from the hub; resolves to null when the track is unknown. */
   function itemFor(e, forceSoulseek) {
     var t = M.track(e.trackId); if (!t) return Promise.resolve(null);
-    var local = !forceSoulseek && App.downloads ? App.downloads.localUrl(t.id) : Promise.resolve(null);
+    var local = !forceSoulseek && !(e.source && e.source.result) && App.downloads ? App.downloads.localUrl(t.id) : Promise.resolve(null);
     return local.then(function (localUrl) {
       var url = localUrl || streamUrl(t, e.source, forceSoulseek);
       e.url = url; e.local = !!localUrl; e.soulseek = !localUrl && url.indexOf('api/stream/') >= 0;
@@ -2273,7 +2275,7 @@
     e.attempt = null; e.job = null; e.better = null; e.last = null; if (opts.forceSoulseek) e.complete = false;
     ps.source = e.source || null;
     ps.playing = opts.autoplay !== false;
-    var library = App.isSaved(e.trackId) && !opts.forceSoulseek;
+    var library = App.isSaved(e.trackId) && !opts.forceSoulseek && !(e.source && e.source.result);
     ps.status = library ? 'library' : 'finding'; ps.received = library ? 1 : 0; ps.arrived = library ? [[0, 1]] : []; ps.buffered = [];
     ps.durationKnown = library;
     if (opts.at) ps.pos = opts.at;
@@ -2478,7 +2480,7 @@
     var nextUp = ps.queue.slice(ps.index + 1).filter(function (e) { return e.group === 'next'; });
     endPlay('skipped'); releaseNext();
     start = clamp(start || 0, 0, Math.max(0, ids.length - 1));
-    ps.queue = ids.map(function (id) { return entry(id, group, sources[id]); });
+    ps.queue = ids.map(function (id, i) { return entry(id, group, (opts.resultSources && opts.resultSources[i]) || sources[id]); });
     markOrder();
     ps.queue.splice.apply(ps.queue, [start + 1, 0].concat(nextUp));
     ps.radio = opts.radio || null;
@@ -4329,8 +4331,13 @@
   function listPick(el) {
     var ids = listIds(el), row = el.closest('.trow[data-track-id]'), l = el.closest('[data-ids]');
     if (!ids || !row) return { ids: ids };
-    var at = Array.prototype.indexOf.call(l.querySelectorAll('.trow[data-track-id]'), row);
-    return { ids: ids, opts: ids[at] === row.getAttribute('data-track-id') ? { index: at } : undefined };
+    var rows = l.querySelectorAll('.trow[data-track-id]');
+    var at = Array.prototype.indexOf.call(rows, row);
+    var resultSources = Array.prototype.map.call(rows, function (r) {
+      var peer = r.getAttribute('data-result-peer'), path = r.getAttribute('data-result-path');
+      return peer && path ? { peer: peer, path: path, result: true } : null;
+    });
+    return { ids: ids, opts: ids[at] === row.getAttribute('data-track-id') ? { index: at, resultSources: resultSources } : undefined };
   }
   function playRow(id, el) { var p = listPick(el); P.playTrack(id, p.ids, p.opts); }
   /* the Queue panel (phone: Now Playing, Queue tab) */
