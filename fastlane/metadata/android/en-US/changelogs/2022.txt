@@ -1,0 +1,6 @@
+* Words that were cut off in the player bar, titles, captions and columns
+* The badge cell never claims more than a third of a narrow list
+* Song list columns stay in line and headings keep their room
+* Starlight's tab row scrolls sideways only
+* Starlight's chevrons belong to windows past the wrap; gates walk the return link and an engine without timelines
+* The lighter look reaches Starlight's tab-row fallback; Petal only sets its clearance
