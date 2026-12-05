@@ -127,7 +127,6 @@ pub struct Opening {
 
 /// How long a named copy waits for another transfer's claim on its file, and how often it asks.
 const CLAIM_WAIT: Duration = Duration::from_secs(30);
-const CLAIM_POLL: Duration = Duration::from_millis(250);
 
 /// How long a request may wait for its first byte before the next peer is asked (ADR-0018).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -599,22 +598,8 @@ impl Fetcher {
         let Some(play) = play.filter(|p| !p.is_empty()) else {
             return self.stop_streaming(track, profile);
         };
-        match self.by_play(&key, play) {
-            Some(f) if self.live(&key).is_some_and(|live| Arc::ptr_eq(&live, &f)) => {
-                self.stop_streaming(track, profile)
-            }
-            Some(f) => {
-                if let Ok(mut side) = self.side.lock() {
-                    side.retain(|other| !Arc::ptr_eq(other, &f));
-                }
-                if want(&f, |w| {
-                    w.streaming = false;
-                    w.unwanted()
-                }) {
-                    self.cancel_fetch(&f);
-                }
-            }
-            None => {}
+        if let Some(f) = self.by_play(&key, play) {
+            self.stop_fetch(&key, &f);
         }
     }
 
@@ -1177,6 +1162,7 @@ impl Fetcher {
     ) -> Result<Arc<Fetch>> {
         let key: Key = (track.clone(), profile.clone());
         let base = self.checked(&key, play)?;
+        let lane = self.lane(&key);
         let u = self
             .upgrade_of(&key, copy)
             .filter(|u| base.as_ref().is_none_or(|b| beside_of(u, b)))
@@ -1191,6 +1177,11 @@ impl Fetcher {
                 && live.get(&key).is_some_and(|now| !Arc::ptr_eq(now, base))
             {
                 return Err(Error::Conflict("another play of this song owns its stream now".into()));
+            }
+            // The upgrade the play was offered is still the one on the lane: a successor's
+            // that took its place is never adopted for this play.
+            if !upgrades.get(&lane).is_some_and(|installed| Arc::ptr_eq(installed, &u)) {
+                return Err(Error::Conflict("that copy is no longer on its way".into()));
             }
             upgrades.retain(|_, other| !Arc::ptr_eq(other, &u));
             let old = live.insert(key, u.clone());
@@ -1391,8 +1382,11 @@ impl Fetcher {
 
     /// The upgrade is no longer wanted (YouTube didn't start the song after all, and the
     /// player's fetch looks for a Soulseek copy itself), unless a save is completing it.
-    fn drop_upgrade(&self, key: &Key) {
-        if let Some(f) = self.upgrade(key)
+    fn drop_upgrade(&self, played: &Fetch) {
+        // Only the upgrade beside this play's own fetch: the lane's slot may already hold the
+        // next entry's upgrade, which this play never owned.
+        if let Some(f) = self.upgrade(&key(played))
+            && beside_of(&f, played)
             && want(&f, |w| w.saving == 0)
         {
             self.cancel_fetch(&f);
@@ -1589,22 +1583,36 @@ impl Fetcher {
     /// switching mid-song stops unless a save needs it.
     pub fn stop_streaming(&self, track: &TrackId, profile: &StreamProfile) {
         let key: Key = (track.clone(), profile.clone());
-        let Some(f) = self.live.lock().ok().and_then(|l| l.get(&key).cloned()) else {
-            return self.stop_better(&key);
-        };
-        if self.kept_elsewhere(&f, &key) {
-            if let Ok(mut live) = self.live.lock() {
-                live.remove(&key);
+        match self.live(&key) {
+            Some(f) => self.stop_fetch(&key, &f),
+            None => self.stop_better(&key),
+        }
+    }
+
+    /// Stops `f`, the fetch a caller resolved and checked, and no other found again by key: a
+    /// hand-over between the check and the stop must not turn it into the successor's stop. Only
+    /// the live fetch owns the lane's better copy.
+    fn stop_fetch(&self, key: &Key, f: &Arc<Fetch>) {
+        let is_live = self.live(key).is_some_and(|live| Arc::ptr_eq(&live, f));
+        if is_live && self.kept_elsewhere(f, key) {
+            if let Ok(mut live) = self.live.lock()
+                && live.get(key).is_some_and(|live| Arc::ptr_eq(live, f))
+            {
+                live.remove(key);
             }
             return;
         }
-        self.stop_better(&self::key(&f));
-        let unwanted = want(&f, |w| {
+        if is_live {
+            self.stop_better(&self::key(f));
+        } else if let Ok(mut side) = self.side.lock() {
+            side.retain(|other| !Arc::ptr_eq(other, f));
+        }
+        let unwanted = want(f, |w| {
             w.streaming = false;
             w.unwanted()
         });
         if unwanted {
-            self.cancel_fetch(&f);
+            self.cancel_fetch(f);
         }
     }
 
@@ -2069,7 +2077,7 @@ impl Fetcher {
             (Ok(Err(Stop::Failed(yt))), _) => {
                 tracing::info!(track = %f.track.id, why = yt, "YouTube didn't play the song; looking on Soulseek");
                 f.on_youtube.store(false, Ordering::Relaxed);
-                self.drop_upgrade(&key(f));
+                self.drop_upgrade(f);
                 match self.soulseek_then_youtube(f, None, false, stop).await {
                     Err(Stop::Failed(why)) => Err(Stop::Failed(both(&why, &yt))),
                     other => other,
@@ -2523,7 +2531,7 @@ impl Fetcher {
             () = stopped(stop) => return Err(Stop::Cancelled),
         };
         if verdict == Some(false) {
-            if let Err(e) = self.cache.forget(copy_ref).await {
+            if let Err(e) = self.cache.refuse(&f.track, copy_ref).await {
                 tracing::warn!(error = %e, "dropping a YouTube copy that isn't the song");
             }
             return Err(Stop::Failed(NOT_THE_SONG.into()));
@@ -2624,12 +2632,13 @@ impl Fetcher {
             Some(play) => self.by_play(&key, play)?,
             None => self.live(&key)?,
         };
-        if heard.job.is_some_and(|job| f.job_id != job)
-            || heard.attempt.is_some_and(|attempt| f.now().attempt != attempt)
-        {
+        // One reading of the fetch: the attempt that was heard and the copy it names are the
+        // same moment's, so a fallback between two reads can't pair an old attempt with a new copy.
+        let now = f.now();
+        if heard.job.is_some_and(|job| f.job_id != job) || heard.attempt.is_some_and(|attempt| now.attempt != attempt) {
             return None;
         }
-        let copy = f.now().source.map(|s| s.source_ref());
+        let copy = now.source.map(|s| s.source_ref());
         Some((f.track.clone(), copy))
     }
 
@@ -2670,7 +2679,7 @@ impl Fetcher {
             }
             tracing::info!(track = %track.id, peer = copy.user, path = copy.path, "a Soulseek copy isn't the song by its sound");
             this.sources.mark_wrong(track, &copy);
-            if let Err(e) = this.cache.forget(&copy).await {
+            if let Err(e) = this.cache.refuse(track, &copy).await {
                 tracing::warn!(error = %e, "dropping a Soulseek copy that isn't the song");
             }
             if let Some(live) = this.played_beside(&f) {
@@ -2690,18 +2699,19 @@ impl Fetcher {
     ) -> Result<Option<lanes::Claim>, Stop> {
         let deadline = tokio::time::Instant::now() + CLAIM_WAIT;
         loop {
+            let mut released = std::pin::pin!(self.lanes.release_wait());
+            released.as_mut().enable();
             if let Some(claim) = self.lanes.claim(&copy.user, &copy.path) {
                 return Ok(Some(claim));
             }
-            if tokio::time::Instant::now() >= deadline {
-                return Err(Stop::Failed(format!(
-                    "{} is being fetched by another transfer; try again in a moment",
-                    copy.path
-                )));
-            }
-            // The holder's release has no signal to wait on, so the claim is asked for again.
             tokio::select! {
-                () = tokio::time::sleep(CLAIM_POLL) => {}
+                () = released => {}
+                () = tokio::time::sleep_until(deadline) => {
+                    return Err(Stop::Failed(format!(
+                        "{} is being fetched by another transfer; try again in a moment",
+                        copy.path
+                    )));
+                }
                 () = stopped(stop) => return Err(Stop::Cancelled),
             }
         }
@@ -2732,11 +2742,15 @@ impl Fetcher {
             tried.push(next.source_ref());
             asks += 1;
             // A copy a race (or another fetch's start) holds is not taken: the claim is kept for
-            // the whole transfer, so no lane rewrites or deletes the file this fetch plays. The
-            // listener's own pick and a save's named copy are theirs and go ahead regardless.
+            // the whole transfer, so no lane rewrites or deletes the file this fetch plays. A
+            // named copy (the listener's pick, a save's) waits for its holder instead.
             let mut claim = self.lanes.claim(&next.user, &next.path);
-            if claim.is_none() && !youtube::is_youtube(&next.source_ref()) {
-                if patience == Patience::Brisk {
+            if claim.is_none() {
+                // A YouTube copy has one writer too, and what its holder finishes is served from
+                // the cache when this fetch gets its turn; only a copy lull chose from Soulseek
+                // is passed over for the next.
+                let another = !self.untried(f, &tried, &self.rules_of(f)).0.is_empty();
+                if patience == Patience::Brisk && another && !youtube::is_youtube(&next.source_ref()) {
                     tracing::debug!(peer = %next.user, "a copy another fetch holds is passed over");
                     continue;
                 }
@@ -2837,6 +2851,19 @@ impl Fetcher {
     /// first bytes are already here from an earlier fetch: it plays them at once.
     async fn hedges(&self, f: &Fetch, patience: Patience, next: &Source) -> bool {
         if patience != Patience::Brisk || priority_of(f) != Priority::Start || youtube::is_youtube(&next.source_ref()) {
+            return false;
+        }
+        // A copy another transfer finished while this one waited for its file is here whole, when
+        // matching vouched for it; a result-only file's bytes have no provenance to reuse.
+        let source = next.source_ref();
+        let vouched = self.cache.certified(&f.track, &source).await.unwrap_or(false);
+        if vouched
+            && self
+                .cache
+                .finished(&f.track.id, &source)
+                .await
+                .is_ok_and(|e| e.is_some())
+        {
             return false;
         }
         let partial = self.cache.partial(&f.track.id, &next.source_ref()).await;
@@ -2981,12 +3008,18 @@ impl Fetcher {
             .filter(|r| !tried.iter().any(|t| t.user == r.source.user));
         let (copies, mut skipped) = usable(untried);
         let before = copies.len();
-        let copies: Vec<Ranked> = copies
-            .into_iter()
+        let free: Vec<Ranked> = copies
+            .iter()
             .filter(|r| !held.iter().any(|h| r.source.is(h)))
+            .cloned()
             .collect();
-        skipped.held = before - copies.len();
-        (copies, skipped)
+        // A held copy is passed over only for another to take: when it is all there is, it is the
+        // one to wait for (`wait_for_claim`), never "no peer shares this song".
+        if free.is_empty() {
+            return (copies, skipped);
+        }
+        skipped.held = before - free.len();
+        (free, skipped)
     }
 
     /// Searches Soulseek for the song ("finding").
@@ -4355,8 +4388,8 @@ mod tests {
                 .await
                 .map_err(|e| Error::internal(e.to_string()))?;
             let hub = with_youtube(&fake, Rules::default(), Arc::new(NoYoutube)).await?;
-            let mut file = shared("peer", REMOTE, bytes.len() as u64, "mp3", Some(320), false);
-            file.length = None;
+            let file = shared("peer", REMOTE, bytes.len() as u64, "mp3", Some(320), false);
+
             let profile = Rules::default().stream;
             hub.sources.add(HashMap::from([(track().id, vec![file.clone()])]));
             hub.sources.mark_exact(&track(), &file.source_ref());
@@ -4381,9 +4414,32 @@ mod tests {
                 hub.checked(&key, Some("c")).is_err(),
                 "an entry that never opened is refused"
             );
+            let (one, two) = tokio::join!(first_bytes(&first), first_bytes(&second));
+            for (name, body) in [("a", one?.0), ("b", two?.0)] {
+                assert!(
+                    !body.is_empty() && body.iter().all(|b| *b == 7),
+                    "entry {name}'s range is served the file's bytes while the other's is open"
+                );
+            }
             hub.stop_play(&track().id, &profile, Some("a"));
-            assert!(!second.now().ended(), "stopping one entry leaves the other playing");
-            ended(&second).await?;
+            assert!(
+                first.now().ended() || first.now().status == Status::Done,
+                "the stopped entry's own fetch lets go"
+            );
+            assert!(
+                !matches!(second.now().status, Status::Failed | Status::Cancelled),
+                "stopping one entry leaves the other playing"
+            );
+            assert!(
+                hub.checked(&key, Some("b"))
+                    .is_ok_and(|f| f.is_some_and(|f| Arc::ptr_eq(&f, &second))),
+                "the other entry still owns its fetch, still wanted by its player"
+            );
+            assert!(
+                crate::fetch::want(&second, |w| w.streaming),
+                "the other entry's player still wants its stream"
+            );
+            assert_eq!(ended(&second).await?.status, Status::Done, "and it plays through");
             Ok(())
         }
 

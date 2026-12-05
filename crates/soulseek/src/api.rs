@@ -439,12 +439,9 @@ async fn verify(
     let copy = copy
         .filter(youtube::is_youtube)
         .ok_or_else(|| Error::Conflict("no YouTube copy of this song is playing".into()))?;
-    let file = svc
-        .cache
-        .complete(&track.id)
-        .await?
-        .into_iter()
-        .find(|e| e.source.user == copy.user && e.source.path == copy.path);
+    let file = svc.cache.complete(&track.id).await?.into_iter().find(|e| {
+        e.source.user == copy.user && e.source.path == copy.path && (copy.size == 0 || e.source.size == copy.size)
+    });
     let copy = file.as_ref().map_or(copy, |e| e.source.clone());
     svc.fetcher
         .youtube

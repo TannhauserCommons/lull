@@ -447,7 +447,10 @@ async fn library_ref(svc: &Service, track: &Track) -> Option<Kept> {
     }
     let dir = svc.dir.join("check");
     tokio::fs::create_dir_all(&dir).await.ok()?;
-    let path = dir.join(format!("library-{}", plain(&stamp(track))));
+    // One file per read: two checks of the same song never write or remove each other's bytes.
+    static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let read = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = dir.join(format!("library-{}-{read}", plain(&stamp(track))));
     tokio::fs::write(&path, &bytes).await.ok()?;
     let p = path.clone();
     let print = tokio::task::spawn_blocking(move || sound::print_file(&p, Some(FILE_SPAN_S)))
@@ -1384,5 +1387,133 @@ pub(crate) mod tests {
         );
         song.duration = None;
         assert_eq!(is_the_audio(&song, 60.0, None), None, "no length, nothing to compare");
+    }
+
+    /// A stand-in library: each saved row it reports and the bytes it serves for that id.
+    struct Shelf(Vec<(Track, Vec<u8>)>);
+
+    #[async_trait::async_trait]
+    impl Library for Shelf {
+        async fn search(&self, _: &str, _: usize) -> lull_core::Result<Vec<Track>> {
+            Ok(Vec::new())
+        }
+        async fn saved(&self, ids: &[TrackId]) -> lull_core::Result<Vec<Track>> {
+            Ok(self
+                .0
+                .iter()
+                .filter(|(row, _)| ids.contains(&row.id))
+                .map(|(row, _)| row.clone())
+                .collect())
+        }
+        async fn stream(
+            &self,
+            id: &TrackId,
+            _: Option<axum::http::HeaderValue>,
+        ) -> lull_core::Result<axum::response::Response> {
+            let (_, bytes) = self
+                .0
+                .iter()
+                .find(|(row, _)| row.id == *id)
+                .ok_or_else(|| lull_core::Error::NotFound("not saved".into()))?;
+            Ok(axum::response::IntoResponse::into_response(bytes.clone()))
+        }
+    }
+
+    fn saved_as(track: &Track, bytes: &[u8], size: Option<u64>) -> (Track, Vec<u8>) {
+        let mut row = track.clone();
+        row.saved = true;
+        row.file = Some(lull_core::model::FileFacts {
+            format: "WAV".into(),
+            codec: "pcm".into(),
+            lossless: true,
+            khz: None,
+            bits: None,
+            kbps: None,
+            size_bytes: size,
+        });
+        (row, bytes.to_vec())
+    }
+
+    /// The saved library's reference is the print of the bytes its row names: the file opened, as
+    /// long as the recording and of the size the row reports. Bytes of another length, or of a
+    /// size the row doesn't report, are never kept as the song's reference.
+    #[tokio::test]
+    async fn the_librarys_reference_is_fingerprinted_from_the_saved_file_it_opened()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let (svc, data) = service("library").await?;
+        let file = data.join("saved.wav");
+        std::fs::create_dir_all(&data)?;
+        tone(&file)?;
+        let bytes = std::fs::read(&file)?;
+        let song = song();
+
+        let (other, long) = (
+            Track {
+                id: TrackId("t-other".into()),
+                ..song.clone()
+            },
+            Track {
+                id: TrackId("t-long".into()),
+                duration: Some(200),
+                ..song.clone()
+            },
+        );
+        svc.use_library(Arc::new(Shelf(vec![
+            saved_as(&song, &bytes, Some(bytes.len() as u64)),
+            saved_as(&other, &bytes, Some(bytes.len() as u64 + 1)),
+            saved_as(&long, &bytes, Some(bytes.len() as u64)),
+        ])));
+        let kept = library_ref(&svc, &song)
+            .await
+            .ok_or("the saved file is the reference")?;
+        assert_eq!(kept.source, "library");
+        let heard = sound::print_file(&file, Some(FILE_SPAN_S))?;
+        assert!(
+            matches!(against(std::slice::from_ref(&kept), &heard).0, Verdict::Same(_)),
+            "the kept print is the opened file's own"
+        );
+        assert!(
+            library_ref(&svc, &other).await.is_none(),
+            "bytes of another size than the row's are not that saved file"
+        );
+        assert!(
+            library_ref(&svc, &long).await.is_none(),
+            "a 20 s file is not the audio of a 200 s recording"
+        );
+        let _ = std::fs::remove_dir_all(&data);
+        Ok(())
+    }
+
+    /// The listener's yes is kept as their word; the print behind it comes from the file they
+    /// heard, and only when that file is as long as the recording.
+    #[tokio::test]
+    async fn a_confirmed_files_print_is_kept_only_when_the_heard_audio_is_the_recording()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let (svc, data) = service("heard").await?;
+        std::fs::create_dir_all(&data)?;
+        let file = data.join("heard.wav");
+        tone(&file)?;
+        let long = Track {
+            duration: Some(200),
+            ..song()
+        };
+        confirm(&svc, &long, "fanupload09", Some(&file), true).await;
+        assert!(
+            matches!(remembered(&svc, &long, "fanupload09").await, Some(Verdict::Same(_))),
+            "the listener's word is kept"
+        );
+        assert!(
+            own_refs(&svc, &long).await.is_empty(),
+            "the 20 s audio is not a 200 s song's reference"
+        );
+        let song = song();
+        confirm(&svc, &song, "fanupload09", Some(&file), true).await;
+        assert_eq!(
+            own_refs(&svc, &song).await.len(),
+            1,
+            "the heard file as long as the song is"
+        );
+        let _ = std::fs::remove_dir_all(&data);
+        Ok(())
     }
 }
