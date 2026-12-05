@@ -99,14 +99,18 @@ impl Fetcher {
             self.stays(f, "no better copy turned up");
             return Err(Stop::Failed("no better copy than the one playing turned up".into()));
         }
-        // A better copy another transfer already finished, and matching vouched for, is the
-        // winner as it lies in the cache: racing would ask its peer for the file again.
-        for source in rounds.iter().flat_map(|r| &r.candidates) {
-            if let Some(path) = self.finished_copy(f, source).await {
-                report.winner = Some(source.user.clone());
-                self.said(f, report);
-                f.won.store(true, Ordering::Relaxed);
-                return Ok(path);
+        // A better copy another transfer already finished, and matching vouched for, wins as it
+        // lies in the cache: racing would ask its peer for the file again. Only the highest band
+        // may win this way: a finished copy of a lower band never ends a race a higher one is
+        // still entered in. A cache that can't be read stops the race, never starts a write.
+        if let Some(top) = rounds.first() {
+            for source in &top.candidates {
+                if let Some(path) = self.finished_copy(f, source).await? {
+                    report.winner = Some(source.user.clone());
+                    self.said(f, report);
+                    f.won.store(true, Ordering::Relaxed);
+                    return Ok(path);
+                }
             }
         }
         let peers = rounds.iter().map(|r| r.candidates.len()).sum();
