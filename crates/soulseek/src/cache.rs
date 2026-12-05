@@ -314,12 +314,14 @@ impl Cache {
     }
 
     /// The listener said this copy isn't `track`: this recording's evidence for exactly this file
-    /// (user, path and size) goes. The file itself is untouched while any recording still holds
-    /// evidence for it or a play, preload or save holds its song; with neither it is removed
-    /// through the cache's own tracked removal, whose row stays when the unlink fails.
+    /// (song, user, path and size) goes. The file itself is untouched while any recording still
+    /// holds evidence for it or a play, preload or save holds its song; with neither it is
+    /// removed, the pin check and the unlink under one hold of the pins so no play pins the song
+    /// between them, and its row stays when the unlink fails.
     pub async fn refuse(&self, track: &Track, source: &SourceRef) -> Result<()> {
-        let (recording, user, path, size) = (
+        let (recording, track_id, user, path, size) = (
             lull_core::catalog::recording_key(track),
+            track.id.as_str().to_owned(),
             source.user.clone(),
             source.path.clone(),
             i64::try_from(source.size).unwrap_or(i64::MAX),
@@ -329,8 +331,8 @@ impl Cache {
             .call(move |c| {
                 c.execute(
                     "DELETE FROM soulseek_match_evidence
-                     WHERE user = ?1 AND remote_path = ?2 AND size = ?3 AND recording = ?4",
-                    params![user, path, size, recording],
+                     WHERE track_id = ?5 AND user = ?1 AND remote_path = ?2 AND size = ?3 AND recording = ?4",
+                    params![user, path, size, recording, track_id],
                 )?;
                 Ok(c.query_row(
                     "SELECT EXISTS (SELECT 1 FROM soulseek_match_evidence
@@ -349,9 +351,47 @@ impl Cache {
             .into_iter()
             .find(|e| e.source.user == source.user && e.source.path == source.path && e.source.size == source.size);
         match file {
-            Some(file) if !self.is_pinned(&file.track) => self.remove(&file).await,
-            _ => Ok(()),
+            Some(file) => self.remove_unless_pinned(&file).await,
+            None => Ok(()),
         }
+    }
+
+    /// Removes exactly `e` (its size's row and evidence) unless a play, preload or save holds its
+    /// song. The pins stay locked across the unlink, a short synchronous call, so a pin cannot
+    /// land between the check and the removal.
+    async fn remove_unless_pinned(&self, e: &Entry) -> Result<()> {
+        {
+            let pins = self
+                .pins
+                .lock()
+                .map_err(|_| Error::internal("the cache's pins are poisoned"))?;
+            if pins.contains_key(&e.track) {
+                return Ok(());
+            }
+            match std::fs::remove_file(&e.path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(Error::internal(format!("evict {}: {err}", e.path.display()))),
+            }
+        }
+        let (user, path, size) = (
+            e.source.user.clone(),
+            e.source.path.clone(),
+            i64::try_from(e.source.size).unwrap_or(i64::MAX),
+        );
+        self.db
+            .call(move |c| {
+                c.execute(
+                    "DELETE FROM soulseek_files WHERE user = ?1 AND remote_path = ?2 AND size = ?3",
+                    params![user, path, size],
+                )?;
+                c.execute(
+                    "DELETE FROM soulseek_match_evidence WHERE user = ?1 AND remote_path = ?2 AND size = ?3",
+                    params![user, path, size],
+                )?;
+                Ok(())
+            })
+            .await
     }
 
     pub async fn forget(&self, source: &SourceRef) -> Result<()> {
@@ -879,6 +919,78 @@ mod tests {
             .call(|c| Ok(c.query_row("SELECT COUNT(*) FROM soulseek_files", [], |r| r.get::<_, i64>(0))?))
             .await?;
         assert_eq!(rows, 0, "and the cache no longer tracks it");
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        Ok(())
+    }
+
+    /// A refusal that cannot unlink the file keeps the tracked row (the file is still there to
+    /// evict later), and one made while a play holds the song leaves file and row alone; once the
+    /// hold ends the same refusal removes it.
+    #[tokio::test]
+    async fn a_refusal_keeps_a_file_it_cannot_remove_or_a_playing_song_holds() -> Result<()> {
+        let db = Db::memory()?;
+        db.migrate(&crate::MIGRATIONS)?;
+        let album = recording(Some(298));
+        let dir = std::env::temp_dir().join(format!("lull-refuse-held-{}", std::process::id()));
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .map_err(|e| Error::internal(e.to_string()))?;
+        let on_disk = dir.join("shelter.flac");
+        tokio::fs::write(&on_disk, vec![1u8; 4096])
+            .await
+            .map_err(|e| Error::internal(e.to_string()))?;
+        let file = SourceRef {
+            user: "peer".into(),
+            path: "The xx\\Coexist\\02 - Shelter.flac".into(),
+            size: 4096,
+        };
+        let cache = Cache::new(
+            db.clone(),
+            Status::new(lull_core::events::Bus::new()),
+            dir.clone(),
+            u64::MAX / 2,
+        );
+        let rows = || {
+            let db = db.clone();
+            async move {
+                db.call(|c| Ok(c.query_row("SELECT COUNT(*) FROM soulseek_files", [], |r| r.get::<_, i64>(0))?))
+                    .await
+            }
+        };
+        let track_id = album.id.as_str().to_owned();
+        db.call({
+            let (file, local, track_id) = (file.clone(), on_disk.to_string_lossy().into_owned(), track_id);
+            move |c| {
+                c.execute(
+                    "INSERT INTO soulseek_files (track_id, user, remote_path, size, local_path, complete, used_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 1, 0)",
+                    params![track_id, file.user, file.path, file.size as i64, local],
+                )?;
+                Ok(())
+            }
+        })
+        .await?;
+        cache.certify(&album, &file).await?;
+
+        let hold = cache.pin(&album.id);
+        cache.refuse(&album, &file).await?;
+        assert!(on_disk.exists(), "a playing song's file is not removed");
+        assert_eq!(rows().await?, 1, "and stays tracked");
+        drop(hold);
+
+        // A directory where the file should be: the unlink fails.
+        tokio::fs::remove_file(&on_disk)
+            .await
+            .map_err(|e| Error::internal(e.to_string()))?;
+        tokio::fs::create_dir_all(on_disk.join("inside"))
+            .await
+            .map_err(|e| Error::internal(e.to_string()))?;
+        cache.certify(&album, &file).await?;
+        assert!(
+            cache.refuse(&album, &file).await.is_err(),
+            "the failed unlink is reported"
+        );
+        assert_eq!(rows().await?, 1, "and the row stays");
         let _ = tokio::fs::remove_dir_all(&dir).await;
         Ok(())
     }
