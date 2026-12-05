@@ -68,6 +68,9 @@ pub struct Upgrade {
     pub size: Option<u64>,
     #[serde(default)]
     pub ready: bool,
+    /// The job that made the offer: the hub acts on the offer only when it is named (`/switch`).
+    #[serde(default)]
+    pub job_id: Option<String>,
 }
 
 impl StreamEvent {
@@ -134,10 +137,14 @@ mod tests {
         let event: StreamEvent = serde_json::from_str(
             r#"{"trackId":"t1","jobId":"j","status":"streaming","peer":"p","format":"FLAC","peersFound":3,"queuePos":0,
             "received":50,"size":200,"attempt":2,"failedPeers":[],"error":null,"belowMinimum":false,"youtube":false,
-            "upgrade":{"peer":"q","path":"a/b.flac","format":"FLAC","status":"buffering","received":10,"size":20,"ready":true}}"#,
+            "upgrade":{"peer":"q","path":"a/b.flac","format":"FLAC","status":"buffering","received":10,"size":20,"ready":true,"jobId":"offer-9"}}"#,
         )
         .unwrap_or_default();
         assert_eq!((event.attempt, event.fraction()), (Some(2), Some(0.25)));
-        assert!(event.upgrade.is_some_and(|u| u.ready && u.path == "a/b.flac"));
+        assert!(
+            event
+                .upgrade
+                .is_some_and(|u| u.ready && u.path == "a/b.flac" && u.job_id.as_deref() == Some("offer-9"))
+        );
     }
 }

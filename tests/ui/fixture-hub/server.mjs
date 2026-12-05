@@ -26,9 +26,9 @@
 //
 // POST /__fixture/emit { topic, data } sends one server event to every open /api/events stream (with X-Fixture-Client,
 // to that client's streams only). The latest `stream` event emitted for a song (per client) is the song's stream as
-// POST /api/stream/<id>/switch { peer, path } finds it: as the hub, the better copy its `upgrade` offers becomes the
+// POST /api/stream/<id>/switch { peer, path, job } finds it: as the hub, the better copy its `upgrade` offers becomes the
 // song's stream, answered (and sent) as that copy's own job's event, naming the job it replaces; 409 when no copy is on
-// its way. POST /api/stream/<id>/not-switched { peer, path, why } answers 204; GET /__fixture/not-switched lists them. POST /__fixture/drop-events ends that client's streams, as a hub restart or a dropped
+// its way; 400 without the offer's job (its `upgrade.jobId`), 409 for another job's. POST /api/stream/<id>/not-switched { peer, path, job, why } answers 204 (400 without the job); GET /__fixture/not-switched lists them. POST /__fixture/drop-events ends that client's streams, as a hub restart or a dropped
 // connection does: the browser connects again by itself.
 // POST /__fixture/artist-late { id, pending, errors } makes that artist's page answer with those sections still coming
 // (empty, named in `pending`) and `errors`, for that client; POST /__fixture/artist-in { id } answers it whole again
@@ -645,11 +645,12 @@ function chunk(type, data) {
 
 // The hub's own reason for a song no peer delivers, YouTube's part included (fetch.rs).
 const FAIL_REASON = 'no peer shares this song right now, and no YouTube upload matches this song';
-/* POST /api/stream/<id>/switch { peer, path }: the better copy on its way becomes the song's stream (soulseek/src/fetch.rs,
+/* POST /api/stream/<id>/switch { peer, path, job }: the better copy on its way becomes the song's stream (soulseek/src/fetch.rs,
    Fetcher::adopt): its own job's event answers, naming the job it replaces, and goes out on the event stream too */
 function switchCopy(req, res, id, b) {
   const client = clientOf(req), last = streams.get(client) && streams.get(client).get(id), up = last && last.upgrade;
-  if (!up || up.peer !== b.peer || up.path !== b.path) return send(res, 409, { error: 'conflict', message: 'that copy is no longer on its way' });
+  if (!b.job) return send(res, 400, { error: 'bad_request', message: "the offer's job is needed" });
+  if (!up || up.peer !== b.peer || up.path !== b.path || up.jobId !== b.job) return send(res, 409, { error: 'conflict', message: 'that copy is no longer on its way' });
   const ev = { ...last, jobId: last.jobId + '-switched', replaces: last.jobId, peer: up.peer, format: up.format, youtube: false,
     unverified: false, received: up.received, size: up.size, ranges: [[0, up.size ? up.received / up.size : 0]], attempt: 1 };
   delete ev.upgrade;
@@ -1124,6 +1125,7 @@ const server = createServer(async (req, res) => {
   if ((m = /^\/api\/stream\/([^/]+)\/switch$/.exec(path)) && req.method === 'POST') return switchCopy(req, res, m[1], await readBody(req));
   if ((m = /^\/api\/stream\/([^/]+)\/not-switched$/.exec(path)) && req.method === 'POST') {
     const b = await readBody(req), client = clientOf(req);
+    if (!b.job) return send(res, 400, { error: 'bad_request', message: "the offer's job is needed" });
     if (!notSwitched.has(client)) notSwitched.set(client, []);
     notSwitched.get(client).push({ trackId: m[1], peer: b.peer, path: b.path, why: b.why });
     return send(res, 204);

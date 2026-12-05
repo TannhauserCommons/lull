@@ -1649,7 +1649,7 @@ impl Run {
                         self.hub.clone(),
                         format!("/api/stream/{}/switch", encode(&upgrade_track(&self.current))),
                     );
-                    let body = json!({ "peer": upgrade.peer, "path": upgrade.path });
+                    let body = json!({ "peer": upgrade.peer, "path": upgrade.path, "job": upgrade.job_id });
                     let _ = std::thread::Builder::new()
                         .name("classic-switch".into())
                         .spawn(move || {
@@ -2495,6 +2495,7 @@ mod tests {
             received: Some(1000),
             size: Some(1000),
             ready: true,
+            job_id: Some("offer-1".into()),
             ..Upgrade::default()
         };
         let _ = engine.heard_to.send(stream_event("s", 1000, Some(upgrade)));
@@ -2506,7 +2507,7 @@ mod tests {
         }
         assert_eq!(
             hub.calls("POST", "/api/stream/s/switch").first(),
-            Some(&json!({ "peer": "better", "path": "rips/s.flac" }))
+            Some(&json!({ "peer": "better", "path": "rips/s.flac", "job": "offer-1" }))
         );
         let before = engine.snapshot().position;
         // The notice comes with the mixer's Switched, after a later tick hands the switch to the mixer and its fade

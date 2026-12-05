@@ -1058,4 +1058,63 @@ mod tests {
         let _ = tokio::fs::remove_dir_all(&dir).await;
         Ok(())
     }
+    /// LUL2-49 round 14: writers (evictions and refusals unlink; a finished transfer writes the file
+    /// again) racing readers. A reader that holds a file it found on disk finds it there to the end of
+    /// its hold: the hold check and the unlink are one step under the files' lock.
+    #[test]
+    fn writers_never_unlink_a_file_a_reader_holds_while_they_race() -> Result<()> {
+        let db = Db::memory()?;
+        let dir = std::env::temp_dir().join(format!("lull-hold-race-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| Error::internal(e.to_string()))?;
+        let on_disk = dir.join("shared.flac");
+        let cache = Cache::new(
+            db,
+            Status::new(lull_core::events::Bus::new()),
+            dir.clone(),
+            u64::MAX / 2,
+        );
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let (cache, done, on_disk) = (&cache, &done, &on_disk);
+        let torn = std::thread::scope(|scope| {
+            let writers: Vec<_> = (0..3)
+                .map(|_| {
+                    scope.spawn(move || {
+                        while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                            let _ = std::fs::write(on_disk, [1u8; 64]);
+                            let _ = cache.unlink_unless_held(on_disk);
+                        }
+                    })
+                })
+                .collect();
+            let readers: Vec<_> = (0..3)
+                .map(|_| {
+                    scope.spawn(move || {
+                        let mut torn = 0u32;
+                        for _ in 0..4000 {
+                            let hold = cache.hold_file(on_disk);
+                            if on_disk.exists() {
+                                for _ in 0..50 {
+                                    if !on_disk.exists() {
+                                        torn += 1;
+                                    }
+                                    std::thread::yield_now();
+                                }
+                            }
+                            drop(hold);
+                        }
+                        torn
+                    })
+                })
+                .collect();
+            let torn: u32 = readers.into_iter().map(|r| r.join().unwrap_or(u32::MAX)).sum();
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            for w in writers {
+                let _ = w.join();
+            }
+            torn
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(torn, 0, "a held file went missing under its reader");
+        Ok(())
+    }
 }

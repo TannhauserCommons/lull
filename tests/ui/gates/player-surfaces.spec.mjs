@@ -424,7 +424,7 @@ test.describe('a system pause on a reused deck', () => {
     await request.post('/__fixture/emit', { headers: { 'x-fixture-client': fixtureClient() }, data: { topic: 'stream', data: {
       trackId: a, jobId: 'noise-job', status: 'streaming', attempt: 1, peer: 'slowpeer', format: 'MP3 128', youtube: false,
       received: size, size, ranges: [[0, 1]], speed: 0, failedPeers: [], peersFound: 1, belowMinimum: false, unverified: false,
-      upgrade: { peer: 'quietcanal', path: 'Music\\Artist\\Album\\02 - Song.flac', format: 'FLAC 16/44.1', status: 'streaming', received: size, size, ready: true } } } });
+      upgrade: { peer: 'quietcanal', path: 'Music\\Artist\\Album\\02 - Song.flac', format: 'FLAC 16/44.1', status: 'streaming', received: size, size, ready: true, jobId: 'fixture-offer' } } } });
     await expect.poll(() => page.evaluate(() => { const u = App.player.state.upgrade; return u ? u.state + (u.note ? ': ' + u.note : '') : null; }),
       { message: 'the better copy switched', timeout: 45_000 }).toBe('switched');
     await nearEnd(page, 'browser', 80);
@@ -625,7 +625,7 @@ test('a system pause during a better copy\'s handover fade, the outgoing deck th
   await request.post('/__fixture/emit', { headers: { 'x-fixture-client': fixtureClient() }, data: { topic: 'stream', data: {
     trackId: a, jobId: 'fade-job', status: 'streaming', attempt: 1, peer: 'slowpeer', format: 'MP3 128', youtube: false,
     received: size, size, ranges: [[0, 1]], speed: 0, failedPeers: [], peersFound: 1, belowMinimum: false, unverified: false,
-    upgrade: { peer: 'quietcanal', path: 'Music\\Artist\\Album\\02 - Song.flac', format: 'FLAC 16/44.1', status: 'streaming', received: size, size, ready: true } } } });
+    upgrade: { peer: 'quietcanal', path: 'Music\\Artist\\Album\\02 - Song.flac', format: 'FLAC 16/44.1', status: 'streaming', received: size, size, ready: true, jobId: 'fixture-offer' } } } });
   await expect.poll(() => page.evaluate(() => window.__handover || null), { message: 'the handover fade began, both decks playing', timeout: 45_000 })
     .toEqual({ out: true, inc: true });
   await expect.soft.poll(() => page.evaluate(() => App.player.state.playing), { message: 'the intent after the system paused both decks' }).toBe(false);

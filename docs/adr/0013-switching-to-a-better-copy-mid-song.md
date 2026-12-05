@@ -22,7 +22,7 @@ Until then:
 **The player lines the copies up by ear, then crossfades.**
 - **Measuring:** the copy plays silently on the second deck. Both decks are recorded in the same Web Audio render quanta, and a pure cross-correlation (`web/align.js`) measures the lag: the low band for confidence and the coarse lag, then the full rate and a parabola for the sample.
 - **Correcting:** a seek puts the copy slightly ahead, and a DelayNode holds it back by the measured lag. A second measurement must find under 0.25 ms left, or there is no switch.
-- **Switching:** at a quiet moment, the player asks the hub to adopt the copy (`POST /api/stream/{id}/switch`) and fades equal-power over 200 ms.
+- **Switching:** at a quiet moment, the player asks the hub to adopt the copy (`POST /api/stream/{id}/switch`, naming the offer's job) and fades equal-power over 200 ms.
 - **The timeline:** the deck keeps its offset, so positions and seeks are the song's.
 
 **Honesty rules.**

@@ -1194,3 +1194,40 @@ async fn switching_namesakes_on_rewrites_no_existing_row_on_a_real_shaped_hub() 
     .await?;
     Ok(())
 }
+
+/// LUL2-49 round 14: both players (the web page and the native Classic one) act on a better-copy offer
+/// through the hub's own routes, and the hub acts on an offer only when its job is named.
+#[tokio::test]
+async fn a_better_copy_switch_or_report_over_http_must_name_the_offers_job() -> Result<(), BoxError> {
+    let (hub, dir) = test_hub().await?;
+    let claim = json!({ "code": SETUP_CODE, "name": "Laptop" });
+    let (_, cookie, _) = call(&hub, send("POST", "/api/setup/claim", Auth::None, claim)?).await?;
+    let token = cookie_token(cookie);
+    let post = |path: &str, body: Value| send("POST", path, Auth::Cookie(&token), body);
+    let copy = json!({ "peer": "better", "path": "rips/s.flac" });
+    let with_job = json!({ "peer": "better", "path": "rips/s.flac", "job": "job-1" });
+    let not_switched = |extra: Value| {
+        let mut b = json!({ "peer": "better", "path": "rips/s.flac", "why": "failed" });
+        if let (Some(b), Some(extra)) = (b.as_object_mut(), extra.as_object()) {
+            b.extend(extra.clone());
+        }
+        b
+    };
+
+    // The form the native Classic player sent before it named the job.
+    let (status, _, body) = call(&hub, post("/api/stream/s/switch", copy)?).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "a switch without its job: {body}");
+    let (status, _, body) = call(&hub, post("/api/stream/s/not-switched", not_switched(json!({})))?).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "a report without its job: {body}");
+
+    // With it, the request reaches the offer, which is no longer on its way here.
+    let (status, _, body) = call(&hub, post("/api/stream/s/switch", with_job)?).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "a named job reaches the offers: {body}");
+    let named = not_switched(json!({ "job": "job-1" }));
+    let (status, _, body) = call(&hub, post("/api/stream/s/not-switched", named)?).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "a named job reaches the offers: {body}");
+
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
