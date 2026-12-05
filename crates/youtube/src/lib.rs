@@ -377,7 +377,7 @@ impl Youtube for Service {
 
     async fn confirm(&self, track: &Track, source: &SourceRef, path: Option<&Path>, yes: bool) -> Result<()> {
         let copy = Copy::of(source).ok_or_else(|| Error::BadRequest("only a YouTube copy is asked about".into()))?;
-        check::confirm(self, track, &copy.video, path, yes).await;
+        check::confirm(self, track, &copy.video, path.map(|p| (p, source.size)), yes).await;
         Ok(())
     }
 

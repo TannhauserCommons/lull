@@ -82,6 +82,12 @@ impl Cache {
         }
     }
 
+    /// The cache's database, for tests that stage rows the fetcher itself would not write.
+    #[cfg(test)]
+    pub(crate) fn db(&self) -> &Db {
+        &self.db
+    }
+
     fn pinned(&self) -> Vec<TrackId> {
         self.pins
             .lock()
@@ -89,7 +95,7 @@ impl Cache {
             .unwrap_or_default()
     }
 
-    fn is_pinned(&self, track: &TrackId) -> bool {
+    pub(crate) fn is_pinned(&self, track: &TrackId) -> bool {
         self.pins.lock().is_ok_and(|p| p.contains_key(track))
     }
 
