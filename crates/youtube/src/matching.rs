@@ -198,11 +198,10 @@ fn reading(wanted: &Wanted, (artist_part, title_part): (Option<String>, String))
     }
 }
 
-/// Could the upload be the song, for its sound to tell (ADR-0016)? Nothing in its title names
-/// another version, it is no live stream, its length is within a quarter of the song's, and the
-/// song's title is in its title (or its music metadata). Who uploaded it and how its title reads
-/// decide nothing more: its sound does. Words still refuse what the sound can't hear (an
-/// instrumental, karaoke) and lengths far off (another cut, a loop).
+/// Could the upload be the song? Nothing in its title names another version, it is no live
+/// stream, its length is within a quarter of the song's, and the song's title is in its title (or
+/// its music metadata). `search::consider` still takes such an upload only when `judge` does:
+/// a sound check confirms or refuses an upload the words took and never rescues one they refused.
 pub fn plausible(wanted: &Wanted, c: &Candidate) -> bool {
     if another_version(wanted, c) {
         return false;
@@ -215,8 +214,8 @@ pub fn plausible(wanted: &Wanted, c: &Candidate) -> bool {
     !wanted.title.is_empty() && contains_words(&title, &wanted.title)
 }
 
-/// Uploads to look at in turn: those today's words take (best first), then those only their
-/// sound could take, in the search's order.
+/// Uploads to look at in turn: those the words take (best first), then the merely plausible ones
+/// in the search's order, which `search::consider` will not take unless `judge` does.
 pub fn candidates<'a>(wanted: &Wanted, found: &'a [Candidate], strictness: Match) -> Vec<&'a Candidate> {
     let mut list = ranked(wanted, found, strictness);
     let more: Vec<&Candidate> = found

@@ -622,7 +622,6 @@
     S.slskError = e.error || null;
     S.peerSongs = {}; S.peerOrder = []; S.albums = {}; S.albumOrder = [];
     S.onlySoulseek = (e.onlySoulseek || []).slice();
-    S.onlySoulseek.forEach(function (id) { App.noteResultFile(id, (e.results || []).filter(function (row) { return row.kind === 'track' && row.trackId === id; }).map(function (row) { return row.best; })[0]); });
     (e.results || []).forEach(function (row) {
       if (row.kind === 'track') { S.peerSongs[row.trackId] = row; S.peerOrder.push(row.trackId); }
       else if (row.kind === 'album') { S.albums[row.albumId] = row; S.albumOrder.push(row.albumId); }
@@ -767,6 +766,13 @@
     /* the "better than saved" marker goes on the artist line, so badges never squeeze the title */
     return ui.trackRow(shownTrack, { dense: true, showSources: true, index: i + 1, artistEnd: dup ? ui.dupBetter() : '', lazy: ui.lazyRow(i, list.length) });
   }
+  /* the file each of these songs was found as (peer and path of its search row's best copy): the evidence that plays the
+     song the listener picked, the hub checking it against the device's rules; it travels with the row, never the song */
+  function resultFiles(tracks) {
+    var out = {};
+    tracks.forEach(function (t) { var b = S.peerSongs[t.id] && S.peerSongs[t.id].best; if (b && b.peer && b.path) out[t.id] = { peer: b.peer, path: b.path }; });
+    return JSON.stringify(out);
+  }
   /* "Only on Soulseek": songs no catalog knew, built from file tags */
   function soulseekBody() {
     if (!S.slsk) return '';
@@ -777,7 +783,7 @@
     return html`<section class="card disc-card disc-only" aria-labelledby="disc-h-only">
       ${ui.labelRule('only on soulseek', { id: 'disc-h-only' })}
       ${scanLine()}
-      ${only.length ? html`<ol class="tlist tlist--dense" data-ids="${shownOnly.map(function (t) { return t.id; }).join(',')}" aria-label="Only on Soulseek">${shownOnly.map(songRow)}</ol>
+      ${only.length ? html`<ol class="tlist tlist--dense" data-ids="${shownOnly.map(function (t) { return t.id; }).join(',')}" data-result-files="${resultFiles(shownOnly)}" aria-label="Only on Soulseek">${shownOnly.map(songRow)}</ol>
         ${shownOnly.length < only.length ? html`<button class="btn btn--quiet disc-more" data-act="disc-only-all">Show all ${plural(only.length, 'song')}</button>` : ''}`
         : S.done && S.slskStarted && !S.slskError && !S.slskMissing && S.peerOrder.length
           ? html`<p class="disc-note">Every song peers share here is in the catalogs above.</p>` : ''}
