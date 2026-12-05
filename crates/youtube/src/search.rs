@@ -28,6 +28,8 @@ pub const INFO_FOR: Duration = Duration::from_secs(4 * 3600);
 const MUSIC_RESULTS: u32 = 5;
 const VIDEO_RESULTS: u32 = 8;
 const EXTRACT_AT_MOST: usize = 2;
+/// Uploads of one listing extracted in full to fill in what the flat listing lacks.
+const ENRICH_AT_MOST: usize = 3;
 /// Uploads whose sound is checked before one is taken, per search.
 const CHECK_AT_MOST: usize = 2;
 /// Full-album uploads looked at for a song no upload has alone; one is at least this long (s).
@@ -357,12 +359,15 @@ async fn consider(
 /// Search's last gap-filler: the songs a YouTube video search for `query` finds, read and judged as
 /// playback reads and judges uploads (`matching::songs_of`). One flat search, no extraction.
 pub async fn songs(svc: &Service, query: &str) -> Result<Vec<FoundSong>, Problem> {
-    let found = flat(
+    let mut found = flat(
         svc,
         &format!("ytsearch{SONG_SEARCH_RESULTS}:{query}"),
         SONG_SEARCH_RESULTS,
     )
     .await?;
+    // The flat listing has no music metadata: an upload whose title doesn't read as "Artist -
+    // Title" is read from its full extraction, as playback reads it.
+    enrich(svc, &mut found, matching::lacks_facts).await;
     Ok(matching::songs_of(&found))
 }
 
@@ -410,7 +415,7 @@ async fn flat(svc: &Service, url: &str, n: u32) -> Result<Vec<Candidate>, Proble
         .await?;
     let list: Flat = serde_json::from_slice(&out).map_err(|e| Problem::Other(format!("yt-dlp's answer: {e}")))?;
     let music = url.starts_with("https://music.youtube.com/");
-    Ok(list
+    let mut found: Vec<Candidate> = list
         .entries
         .into_iter()
         .filter_map(|e| {
@@ -425,7 +430,28 @@ async fn flat(svc: &Service, url: &str, n: u32) -> Result<Vec<Candidate>, Proble
                 ..Candidate::default()
             })
         })
-        .collect())
+        .collect();
+    // A flat entry may come without its length, which no upload is judged without.
+    enrich(svc, &mut found, |c| c.duration.is_none_or(|d| d == 0)).await;
+    Ok(found)
+}
+
+/// The first few listed uploads that `lacking` names, replaced by their full extraction (length,
+/// music metadata). One that cannot be extracted stays as listed, and is judged as such.
+async fn enrich(svc: &Service, found: &mut [Candidate], lacking: impl Fn(&Candidate) -> bool) {
+    let mut done = 0;
+    for c in found.iter_mut() {
+        if done == ENRICH_AT_MOST {
+            break;
+        }
+        if !lacking(c) {
+            continue;
+        }
+        done += 1;
+        if let Ok(info) = extract(svc, &format!("https://www.youtube.com/watch?v={}", c.id)).await {
+            *c = candidate(&info, c.music);
+        }
+    }
 }
 
 #[derive(Deserialize)]

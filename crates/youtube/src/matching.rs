@@ -329,6 +329,13 @@ pub fn read_upload(
     (!artist.is_empty() && !song.is_empty()).then_some((artist, song, official))
 }
 
+/// Whether the flat listing leaves out what reading the upload as a song needs: its length, or an
+/// artist and title in its title or metadata.
+pub fn lacks_facts(c: &Candidate) -> bool {
+    c.duration.is_none_or(|d| d == 0)
+        || read_upload(&c.title, &c.channel, c.artists.first().map(String::as_str), c.track.as_deref()).is_none()
+}
+
 /// The songs among a video search's uploads, for search's last gap-filler: each upload read as a
 /// song (`read_upload`), or as a fan's "Title - Artist" when the other uploads put its title part
 /// first more often ("mount airy, georgia - clairo" beside "Clairo - mount airy, georgia" and
@@ -587,6 +594,16 @@ mod tests {
         assert!(judge(&wanted, &candidate, Match::Close).is_none());
         candidate.duration = Some(238);
         assert!(judge(&wanted, &candidate, Match::Close).is_none(), "another edit");
+    }
+
+    /// A flat listing leaves out the length and the music metadata: such an upload is extracted
+    /// in full before it is judged, while a listed "Artist - Title" with a length is not.
+    #[test]
+    fn a_flat_listing_without_a_length_or_a_readable_title_is_extracted_in_full() {
+        let mut listed = upload("Clairo - mount airy, georgia", "Clairo", 252);
+        assert!(!lacks_facts(&listed));
+        listed.duration = None;
+        assert!(lacks_facts(&listed));
     }
 
     #[test]

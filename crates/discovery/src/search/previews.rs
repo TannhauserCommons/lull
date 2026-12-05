@@ -33,13 +33,23 @@ impl Previews for Service {
     }
 }
 
-/// The rows that are `track` itself, as references.
+/// How far (s) a catalog row's length may be from the track's: past it, another edit.
+const LENGTH_SLACK_S: u32 = 3;
+
+/// The rows that are `track` itself, as references: the track's id and a length that agrees with
+/// the track's (an id is shared by another edit of the song; a missing length shows nothing).
 pub fn own(track: &Track, rows: Vec<Previewed>, source: &str) -> Option<Reference> {
-    rows.into_iter().find(|r| r.hit.id() == track.id).map(|r| Reference {
-        source: source.to_owned(),
-        id: r.id.to_string(),
-        url: r.url,
-    })
+    let same_length = |row: Option<u32>| match (track.duration.filter(|d| *d > 0), row.filter(|d| *d > 0)) {
+        (Some(want), Some(have)) => want.abs_diff(have) <= LENGTH_SLACK_S,
+        _ => false,
+    };
+    rows.into_iter()
+        .find(|r| r.hit.id() == track.id && same_length(r.hit.duration))
+        .map(|r| Reference {
+            source: source.to_owned(),
+            id: r.id.to_string(),
+            url: r.url,
+        })
 }
 
 #[cfg(test)]
@@ -71,6 +81,25 @@ mod tests {
             reference.map(|r| (r.id, r.url)),
             Some(("1".to_owned(), "https://audio-ssl.itunes.apple.com/2008.m4a".to_owned()))
         );
+    }
+
+    #[test]
+    fn a_catalog_row_of_another_length_is_no_reference_for_the_track() {
+        let body = json!({ "results": [
+            { "wrapperType": "track", "trackId": 1, "trackName": "Love Story", "artistName": "Taylor Swift",
+              "collectionName": "Fearless", "trackTimeMillis": 235_000,
+              "previewUrl": "https://audio-ssl.itunes.apple.com/2008.m4a" }
+        ] });
+        let rows = itunes::previewed(body).unwrap_or_default();
+        let mut track = crate::store::track(rows[0].hit.song());
+        track.duration = Some(214);
+        assert_eq!(
+            own(&track, rows.clone(), "apple"),
+            None,
+            "a 3:34 edit is not the 3:55 one"
+        );
+        track.duration = None;
+        assert_eq!(own(&track, rows, "apple"), None, "no length to agree with");
     }
 
     #[test]
