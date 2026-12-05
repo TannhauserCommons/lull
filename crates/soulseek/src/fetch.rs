@@ -3867,6 +3867,55 @@ mod tests {
             Ok(())
         }
 
+        /// A range request of the song playing, with or without the selected file, is the play
+        /// already running: it joins it and neither restarts nor changes its recording.
+        #[tokio::test]
+        async fn a_later_request_for_the_playing_selection_joins_the_play_with_or_without_the_file() -> Result<()> {
+            let bytes: Vec<u8> = vec![7u8; 300_000];
+            let peer = Peer {
+                per_tick: 32_768,
+                overwrite: false,
+                reported: None,
+                settles: Duration::ZERO,
+            };
+            let fake = Fake::start(HashMap::from([(REMOTE.to_owned(), bytes.clone())]), peer)
+                .await
+                .map_err(|e| Error::internal(e.to_string()))?;
+            let db = lull_core::db::Db::memory()?;
+            db.migrate(&crate::MIGRATIONS)?;
+            let bus = Bus::new();
+            let cache = Cache::new(db.clone(), Services::new(bus.clone()), fake.root.clone(), u64::MAX / 2);
+            let peers = Peers::load(db.clone()).await?;
+            let sources = Sources::new(peers.clone(), Vec::new());
+            let hub = Fetcher::new(
+                fake.slskd.clone(),
+                Arc::new(RwLock::new(fake.layout.clone())),
+                cache.clone(),
+                peers.clone(),
+                sources.clone(),
+                Searches::new(fake.slskd.clone(), bus.clone(), db.clone(), sources),
+                bus.clone(),
+                Current::from(Rules::default()),
+                Arc::new(NoYoutube),
+            );
+            let mut file = shared("peer", REMOTE, bytes.len() as u64, "mp3", Some(320), false);
+            file.length = None;
+            let profile = Rules::default().stream;
+            hub.sources.add(HashMap::from([(track().id, vec![file.clone()])]));
+            hub.sources.mark_exact(&track(), &file.source_ref());
+
+            let first = hub.stream_result(track(), file.source_ref(), &profile).await?;
+            assert!(!first.now().ended(), "the play is still running");
+            let again = hub.stream_result(track(), file.source_ref(), &profile).await?;
+            let bare = hub.stream(track(), None, &profile).await?;
+            assert!(Arc::ptr_eq(&first, &again), "the same selection is the same play");
+            assert!(
+                Arc::ptr_eq(&first, &bare),
+                "a range request without the file is the same play"
+            );
+            Ok(())
+        }
+
         /// The same id is not the same recording: after a restart the hub still plays the pick
         /// for the recording it was accepted for, and none of it for another length of the song.
         #[tokio::test]

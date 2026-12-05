@@ -333,7 +333,13 @@ pub fn read_upload(
 /// artist and title in its title or metadata.
 pub fn lacks_facts(c: &Candidate) -> bool {
     c.duration.is_none_or(|d| d == 0)
-        || read_upload(&c.title, &c.channel, c.artists.first().map(String::as_str), c.track.as_deref()).is_none()
+        || read_upload(
+            &c.title,
+            &c.channel,
+            c.artists.first().map(String::as_str),
+            c.track.as_deref(),
+        )
+        .is_none()
 }
 
 /// The songs among a video search's uploads, for search's last gap-filler: each upload read as a
