@@ -87,7 +87,7 @@ fn flac(title: &str) -> String {
 }
 
 fn low_path(title: &str) -> String {
-    format!("Music\\Rips\\Album\\01 - {title}.mp3")
+    format!("Music\\Artist\\Rips\\01 - {title}.mp3")
 }
 
 /// A peer's own bytes for a path: different peers' files differ, as they do.
@@ -223,11 +223,21 @@ fn low_copy(title: &str) -> Source {
     }
 }
 
+/// A peer's copy as the song's own search reported it, so that picking it is a pick of a known copy.
+fn found_copy(title: &str, user: &str, path: &str) -> Source {
+    Source {
+        user: user.into(),
+        path: path.into(),
+        size: size_of(user) as u64,
+        ..low_copy(title)
+    }
+}
+
 /// Another lesser copy ("lowogg", OGG 128), for a preset that streams OGG.
 fn low_ogg(title: &str) -> Source {
     let mut s = low_copy(title);
     s.user = "lowogg".into();
-    s.path = format!("Music\\Rips\\Album\\01 - {title}.ogg");
+    s.path = format!("Music\\Artist\\Rips\\01 - {title}.ogg");
     s.ext = "ogg".into();
     s.facts.format = "OGG 128".into();
     s.facts.codec = "OGG".into();
@@ -839,6 +849,8 @@ async fn r19_a_pick_that_queues_is_waited_for() -> Result<()> {
         )],
     )
     .await?;
+    let known = found_copy("Song", "patient", &mp3("Song"));
+    h.fetcher.sources.add(HashMap::from([(track("Song").id, vec![known])]));
     let f = h
         .fetcher
         .play(track("Song"), Some(the("patient", &mp3("Song"))))

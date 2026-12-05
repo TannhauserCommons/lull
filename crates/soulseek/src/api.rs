@@ -96,7 +96,7 @@ async fn sources(
     let mut searching = svc.searches.searching_for(&track);
     // Copies other searches came across (an album's folder, another query) don't stand for a
     // search for the song: live, two soundtrack folders' copies kept six more peers' unseen.
-    if !svc.sources.searched(&track.id) && !searching && svc.online.load(Ordering::Relaxed) {
+    if !svc.sources.searched(&track) && !searching && svc.online.load(Ordering::Relaxed) {
         let (searches, track) = (svc.searches.clone(), track.clone());
         tokio::spawn(async move {
             if let Err(e) = searches.resolve(&track).await {
@@ -186,6 +186,8 @@ async fn youtube_row(svc: &Service, track: &Track, rules: &crate::rules::Rules) 
 struct Pick {
     peer: Option<String>,
     path: Option<String>,
+    result: Option<bool>,
+    video: Option<String>,
 }
 
 async fn stream(
@@ -196,12 +198,50 @@ async fn stream(
     headers: HeaderMap,
 ) -> Result<Response> {
     let track = svc.track(&TrackId(id)).await?;
-    let pick = match (pick.peer, pick.path) {
-        (Some(peer), Some(path)) => Some(known_source(&svc, &track, peer, path, &profile).await?),
-        (None, None) => None,
-        _ => return Err(Error::BadRequest("peer and path go together".into())),
+    let result_pick = pick.result.unwrap_or(false);
+    let pick = match (pick.peer, pick.path, pick.video, result_pick) {
+        (None, None, Some(video), true) => Some(
+            svc.fetcher
+                .youtube
+                .find_result(
+                    &track,
+                    &video,
+                    Want::Stream {
+                        max_kbps: profile.max_kbps,
+                    },
+                )
+                .await?
+                .ok_or_else(|| Error::NotFound("The selected upload no longer matches this search result".into()))?
+                .source,
+        ),
+        (Some(peer), Some(path), None, true) => {
+            let wanted = SourceRef {
+                user: peer,
+                path,
+                size: 0,
+            };
+            Some(
+                svc.sources
+                    .get_for_result(&track, &wanted)
+                    .ok_or_else(|| {
+                        Error::NotFound("The selected search result is no longer available; search again".into())
+                    })?
+                    .source_ref(),
+            )
+        }
+        (Some(peer), Some(path), None, false) => Some(known_source(&svc, &track, peer, path, &profile).await?),
+        (None, None, None, false) => None,
+        _ => {
+            return Err(Error::BadRequest(
+                "peer and path go together with a selected result".into(),
+            ));
+        }
     };
-    let fetch = svc.fetcher.stream(track, pick, &profile).await?;
+    let fetch = match (pick, result_pick) {
+        (Some(pick), true) => svc.fetcher.stream_result(track, pick, &profile).await?,
+        (pick, false) => svc.fetcher.stream(track, pick, &profile).await?,
+        (None, true) => return Err(Error::BadRequest("a result needs a source".into())),
+    };
     crate::stream::serve(fetch, &headers).await
 }
 

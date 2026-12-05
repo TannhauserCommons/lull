@@ -758,13 +758,13 @@
     if (!names.length) return '';
     return html`<p class="disc-note" title="${keys.map(function (k) { return (CATALOG[k] || k) + ': ' + e[k]; }).join('\n')}">${names.join(' and ')} didn't answer, so ${names.length > 1 ? 'their' : 'its'} results are missing.</p>`;
   }
-  function songRow(t, i, list) {
+  function songRow(t, i, list, fromPeerResult) {
     var row = S.peerSongs[t.id], saved = App.isSaved(t.id);
     var dup = row && row.dup === 'better' && !slskDown() ? 'better' : null;
     /* a Soulseek row carries its peer count ("N sources") and, for a song not saved, the best file's format */
     var shownTrack = row ? Object.assign({}, t, { sources: row.sources }, !saved && row.best ? { format: row.best.format } : {}) : t;
     /* the "better than saved" marker goes on the artist line, so badges never squeeze the title */
-    return ui.trackRow(shownTrack, { dense: true, showSources: true, index: i + 1, artistEnd: dup ? ui.dupBetter() : '', lazy: ui.lazyRow(i, list.length) });
+    return ui.trackRow(shownTrack, { dense: true, showSources: true, index: i + 1, artistEnd: dup ? ui.dupBetter() : '', resultSource: fromPeerResult && row && row.best, lazy: ui.lazyRow(i, list.length) });
   }
   /* "Only on Soulseek": songs no catalog knew, built from file tags */
   function soulseekBody() {
@@ -776,7 +776,7 @@
     return html`<section class="card disc-card disc-only" aria-labelledby="disc-h-only">
       ${ui.labelRule('only on soulseek', { id: 'disc-h-only' })}
       ${scanLine()}
-      ${only.length ? html`<ol class="tlist tlist--dense" data-ids="${shownOnly.map(function (t) { return t.id; }).join(',')}" aria-label="Only on Soulseek">${shownOnly.map(songRow)}</ol>
+      ${only.length ? html`<ol class="tlist tlist--dense" data-ids="${shownOnly.map(function (t) { return t.id; }).join(',')}" aria-label="Only on Soulseek">${shownOnly.map(function (t, i, list) { return songRow(t, i, list, true); })}</ol>
         ${shownOnly.length < only.length ? html`<button class="btn btn--quiet disc-more" data-act="disc-only-all">Show all ${plural(only.length, 'song')}</button>` : ''}`
         : S.done && S.slskStarted && !S.slskError && !S.slskMissing && S.peerOrder.length
           ? html`<p class="disc-note">Every song peers share here is in the catalogs above.</p>` : ''}

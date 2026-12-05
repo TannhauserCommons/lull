@@ -428,7 +428,7 @@ impl Searches {
     /// ran meanwhile, such as the player's beside YouTube's lookup), whose copies are known.
     pub async fn resolve_again_since(&self, track: &Track, lane: Lane, since: Instant) -> Result<()> {
         self.turn(lane).await;
-        if self.sources.searched_since(&track.id, since) {
+        if self.sources.searched_since(track, since) {
             return Ok(());
         }
         self.search_song(track, lane).await
@@ -520,7 +520,7 @@ impl Searches {
         let mut found: HashMap<TrackId, Vec<Source>> = merged.songs.drain().map(|(id, s)| (id, s.sources)).collect();
         found.entry(track.id.clone()).or_default().extend(matching);
         self.sources.add(found);
-        self.sources.mark_searched(&track.id);
+        self.sources.mark_searched(track);
         Ok(n)
     }
 
@@ -767,6 +767,7 @@ impl Searches {
         .collect();
 
         let mut entities = Entities::default();
+        let mut exact_candidates = Vec::new();
         let mut out = Vec::with_capacity(rows.len() + albums.len());
         for (same, best) in rows {
             // A saved copy under any folder's id is this song saved.
@@ -774,6 +775,9 @@ impl Searches {
             let mut song = same.song;
             song.track.file = Some(best.source.facts.clone());
             let dup = saved_copy.map(|t| dup_kind(&best.source.facts, t.file.as_ref()));
+            if !saved.contains_key(&song.track.id) {
+                exact_candidates.push((song.track.clone(), best.source.clone()));
+            }
             out.push(Row::Track {
                 track_id: song.track.id.clone(),
                 sources: song.sources.len(),
@@ -802,7 +806,39 @@ impl Searches {
             entities.albums.insert(a.album.id.clone(), a.album);
         }
         let unsaved: Vec<Track> = entities.tracks.values().filter(|t| !t.saved).cloned().collect();
-        let recorded = self.db.call(move |c| record(c, unsaved)).await?;
+        let (recorded, exact) = self
+            .db
+            .call(move |c| {
+                let recorded = record(c, unsaved)?;
+                let mut exact = Vec::new();
+                for (track, source) in exact_candidates {
+                    let Some(found) = files::song(&source.path) else {
+                        continue;
+                    };
+                    let Some(actual) = recorded.iter().find(|t| t.id == track.id) else {
+                        continue;
+                    };
+                    if actual.artist != track.artist
+                        || actual.title != track.title
+                        || actual.album != track.album
+                        || actual.duration != track.duration
+                        || !Wanted::of(actual).matches_provider_item(
+                            &found.artist,
+                            &found.title,
+                            source.length,
+                            &source.path,
+                        )
+                    {
+                        continue;
+                    }
+                    exact.push((actual.clone(), source.source_ref()));
+                }
+                Ok((recorded, exact))
+            })
+            .await?;
+        for (track, reference) in exact {
+            self.sources.mark_exact(&track, &reference);
+        }
         for t in recorded {
             entities.tracks.insert(t.id.clone(), t);
         }

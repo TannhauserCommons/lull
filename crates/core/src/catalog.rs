@@ -132,6 +132,18 @@ pub const MIGRATIONS: Migrations = Migrations {
                    AND NOT EXISTS (SELECT 1 FROM catalog_pictured_news WHERE kind = 'artist' AND id = a);
         END;
     "#,
+        r#"
+        CREATE TABLE catalog_provider_items (
+            track_id TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            artist TEXT NOT NULL,
+            title TEXT NOT NULL,
+            album TEXT NOT NULL,
+            duration INTEGER,
+            PRIMARY KEY (track_id, provider, item_id)
+        );
+    "#,
     ],
 };
 
@@ -547,6 +559,37 @@ mod tests {
     use super::*;
     use crate::db::Db;
     use crate::ids::ArtistId;
+
+    #[tokio::test]
+    async fn provider_item_remains_bound_to_the_exact_track_facts() -> Result<()> {
+        let db = Db::memory()?;
+        db.migrate(&MIGRATIONS)?;
+        let track = Track {
+            id: TrackId::of("Clairo", "", "mount airy, georgia"),
+            title: "mount airy, georgia".into(),
+            artist_id: ArtistId::of("Clairo"),
+            artist: "Clairo".into(),
+            album_id: AlbumId::of("Clairo", ""),
+            album: String::new(),
+            year: None,
+            no: None,
+            disc: None,
+            duration: Some(252),
+            tags: Vec::new(),
+            saved: false,
+            file: None,
+        };
+        db.call(move |conn| {
+            remember_provider_item(conn, &track, "youtube", "ZjYjrTh-5nI")?;
+            assert_eq!(provider_items(conn, &track, "youtube")?, vec!["ZjYjrTh-5nI"]);
+            assert!(provider_items(conn, &track, "soulseek")?.is_empty());
+            let mut edit = track;
+            edit.duration = Some(238);
+            assert!(provider_items(conn, &edit, "youtube")?.is_empty());
+            Ok(())
+        })
+        .await
+    }
 
     #[tokio::test]
     async fn finds_a_track_by_its_album() -> Result<()> {

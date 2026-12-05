@@ -256,6 +256,8 @@ pub struct Fetch {
     /// The copy the listener picked to start this fetch: asking for the song with that pick
     /// again (the player reopening it after a fallback) is this fetch, whichever peer sends now.
     picked_copy: std::sync::OnceLock<SourceRef>,
+    /// The selected result, rather than matching names, authorized the picked source.
+    result_pick: AtomicBool,
     /// An upgrade's bar: it fetches only a copy better than the one the player has.
     bar: Option<Bar>,
     /// What it was started for beside the player's fetch, if it was: fixed when it starts, so
@@ -572,6 +574,11 @@ impl Fetcher {
             first_choice(&copies, profile, track.duration).map(|r| r.source.source_ref())
         };
         Self::of_song(&self.live, &key.0).into_iter().find(|f| {
+            if f.result_pick.load(Ordering::Relaxed)
+                || lull_core::catalog::recording_key(&f.track) != lull_core::catalog::recording_key(track)
+            {
+                return false;
+            }
             let p = f.now();
             let Some(s) = p.source.as_ref().filter(|_| f.profile != *profile && !p.ended()) else {
                 return false;
@@ -625,15 +632,27 @@ impl Fetcher {
     /// opening streams by.
     pub async fn stream(&self, track: Track, pick: Option<SourceRef>, profile: &StreamProfile) -> Result<Arc<Fetch>> {
         let _turn = self.opening.lock().await;
-        self.open(track, pick, profile).await
+        self.open(track, pick, profile, false).await
     }
 
-    async fn open(&self, track: Track, pick: Option<SourceRef>, profile: &StreamProfile) -> Result<Arc<Fetch>> {
+    pub async fn stream_result(&self, track: Track, pick: SourceRef, profile: &StreamProfile) -> Result<Arc<Fetch>> {
+        let _turn = self.opening.lock().await;
+        self.open(track, Some(pick), profile, true).await
+    }
+
+    async fn open(
+        &self,
+        track: Track,
+        pick: Option<SourceRef>,
+        profile: &StreamProfile,
+        result_pick: bool,
+    ) -> Result<Arc<Fetch>> {
         let rules = self.rules.get().with_stream(profile);
         let mode = rules.youtube.mode;
         let key: Key = (track.id.clone(), profile.clone());
         // The listener picked the better copy already on its way: that fetch plays.
-        if let Some(copy) = &pick
+        if !result_pick
+            && let Some(copy) = &pick
             && self.upgrade_of(&key, copy).is_some()
         {
             let f = self.adopt(&track.id, profile, copy, true)?;
@@ -641,6 +660,13 @@ impl Fetcher {
             return Ok(f);
         }
         let live = match self.live(&key) {
+            Some(f)
+                if f.result_pick.load(Ordering::Relaxed) != result_pick
+                    || lull_core::catalog::recording_key(&f.track) != lull_core::catalog::recording_key(&track) =>
+            {
+                self.let_go(&key, &f);
+                None
+            }
             Some(f) if pick.is_none() && self.superseded(&f).await? => {
                 self.forget(&f);
                 None
@@ -686,7 +712,7 @@ impl Fetcher {
         }
         // Another preset's fetch of the song, on the copy this device picked or one that suits
         // its preset: it plays here too, so the copy crosses the network once.
-        if let Some(f) = self.joinable_elsewhere(&track, &key, pick.as_ref()) {
+        if !result_pick && let Some(f) = self.joinable_elsewhere(&track, &key, pick.as_ref()) {
             if let Ok(mut live) = self.live.lock() {
                 live.insert(key, f.clone());
             }
@@ -696,7 +722,10 @@ impl Fetcher {
             return Ok(f);
         }
         let cached = match &pick {
-            Some(copy) => self.cache.finished(&track.id, copy).await?,
+            Some(copy) => match self.cache.finished(&track.id, copy).await? {
+                Some(entry) if result_pick || self.cache.certified(&track, copy).await? => Some(entry),
+                _ => None,
+            },
             None => self.best_cached(&track, Purpose::Stream, &rules).await?,
         }
         .filter(|e| mode != Mode::Off || !youtube::is_youtube(&e.source));
@@ -708,6 +737,10 @@ impl Fetcher {
                 let playing = entry.source.clone();
                 let f = self.cached(track.clone(), entry, profile).await?;
                 f.picked.store(pick.is_some(), Ordering::Relaxed);
+                f.result_pick.store(result_pick, Ordering::Relaxed);
+                if let Some(pick) = &pick {
+                    let _ = f.picked_copy.set(pick.clone());
+                }
                 want(&f, |w| w.streaming = true);
                 self.bus.publish("stream", self.player_event(&f, &f.now()));
                 if on_youtube && mode == Mode::StartFast {
@@ -716,7 +749,15 @@ impl Fetcher {
                 self.better_later(&f);
                 return Ok(f);
             }
-            None => self.start(track, pick, Purpose::Stream, Want::default(), Slot::Live, profile),
+            None => self.start(
+                track,
+                pick,
+                Purpose::Stream,
+                Want::default(),
+                Slot::Live,
+                profile,
+                result_pick,
+            ),
         };
         want(&f, |w| w.streaming = true);
         Ok(f)
@@ -841,7 +882,7 @@ impl Fetcher {
         }
         let known = self.sources.ordered(&f.track, &rules, Purpose::Stream);
         let worth = !policy::better(&rules.stream, self.sources.preferred(), known, &bar, duration).is_empty();
-        if worth || (p.below && !self.sources.searched_since(&f.track.id, f.opened)) {
+        if worth || (p.below && !self.sources.searched_since(&f.track, f.opened)) {
             // One race per play (ADR-0018): it runs once, and the song stays on its copy after.
             f.raced.store(true, Ordering::Relaxed);
             if let Some(u) = self.start_upgrade(
@@ -1064,6 +1105,16 @@ impl Fetcher {
     pub async fn best_cached(&self, track: &Track, purpose: Purpose, rules: &Rules) -> Result<Option<Entry>> {
         let duration = track.duration;
         let mut entries = self.cache.complete(&track.id).await?;
+        let mut validated = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if self.sources.get(track, &entry.source).is_some() {
+                self.cache.certify(track, &entry.source).await?;
+            }
+            if self.cache.certified(track, &entry.source).await? {
+                validated.push(entry);
+            }
+        }
+        entries = validated;
         entries.retain(|e| rules.youtube.mode != Mode::Off || !youtube::is_youtube(&e.source));
         let known = |e: &Entry| {
             self.sources
@@ -1130,7 +1181,7 @@ impl Fetcher {
             prefetch: true,
             ..Want::default()
         };
-        self.start(track, None, Purpose::Stream, listed, Slot::Live, profile)
+        self.start(track, None, Purpose::Stream, listed, Slot::Live, profile, false)
     }
 
     /// Whether the song has a fetch for a device of `profile` (live, an upgrade, or another
@@ -1204,8 +1255,8 @@ impl Fetcher {
         let f = match running {
             Some(f) => f,
             None => match self.cache.finished(&track.id, &source).await? {
-                Some(e) => return Ok(e.path),
-                None => self.start_save(track.clone(), source.clone()),
+                Some(e) if self.cache.certified(&track, &source).await? => return Ok(e.path),
+                _ => self.start_save(track.clone(), source.clone()),
             },
         };
         let (path, got) = self.wait_saving(&f).await?;
@@ -1225,7 +1276,15 @@ impl Fetcher {
             Some(f) => (Slot::Upgrade, f.profile.clone()),
             None => (Slot::Live, self.rules.get().stream),
         };
-        self.start(track, Some(source), Purpose::Save, Want::default(), slot, &profile)
+        self.start(
+            track,
+            Some(source),
+            Purpose::Save,
+            Want::default(),
+            slot,
+            &profile,
+            false,
+        )
     }
 
     /// Holds the fetch for a save until it ends: its file and the copy it came from.
@@ -1317,7 +1376,15 @@ impl Fetcher {
         let track: Track =
             serde_json::from_value(row["track"].clone()).map_err(|e| Error::internal(format!("transfer row: {e}")))?;
         Ok(self
-            .start(track, None, Purpose::Stream, Want::default(), Slot::Live, profile)
+            .start(
+                track,
+                None,
+                Purpose::Stream,
+                Want::default(),
+                Slot::Live,
+                profile,
+                false,
+            )
             .job_id
             .clone())
     }
@@ -1426,6 +1493,7 @@ impl Fetcher {
             on_youtube: AtomicBool::new(false),
             picked: AtomicBool::new(false),
             picked_copy: std::sync::OnceLock::new(),
+            result_pick: AtomicBool::new(false),
             bar,
             beside,
             racing: AtomicBool::new(beside == Some(Beside::Racer)),
@@ -1481,8 +1549,10 @@ impl Fetcher {
         wanted: Want,
         slot: Slot,
         profile: &StreamProfile,
+        result_pick: bool,
     ) -> Arc<Fetch> {
         let f = self.new_fetch(track, purpose, Progress::new(Status::Finding), wanted, slot, profile);
+        f.result_pick.store(result_pick, Ordering::Relaxed);
         f.picked
             .store(pick.is_some() && purpose == Purpose::Stream, Ordering::Relaxed);
         if let Some(p) = &pick {
@@ -1881,7 +1951,7 @@ impl Fetcher {
     /// search the fallback or the upgrade would make after it (they take its copies, or join it
     /// while it runs). Not when copies are known or the song was searched since `f` began.
     fn search_beside(&self, f: &Fetch) {
-        if self.sources.known(&f.track) || self.sources.searched_since(&f.track.id, f.opened) {
+        if self.sources.known(&f.track) || self.sources.searched_since(&f.track, f.opened) {
             return;
         }
         let (searches, track) = (self.searches.clone(), f.track.clone());
@@ -2012,7 +2082,13 @@ impl Fetcher {
             () = stopped(stop) => return Err(Stop::Cancelled),
         };
         match found {
-            Ok(Some(found)) => Ok(found.source),
+            Ok(Some(found)) => {
+                self.cache
+                    .certify(&f.track, &found.source)
+                    .await
+                    .map_err(|e| Stop::Failed(reason(&e)))?;
+                Ok(found.source)
+            }
             Ok(None) => Err(Stop::Failed("no YouTube upload matches this song".into())),
             Err(e) => Err(Stop::Failed(reason(&e))),
         }
@@ -2035,6 +2111,26 @@ impl Fetcher {
         let (Some(copy), Some(source)) = (youtube::Copy::of(copy_ref), bare_source(copy_ref, f.track.duration)) else {
             return Err(Stop::Failed(format!("{} is not a YouTube copy", copy_ref.path)));
         };
+        let selected_result = f.result_pick.load(Ordering::Relaxed) && f.picked_copy.get() == Some(copy_ref);
+        if !selected_result && !self.cache.certified(&f.track, copy_ref).await.map_err(failed)? {
+            let found = self
+                .youtube
+                .find(
+                    &f.track,
+                    YoutubeWant::Stream {
+                        max_kbps: f.profile.max_kbps,
+                    },
+                )
+                .await
+                .map_err(failed)?;
+            let same = found
+                .and_then(|found| youtube::Copy::of(&found.source))
+                .is_some_and(|found| found.video == copy.video && found.section == copy.section);
+            if !same {
+                return Err(Stop::Failed("the selected YouTube copy has no recording match".into()));
+            }
+            self.cache.certify(&f.track, copy_ref).await.map_err(failed)?;
+        }
         let attempt = f.now().attempt + 1;
         let below = !policy::passes(&f.profile, &source, f.track.duration);
         let begin = |p: &mut Progress| {
@@ -2189,15 +2285,18 @@ impl Fetcher {
     /// and the player took the refusal for a copy it couldn't play.
     pub async fn picked(&self, track: &Track, wanted: &SourceRef) -> Result<Option<SourceRef>> {
         if let Some(s) = self.sources.get(track, wanted) {
+            self.cache.certify(track, &s.source_ref()).await?;
             return Ok(Some(s.source_ref()));
         }
-        Ok(self
-            .cache
-            .complete(&track.id)
-            .await?
-            .into_iter()
-            .find(|e| e.source.user == wanted.user && e.source.path == wanted.path)
-            .map(|e| e.source))
+        for entry in self.cache.complete(&track.id).await? {
+            if entry.source.user == wanted.user
+                && entry.source.path == wanted.path
+                && self.cache.certified(track, &entry.source).await?
+            {
+                return Ok(Some(entry.source));
+            }
+        }
+        Ok(None)
     }
 
     /// The copy the song's live fetch for a device of `profile` has now.
@@ -2313,6 +2412,12 @@ impl Fetcher {
             };
             // A copy of YouTube's (the better copy the policy named, or the listener's choice
             // when asked) downloads as YouTube's always do; failing, the next copy is tried.
+            if !youtube::is_youtube(&next.source_ref()) {
+                self.cache
+                    .certify(&f.track, &next.source_ref())
+                    .await
+                    .map_err(|e| Stop::Failed(reason(&e)))?;
+            }
             let got = if youtube::is_youtube(&next.source_ref()) {
                 match self.youtube_attempt(f, &next.source_ref(), true, &mut stop).await {
                     Err(Stop::Failed(why)) => Err(Ok(Skip::Unavailable(why))),
@@ -2384,11 +2489,29 @@ impl Fetcher {
         stop: &mut watch::Receiver<bool>,
     ) -> Result<Source, Stop> {
         if let Some(pick) = pick.filter(|p| !tried.contains(p)) {
-            return self
-                .sources
-                .get(&f.track, pick)
-                .or_else(|| bare_source(pick, f.track.duration))
-                .ok_or_else(|| Stop::Failed(format!("{} is not audio lull can play", pick.path)));
+            let independently_matched = self.sources.get(&f.track, pick);
+            if let Some(source) = independently_matched.as_ref() {
+                self.cache
+                    .certify(&f.track, &source.source_ref())
+                    .await
+                    .map_err(|e| Stop::Failed(reason(&e)))?;
+                return Ok(source.clone());
+            }
+            if f.result_pick.load(Ordering::Relaxed)
+                && let Some(source) = self.sources.get_for_result(&f.track, pick)
+            {
+                return Ok(source);
+            }
+            if self
+                .cache
+                .certified(&f.track, pick)
+                .await
+                .map_err(|e| Stop::Failed(reason(&e)))?
+            {
+                return bare_source(pick, f.track.duration)
+                    .ok_or_else(|| Stop::Failed(format!("{} is not audio lull can play", pick.path)));
+            }
+            return Err(Stop::Failed("the selected copy has no recording match".into()));
         }
         let rules = self.rules_of(f);
         let mut searches = 0;
@@ -2400,7 +2523,7 @@ impl Fetcher {
             }
             if copies.is_empty() && skipped.none() && tried.is_empty() && searches == 0 {
                 // One beside YouTube's lookup that ended since the fetch began is its search.
-                if !self.sources.searched_since(&f.track.id, f.opened) {
+                if !self.sources.searched_since(&f.track, f.opened) {
                     self.find(f, stop).await?;
                 }
                 searches += 1;
@@ -3553,6 +3676,13 @@ mod tests {
             }
         }
 
+        /// The copy as the song's own search found it: a pick is played only when matching knows it.
+        fn found_by_search(fetcher: &Fetcher, pick: &SourceRef) {
+            fetcher
+                .sources
+                .add(HashMap::from([(track().id, vec![super::copy_of(pick, "mp3")])]));
+        }
+
         fn shared(user: &str, path: &str, size: u64, ext: &str, kbps: Option<u32>, lossless: bool) -> Source {
             Source {
                 user: user.into(),
@@ -3852,7 +3982,7 @@ mod tests {
             .await?;
             let known = shared("peer", REMOTE, bytes.len() as u64, "mp3", Some(320), false);
             fetcher.sources.add(HashMap::from([(track().id, vec![known])]));
-            fetcher.sources.mark_searched(&track().id);
+            fetcher.sources.mark_searched(&track());
 
             let opened = fetcher.play(track(), None).await?;
             let (chunk, took) = first_bytes(&opened).await?;
@@ -3924,7 +4054,7 @@ mod tests {
             .await?;
             let known = shared("peer", REMOTE, bytes.len() as u64, "mp3", Some(320), false);
             fetcher.sources.add(HashMap::from([(track().id, vec![known])]));
-            fetcher.sources.mark_searched(&track().id);
+            fetcher.sources.mark_searched(&track());
             let mut rx = fetcher.bus.subscribe();
 
             let (a, b) = tokio::join!(fetcher.play(track(), None), fetcher.play(track(), None));
@@ -4074,7 +4204,7 @@ mod tests {
                 .await?;
                 let known = shared("peer", REMOTE, bytes.len() as u64, "mp3", Some(320), false);
                 fetcher.sources.add(HashMap::from([(track().id, vec![known])]));
-                fetcher.sources.mark_searched(&track().id);
+                fetcher.sources.mark_searched(&track());
 
                 let opened = fetcher.play(track(), None).await?;
                 let (chunk, _) = first_bytes(&opened).await?;
@@ -4174,7 +4304,7 @@ mod tests {
             .await?;
             let known = shared("peer", REMOTE, bytes.len() as u64, "mp3", Some(144), false);
             fetcher.sources.add(HashMap::from([(track().id, vec![known])]));
-            fetcher.sources.mark_searched(&track().id);
+            fetcher.sources.mark_searched(&track());
             let yt = fetcher.play(track(), None).await?;
             let (chunk, _) = first_bytes(&yt).await?;
             assert!(chunk.iter().all(|b| *b == 7), "YouTube's copy plays");
@@ -4208,7 +4338,7 @@ mod tests {
             .await?;
             let flac = shared("peer", FLAC, bytes.len() as u64, "flac", None, true);
             fetcher.sources.add(HashMap::from([(track().id, vec![flac])]));
-            fetcher.sources.mark_searched(&track().id);
+            fetcher.sources.mark_searched(&track());
 
             let opened = fetcher.play(track(), None).await?;
             let (chunk, _) = first_bytes(&opened).await?;
@@ -4238,7 +4368,7 @@ mod tests {
             .await?;
             let flac = shared("peer", FLAC, bytes.len() as u64, "flac", None, true);
             fetcher.sources.add(HashMap::from([(track().id, vec![flac])]));
-            fetcher.sources.mark_searched(&track().id);
+            fetcher.sources.mark_searched(&track());
 
             let opened = fetcher.play(track(), None).await?;
             let (chunk, _) = first_bytes(&opened).await?;
@@ -4325,7 +4455,7 @@ mod tests {
             fetcher
                 .sources
                 .add(HashMap::from([(track().id, vec![flac.clone(), mp3.clone()])]));
-            fetcher.sources.mark_searched(&track().id);
+            fetcher.sources.mark_searched(&track());
             Ok((fake, fetcher, flac, mp3))
         }
 
@@ -4440,7 +4570,7 @@ mod tests {
             fast.upload_speed = 8_000_000;
             let other = shared("peer", REMOTE, right.len() as u64, "mp3", Some(320), false);
             fetcher.sources.add(HashMap::from([(track().id, vec![fast, other])]));
-            fetcher.sources.mark_searched(&track().id);
+            fetcher.sources.mark_searched(&track());
 
             let yt = fetcher.play(track(), None).await?;
             let (chunk, _) = first_bytes(&yt).await?;
@@ -4522,7 +4652,7 @@ mod tests {
         async fn a_copy_below_the_minimum_searches_again_for_a_better_one() -> Result<()> {
             // Before, a copy below the minimum was only ever upgraded to a better copy already
             // known, so with none known it never was.
-            const LOW: &str = "Music\\Rips\\Album\\01 - Song.mp3";
+            const LOW: &str = "Music\\Artist\\Rips\\01 - Song.mp3";
             let bytes: Vec<u8> = vec![5u8; 200_000];
             let mut rules = Rules::default();
             rules.stream.minimum.kbps = 320;
@@ -4577,7 +4707,7 @@ mod tests {
             .await?;
             let known = shared("peer", REMOTE, bytes.len() as u64, "mp3", Some(320), false);
             fetcher.sources.add(HashMap::from([(track().id, vec![known])]));
-            fetcher.sources.mark_searched(&track().id);
+            fetcher.sources.mark_searched(&track());
             let opened = fetcher.play(track(), None).await?;
             let (chunk, took) = first_bytes(&opened).await?;
             println!(
@@ -4683,6 +4813,7 @@ mod tests {
                 path: REMOTE.into(),
                 size: 50_000,
             };
+            found_by_search(&fetcher, &pick);
             let done = fetcher.play(track(), Some(pick)).await?;
             assert_eq!(ended(&done).await?.status, Status::Done);
             let answer = fetcher
@@ -4742,6 +4873,7 @@ mod tests {
                 path: REMOTE.into(),
                 size: bytes.len() as u64,
             };
+            found_by_search(&fetcher, &pick);
             let f = fetcher.play(track(), Some(pick)).await?;
             let p = ended(&f).await?;
             assert_eq!(p.status, Status::Done, "the fetch failed: {:?}", p.error);
@@ -4768,6 +4900,7 @@ mod tests {
                 path: REMOTE.into(),
                 size: bytes.len() as u64,
             };
+            found_by_search(&fetcher, &pick);
             let f = fetcher.play(track(), Some(pick)).await?;
             // The player's request from the start, read while the transfer runs, finishes and
             // the file moves under it.

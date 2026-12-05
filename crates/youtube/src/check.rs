@@ -1240,4 +1240,37 @@ pub(crate) mod tests {
             Verdict::Unchecked
         );
     }
+    /// A match accepted for one version of a song is not the answer for another version that
+    /// shares its id: the same artist, album and title with another length is another recording.
+    #[tokio::test]
+    async fn a_remembered_match_is_not_reused_for_another_length_of_the_same_id()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use crate::search::{Matched, remember, remembered};
+        use lull_core::youtube::Match;
+        let (svc, data) = service("remembered-length").await?;
+        let studio = Track {
+            duration: Some(252),
+            ..song()
+        };
+        let edit = Track {
+            duration: Some(238),
+            ..song()
+        };
+        let matched = Matched {
+            video: "ZjYjrTh-5nI".into(),
+            official: true,
+            section: None,
+        };
+        remember(&svc, &studio, Match::Close, Some(&matched)).await?;
+        let same = remembered(&svc, &studio, Match::Close).await?;
+        assert_eq!(same.flatten().map(|m| m.video), Some("ZjYjrTh-5nI".to_owned()));
+        assert!(remembered(&svc, &edit, Match::Close).await?.is_none());
+        let unknown = Track {
+            duration: None,
+            ..song()
+        };
+        assert!(remembered(&svc, &unknown, Match::Close).await?.is_none());
+        let _ = std::fs::remove_dir_all(data);
+        Ok(())
+    }
 }
