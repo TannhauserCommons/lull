@@ -109,14 +109,19 @@ async fn sources(
         Purpose::Stream => youtube_row(&svc, &track, &rules).await,
         Purpose::Save => YoutubeRow::Off,
     };
+    let failed = matches!(youtube, YoutubeRow::Failed);
     let (youtube, finding) = match youtube {
-        YoutubeRow::Off => (Value::Null, false),
+        YoutubeRow::Off | YoutubeRow::Failed => (Value::Null, false),
         YoutubeRow::Finding => (Value::Null, true),
         YoutubeRow::Found(row) => (row, false),
     };
     let done = !searching && !finding;
-    // The hub's sentence for an empty answer: the web words no fact of its own.
-    let why = (done && ranked.is_empty() && youtube.is_null()).then(|| no_copy(&svc, &track));
+    // The hub's sentence for an empty answer: the web words no fact of its own. A lookup that
+    // failed is no answer that nothing matches, so it is said apart from "no confirmed copy".
+    let why = (done && ranked.is_empty() && youtube.is_null()).then(|| match failed {
+        true => "YouTube couldn't be checked just now, so its copy may exist.".to_owned(),
+        false => no_copy(&svc, &track),
+    });
     Ok(Json(
         json!({ "sources": ranked, "youtube": youtube, "done": done, "why": why }),
     ))
@@ -140,6 +145,8 @@ const YOUTUBE_WAIT: Duration = Duration::from_millis(400);
 enum YoutubeRow {
     /// YouTube is off, or nothing matches.
     Off,
+    /// The lookup itself failed: what it would have found is not known.
+    Failed,
     Finding,
     Found(Value),
 }
@@ -178,7 +185,8 @@ async fn youtube_row(svc: &Service, track: &Track, rules: &crate::rules::Rules) 
             })),
             None => YoutubeRow::Off,
         },
-        Ok(_) => YoutubeRow::Off,
+        Ok(Ok(Ok(None))) => YoutubeRow::Off,
+        Ok(_) => YoutubeRow::Failed,
     }
 }
 
@@ -198,20 +206,11 @@ async fn stream(
     headers: HeaderMap,
 ) -> Result<Response> {
     let track = svc.track(&TrackId(id)).await?;
-    // A search result's own file is evidence, not an override: it plays only while matching still
-    // vouches for it and this device's rules take it (format, cap, minimum); otherwise the song
-    // plays as any other, and a song with no other evidence has no copy.
-    // The device's ordinary rules decide first: a song with a copy matching already vouches for
-    // plays by them, so the result's file is consulted only for a song with none. Then the file
-    // must pass the same format, cap and minimum rules as any copy (`policy`).
-    let rules = svc.rules.get().with_stream(&profile);
-    let has_ordinary = svc
-        .sources
-        .ordered(&track, &rules, crate::rules::Purpose::Stream)
-        .iter()
-        .any(|r| crate::policy::may_start(&profile, &r.source, track.duration));
-    let evidence = match (&pick.peer, &pick.path, pick.result.unwrap_or(false), has_ordinary) {
-        (Some(peer), Some(path), true, false) => svc
+    // A search result's own file is evidence, not an override: it takes part in the device's
+    // ordinary choice of copies (format, cap, minimum, queue, order) and plays only where that
+    // choice takes it. Matching has to vouch for it besides, or it is no evidence at all.
+    let evidence = match (&pick.peer, &pick.path, pick.result.unwrap_or(false)) {
+        (Some(peer), Some(path), true) => svc
             .sources
             .get_for_result(
                 &track,
@@ -221,14 +220,11 @@ async fn stream(
                     size: 0,
                 },
             )
-            .filter(|s| {
-                crate::policy::within_cap(&profile, s, track.duration)
-                    && crate::policy::may_start(&profile, s, track.duration)
-            }),
+            .map(|s| s.source_ref()),
         _ => None,
     };
     let fetch = match evidence {
-        Some(source) => svc.fetcher.stream_result(track, source.source_ref(), &profile).await?,
+        Some(source) => svc.fetcher.stream_result(track, source, &profile).await?,
         None => {
             let pick = match (pick.peer, pick.path, pick.result.unwrap_or(false)) {
                 (_, _, true) | (None, None, _) => None,

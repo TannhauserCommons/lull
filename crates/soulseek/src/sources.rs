@@ -247,10 +247,10 @@ impl Sources {
     /// that `matching` takes for it (artist and title loosely, lengths within 6 s, a remix or a
     /// cover another song).
     fn pool(&self, track: &Track) -> Vec<Source> {
-        self.pool_for_result(track, None)
+        self.pool_for_result(track, &[])
     }
 
-    fn pool_for_result(&self, track: &Track, selected: Option<&SourceRef>) -> Vec<Source> {
+    fn pool_for_result(&self, track: &Track, selected: &[SourceRef]) -> Vec<Source> {
         let Ok(map) = self.inner.read() else {
             return Vec::new();
         };
@@ -341,12 +341,18 @@ impl Sources {
     /// pass its minimum by its `pick`, then the rest by the same order, then peers whose queue
     /// is too long. `duration` (the song's) judges files whose bitrate the peer didn't report.
     pub fn ordered(&self, track: &Track, rules: &Rules, purpose: Purpose) -> Vec<Ranked> {
+        self.ordered_with(track, rules, purpose, &[])
+    }
+
+    /// `ordered`, with the files search results selected for this song also taking part: each
+    /// competes in the profile's ordinary order, never ahead of it.
+    pub fn ordered_with(&self, track: &Track, rules: &Rules, purpose: Purpose, selected: &[SourceRef]) -> Vec<Ranked> {
         let cap = match purpose {
             Purpose::Stream => rules.stream.max_kbps,
             Purpose::Save => 0,
         };
         let ranked = self
-            .pool(track)
+            .pool_for_result(track, selected)
             .into_iter()
             .map(|s| self.rank_for(s, cap, track.duration))
             .collect();
@@ -372,7 +378,9 @@ impl Sources {
 
     /// An exact item is usable only when the caller carries that result's selection.
     pub fn get_for_result(&self, track: &Track, r: &SourceRef) -> Option<Source> {
-        self.pool_for_result(track, Some(r)).into_iter().find(|s| s.is(r))
+        self.pool_for_result(track, std::slice::from_ref(r))
+            .into_iter()
+            .find(|s| s.is(r))
     }
 
     /// Why no copy of the track can play when the pool is empty, in the words the picker and
@@ -380,17 +388,22 @@ impl Sources {
     /// recording, a song with no length to confirm a copy by, or no peer at all.
     pub fn nothing_to_play(&self, track: &Track) -> &'static str {
         let pool = self.pool(track);
+        // Files held under this id or under another folder's id of the same title count: the
+        // pool looks there too, so a copy found only there was found all the same.
         let found = self
             .inner
             .read()
             .ok()
-            .and_then(|m| {
-                m.held.get(&track.id).map(|h| {
-                    h.sources
-                        .iter()
-                        .filter(|s| !pool.iter().any(|p| p.is(&s.source_ref())))
-                        .count()
-                })
+            .map(|m| {
+                let ids = m.titled.get(&title_key(&track.title)).into_iter().flatten();
+                std::iter::once(&track.id)
+                    .chain(ids)
+                    .collect::<HashSet<_>>()
+                    .into_iter()
+                    .filter_map(|id| m.held.get(id))
+                    .flat_map(|h| &h.sources)
+                    .filter(|s| !pool.iter().any(|p| p.is(&s.source_ref())))
+                    .count()
             })
             .unwrap_or(0);
         if found > 0 {

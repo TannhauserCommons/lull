@@ -27,7 +27,9 @@ impl Fetcher {
         let rules = self.rules_of(f);
         let duration = f.track.duration;
         let held = self.held_elsewhere(f);
-        let known = self.sources.ordered(&f.track, &rules, Purpose::Stream);
+        let known = self
+            .sources
+            .ordered_with(&f.track, &rules, Purpose::Stream, &f.evidence());
         let worth = policy::better(&rules.stream, self.sources.preferred(), known, bar, duration);
         let mut peers: HashSet<String> = HashSet::new();
         let mut rounds: Vec<(lull_core::quality::Band, Vec<Ranked>)> = Vec::new();

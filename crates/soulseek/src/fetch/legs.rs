@@ -607,7 +607,7 @@ impl Fetcher {
     fn other_peer(&self, f: &Fetch, source: &Source, copy: &Copy) -> Option<Source> {
         let rules = self.rules_of(f);
         self.sources
-            .ordered(&f.track, &rules, f.purpose)
+            .ordered_with(&f.track, &rules, f.purpose, &f.evidence())
             .into_iter()
             .filter(|r| {
                 r.peer != source.user
