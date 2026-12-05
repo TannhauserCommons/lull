@@ -473,7 +473,6 @@ fn uploads_found(q: &str, songs: Vec<lull_core::youtube::FoundSong>) -> Found {
             title: s.title,
             artist: s.artist,
             duration: s.duration,
-            youtube_video: Some(s.video),
             ..SongHit::default()
         })
         .filter(|s| query.song(s) >= Fit::Words)
@@ -1031,60 +1030,9 @@ fn artist_ids(
 async fn describe(svc: &Service, m: &Merged, songs: &[usize], albums: &[usize], artists: &[usize]) -> Result<Pictured> {
     let mut tracks: Vec<Track> = songs.iter().filter_map(|&i| m.songs[i].saved.clone()).collect();
     let found: Vec<usize> = songs.iter().copied().filter(|&i| m.songs[i].saved.is_none()).collect();
-    let ids: Vec<_> = found.iter().map(|&i| m.songs[i].id()).collect();
-    let existed = svc
-        .ctx
-        .db
-        .call(move |conn| {
-            ids.into_iter()
-                .map(|id| Ok((id.clone(), lull_core::catalog::track(conn, &id)?.is_some())))
-                .collect::<Result<std::collections::HashMap<_, _>>>()
-        })
-        .await?;
     let found_tracks = svc
         .store
         .tracks(found.iter().map(|&i| m.songs[i].song()).collect())
-        .await?;
-
-    let exact_items: Vec<_> = found_tracks
-        .iter()
-        .zip(&found)
-        .filter_map(|(track, &i)| {
-            let hit = &m.songs[i];
-            (track.artist == hit.artist
-                && track.title == hit.title
-                && track.album == hit.album
-                && track.duration == hit.duration)
-                .then(|| {
-                    hit.youtube_video
-                        .as_ref()
-                        .filter(|video| {
-                            video.len() == 11
-                                && video
-                                    .bytes()
-                                    .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-                        })
-                        .map(|video| {
-                            (
-                                track.clone(),
-                                video.clone(),
-                                existed.get(&track.id).copied().unwrap_or(true),
-                            )
-                        })
-                })
-                .flatten()
-        })
-        .collect();
-    svc.ctx
-        .db
-        .call(move |conn| {
-            for (track, video, existed) in exact_items {
-                if !existed || lull_core::catalog::provider_items(conn, &track, "youtube")?.contains(&video) {
-                    lull_core::catalog::remember_provider_item(conn, &track, "youtube", &video)?;
-                }
-            }
-            Ok(())
-        })
         .await?;
 
     let album_hits: Vec<_> = albums

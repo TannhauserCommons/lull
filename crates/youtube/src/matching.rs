@@ -140,15 +140,6 @@ impl Candidate {
 /// The score of an upload that is the song (higher is better), or `None` when it isn't the song
 /// or isn't allowed by `strictness`.
 pub fn judge(wanted: &Wanted, c: &Candidate, strictness: Match) -> Option<i32> {
-    judge_item(wanted, c, strictness, false)
-}
-
-/// The provider identified this exact upload for this result; no other upload inherits that fact.
-pub fn judge_exact(wanted: &Wanted, c: &Candidate, strictness: Match) -> Option<i32> {
-    judge_item(wanted, c, strictness, true)
-}
-
-fn judge_item(wanted: &Wanted, c: &Candidate, strictness: Match, exact: bool) -> Option<i32> {
     if another_version(wanted, c) {
         return None;
     }
@@ -168,7 +159,6 @@ fn judge_item(wanted: &Wanted, c: &Candidate, strictness: Match, exact: bool) ->
     }
     let off = match (wanted.duration, c.duration.filter(|duration| *duration > 0)) {
         (Some(want), Some(have)) => want.abs_diff(have),
-        _ if exact => 0,
         _ => return None,
     };
     if off > slack_s(strictness) {
@@ -375,7 +365,7 @@ pub fn songs_of(found: &[Candidate]) -> Vec<FoundSong> {
         };
         let reversed = !official && artist_count(&title) > artist_count(&artist);
         let (artist, title) = if reversed { (title, artist) } else { (artist, title) };
-        if judge_exact(&Wanted::named(&artist, &title, c.duration), c, Match::Close).is_none() {
+        if judge(&Wanted::named(&artist, &title, c.duration), c, Match::Close).is_none() {
             continue;
         }
         if songs.iter().any(|s| key(&s.artist, &s.title) == key(&artist, &title)) {
@@ -585,18 +575,19 @@ mod tests {
         ));
     }
 
+    /// A missing or zero length says nothing about which edit an upload holds: only a length
+    /// that agrees with the song's makes the upload the song.
     #[test]
-    fn exact_upload_can_be_validated_without_a_length_but_a_name_only_match_cannot() {
-        let wanted = song("Clairo", "mount airy, georgia", "", 0);
+    fn an_upload_with_no_length_or_a_zero_one_is_not_the_song() {
+        let wanted = song("Clairo", "mount airy, georgia", "", 252);
         let mut candidate = upload("Clairo - mount airy, georgia", "Clairo", 252);
-        candidate.id = "ZjYjrTh-5nI".into();
+        assert!(judge(&wanted, &candidate, Match::Close).is_some());
+        candidate.duration = None;
         assert!(judge(&wanted, &candidate, Match::Close).is_none());
-        assert!(judge_exact(&wanted, &candidate, Match::Close).is_some());
         candidate.duration = Some(0);
         assert!(judge(&wanted, &candidate, Match::Close).is_none());
-        assert!(judge_exact(&wanted, &candidate, Match::Close).is_some());
-        candidate.title = "Clairo - mount airy, georgia (Live)".into();
-        assert!(judge_exact(&wanted, &candidate, Match::Close).is_none());
+        candidate.duration = Some(238);
+        assert!(judge(&wanted, &candidate, Match::Close).is_none(), "another edit");
     }
 
     #[test]

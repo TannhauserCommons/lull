@@ -398,13 +398,7 @@ fn a_song_only_fans_uploaded_comes_from_youtubes_uploads() {
         found("Clairo", "mount airy, georgia", 252, "ZjYjrTh-5nI"),
         found("clairo", "wine", 150, "JOSURqqrrCc"),
     ];
-    let found = super::uploads_found(q, uploads);
-    let named = found
-        .fillers
-        .as_ref()
-        .and_then(|f| f.songs.iter().find(|s| s.artist == "Clairo"));
-    assert_eq!(named.and_then(|s| s.youtube_video.as_deref()), Some("ZjYjrTh-5nI"));
-    m.absorb(found);
+    m.absorb(super::uploads_found(q, uploads));
     let r = ranked(q, &m);
     let first = r
         .songs

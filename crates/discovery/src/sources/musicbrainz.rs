@@ -792,7 +792,6 @@ pub fn recordings(body: serde_json::Value) -> Result<Found> {
             duration: r.length.map(|ms| (ms / 1000) as u32).filter(|s| *s > 0),
             isrcs: r.isrcs,
             mbid: Some(r.id),
-            youtube_video: None,
             popularity: known,
             plays: None,
             art,
