@@ -4818,27 +4818,28 @@ mod tests {
             };
             let first = hub.stream_entry(single.clone(), entry("single"), &profile).await?;
             drained(open_range(&first, "bytes=0-").await?).await?;
-            let second = hub.stream_entry(album.clone(), entry("album"), &profile).await?;
-            drained(open_range(&second, "bytes=0-").await?).await?;
-            // The single's evidence goes while the file is in use, so what keeps the file for the
-            // album's refusal below is the album's own pin and the single's open reader.
-            let on_disk = second
+            let on_disk = first
                 .now()
                 .path
-                .ok_or_else(|| Error::internal("the album's play has no file"))?;
+                .ok_or_else(|| Error::internal("the single's play has no file"))?;
+            // The cache keeps the file under the album's row (the other release wrote it last)
+            // with no play of the album anywhere, so no pin of the album's song holds it; the
+            // single's evidence is gone. Only the single's reader can protect the file.
+            let (user, path) = (file.user.clone(), file.path.clone());
             hub.cache
-                .refuse(&single, &file.source_ref(), &|| vec![on_disk.clone()])
+                .db()
+                .call(move |c| {
+                    c.execute(
+                        "UPDATE soulseek_files SET track_id = 't-2' WHERE user = ?1 AND remote_path = ?2",
+                        rusqlite::params![user, path],
+                    )?;
+                    Ok(())
+                })
                 .await?;
-            // The single's play opens a response and leaves it unread: it holds the file the
-            // cache keeps under the album's row.
+            hub.cache.refuse(&single, &file.source_ref(), &Vec::new).await?;
+            hub.cache.certify(&album, &file.source_ref()).await?;
+            assert!(!hub.cache.is_pinned(&album.id), "nothing pins the album's song");
             let held = open_range(&first, "bytes=0-").await?;
-            assert_eq!(
-                first.now().path.as_ref(),
-                Some(&on_disk),
-                "one file on disk for both releases"
-            );
-            // Refusal reaches the unlink (no evidence of another release is left): the file stays
-            // only by the guards, which the cache's own test takes apart one at a time.
             assert_eq!(
                 hub.files_in_use(&album, &file.source_ref()),
                 std::slice::from_ref(&on_disk),
@@ -5638,6 +5639,94 @@ mod tests {
                 std::fs::read(file).map_err(|e| Error::internal(e.to_string()))?,
                 mp3_bytes
             );
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn a_finished_copy_of_a_lower_band_does_not_end_a_race_a_higher_band_is_in() -> Result<()> {
+            // LUL2-49 round 12: a finished 320 kbps copy lay in the cache while a lossless copy
+            // from another peer was known: the lossless band is the race's to ask, and the
+            // finished lower copy is not the winner.
+            const FLAC: &str = "Music\\Artist\\Album\\01 - Song.flac";
+            let mp3_bytes: Vec<u8> = (0..300_000).map(|i| (i % 241) as u8).collect();
+            let flac_bytes: Vec<u8> = (0..400_000).map(|i| (i % 239) as u8).collect();
+            let (fake, fetcher) = racing(
+                HashMap::from([(REMOTE.to_owned(), mp3_bytes), (FLAC.to_owned(), flac_bytes.clone())]),
+                start_fast_rules(),
+                Timed::new(Duration::ZERO, true),
+            )
+            .await?;
+            // Only the 320 kbps copy is known at first, so it is the one that finishes.
+            let known = shared("peer", REMOTE, 300_000, "mp3", Some(320), false);
+            fetcher.sources.add(HashMap::from([(track().id, vec![known])]));
+            fetcher.sources.mark_searched(&track());
+            let yt = fetcher.play(track(), None).await?;
+            first_bytes(&yt).await?;
+            let key = (track().id, fetcher.rules.get().stream);
+            let first = fetcher
+                .upgrade(&key)
+                .ok_or_else(|| Error::internal("Soulseek's copy stopped"))?;
+            let done = ended(&first).await?;
+            assert_eq!(done.status, Status::Done, "{:?}", done.error);
+            assert_eq!(fake.starts().len(), 1);
+
+            let lossless = shared("other-peer", FLAC, flac_bytes.len() as u64, "flac", None, true);
+            fetcher.sources.add(HashMap::from([(track().id, vec![lossless])]));
+            fetcher.forget(&first);
+            yt.raced.store(false, std::sync::atomic::Ordering::Relaxed);
+            fetcher.better_later(&yt);
+            let again = fetcher
+                .upgrade(&key)
+                .ok_or_else(|| Error::internal("the race did not start"))?;
+            let raced = ended(&again).await?;
+            assert_eq!(raced.status, Status::Done, "{:?}", raced.error);
+            assert_ne!(raced.path, done.path, "the finished lower band won the race");
+            assert_eq!(
+                fake.starts().len(),
+                2,
+                "the lossless peer was asked: {:?}",
+                fake.starts()
+            );
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn a_cache_that_cannot_be_read_stops_the_better_copy_race_instead_of_starting_a_transfer() -> Result<()> {
+            // LUL2-49 round 11: an unreadable cache read as "nothing finished", and the race went
+            // on to ask the peer for a file that may already lie in the cache.
+            let bytes: Vec<u8> = (0..300_000).map(|i| (i % 241) as u8).collect();
+            let (fake, fetcher) = racing(
+                HashMap::from([(REMOTE.to_owned(), bytes.clone())]),
+                start_fast_rules(),
+                Timed::new(Duration::ZERO, true),
+            )
+            .await?;
+            let known = shared("peer", REMOTE, bytes.len() as u64, "mp3", Some(320), false);
+            fetcher.sources.add(HashMap::from([(track().id, vec![known.clone()])]));
+            fetcher.sources.mark_searched(&track());
+            let yt = fetcher.play(track(), None).await?;
+            first_bytes(&yt).await?;
+            let key = (track().id, fetcher.rules.get().stream);
+            let first = fetcher
+                .upgrade(&key)
+                .ok_or_else(|| Error::internal("Soulseek's copy stopped"))?;
+            assert_eq!(ended(&first).await?.status, Status::Done);
+            let asked = fake.starts().len();
+
+            fetcher
+                .cache
+                .db()
+                .call(|c| {
+                    c.execute_batch("DROP TABLE soulseek_match_evidence")?;
+                    Ok(())
+                })
+                .await?;
+            let stopped = fetcher.finished_copy(&yt, &known).await;
+            assert!(
+                matches!(stopped, Err(super::super::Stop::Failed(_))),
+                "an unreadable cache is a stop, not 'no finished copy'"
+            );
+            assert_eq!(fake.starts().len(), asked, "no transfer was started");
             Ok(())
         }
 
