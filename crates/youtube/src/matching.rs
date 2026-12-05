@@ -206,8 +206,11 @@ pub fn plausible(wanted: &Wanted, c: &Candidate) -> bool {
     if another_version(wanted, c) {
         return false;
     }
+    // An upload listed without a length is plausible by its title: its extraction gives the
+    // length, and `judge` takes it only then.
     match (wanted.duration, c.duration.filter(|duration| *duration > 0)) {
         (Some(want), Some(have)) if have.abs_diff(want) <= want / 4 => {}
+        (Some(_), None) => {}
         _ => return false,
     }
     let title = c.track.as_deref().map_or_else(|| loose_title(&c.title), loose_title);
@@ -610,6 +613,12 @@ mod tests {
         assert!(!lacks_facts(&listed));
         listed.duration = None;
         assert!(lacks_facts(&listed));
+        let wanted = song("Clairo", "mount airy, georgia", "", 252);
+        assert!(plausible(&wanted, &listed), "worth extracting for its length");
+        assert!(
+            judge(&wanted, &listed, Match::Close).is_none(),
+            "but not taken unextracted"
+        );
     }
 
     #[test]

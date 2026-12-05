@@ -354,13 +354,12 @@ async fn verify(
         _ => return Err(Error::BadRequest("answer is yes or no".into())),
     };
     let id = TrackId(id);
-    let track = match svc.fetcher.playing_track(&id, &profile) {
-        Some(playing) => playing,
-        None => svc.track(&id).await?,
-    };
-    let copy = svc
+    // The recording and the copy come from the one fetch that plays: the answer is about both.
+    let (track, copy) = svc
         .fetcher
-        .playing_copy(&track.id, &profile)
+        .playing(&id, &profile)
+        .ok_or_else(|| Error::Conflict("this song is not playing".into()))?;
+    let copy = copy
         .filter(youtube::is_youtube)
         .ok_or_else(|| Error::Conflict("no YouTube copy of this song is playing".into()))?;
     let file = svc
@@ -375,7 +374,7 @@ async fn verify(
         .confirm(&track, &copy, file.as_ref().map(|e| e.path.as_path()), yes)
         .await?;
     if !yes {
-        svc.fetcher.refused(&track.id, &copy).await?;
+        svc.fetcher.refused(&track, &copy).await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }
