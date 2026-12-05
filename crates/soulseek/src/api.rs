@@ -205,6 +205,8 @@ struct Pick {
     result: Option<bool>,
     /// The player's queue entry this request is for: every range request of one entry names it.
     play: Option<String>,
+    /// The job that offered the copy picked (a better copy's, or the Ask that listed it).
+    job: Option<String>,
 }
 
 async fn stream(
@@ -242,11 +244,13 @@ async fn stream(
         },
     };
     let play = pick.play.clone();
+    let job = pick.job.clone();
     let opening = match (evidence, pick.peer, pick.path, pick.result.unwrap_or(false)) {
         (evidence, _, _, true) | (evidence, None, None, false) => crate::fetch::Opening {
             pick: None,
             evidence,
             play,
+            job,
         },
         (evidence, Some(peer), Some(path), false) => {
             // The answer to the picker the play itself raised (Ask) is checked against that
@@ -256,6 +260,7 @@ async fn stream(
                     &track.id,
                     &profile,
                     play,
+                    job.as_deref(),
                     &SourceRef {
                         user: peer.clone(),
                         path: path.clone(),
@@ -269,11 +274,13 @@ async fn stream(
                     evidence: named_by_result.then(|| copy.clone()).or(evidence),
                     pick: Some(copy),
                     play,
+                    job,
                 },
                 None => crate::fetch::Opening {
                     pick: Some(known_source(&svc, &track, peer, path, &profile).await?),
                     evidence,
                     play,
+                    job,
                 },
             }
         }
@@ -291,6 +298,9 @@ struct Copy {
     /// The queue entry's play the request is for: another entry's fetch is never acted on.
     #[serde(default)]
     play: Option<String>,
+    /// The job whose event offered this copy: a successor's offer of the same file is not it.
+    #[serde(default)]
+    job: Option<String>,
 }
 
 impl Copy {
@@ -313,8 +323,10 @@ async fn copy(
     headers: HeaderMap,
 ) -> Result<Response> {
     let id = TrackId(id);
-    let play = copy.play.clone();
-    let fetch = svc.fetcher.copy(&id, &profile, &copy.source_ref(), play.as_deref())?;
+    let (play, job) = (copy.play.clone(), copy.job.clone());
+    let fetch = svc
+        .fetcher
+        .copy(&id, &profile, &copy.source_ref(), play.as_deref(), job.as_deref())?;
     crate::stream::serve(fetch, &headers).await
 }
 
@@ -330,10 +342,15 @@ async fn switch(
 ) -> Result<Json<Value>> {
     let Json(copy) = body.map_err(|e| Error::BadRequest(e.body_text()))?;
     let id = TrackId(id);
-    let play = copy.play.clone();
-    let f = svc
-        .fetcher
-        .adopt(&id, &profile, &copy.source_ref(), false, play.as_deref())?;
+    let (play, job) = (copy.play.clone(), copy.job.clone());
+    let f = svc.fetcher.adopt(
+        &id,
+        &profile,
+        &copy.source_ref(),
+        false,
+        play.as_deref(),
+        job.as_deref(),
+    )?;
     Ok(Json(svc.fetcher.event(&f)))
 }
 
@@ -344,6 +361,8 @@ struct NotSwitched {
     path: String,
     #[serde(default)]
     play: Option<String>,
+    #[serde(default)]
+    job: Option<String>,
     why: crate::fetch::NotSwitched,
 }
 
@@ -363,7 +382,7 @@ async fn not_switched(
         size: 0,
     };
     svc.fetcher
-        .not_switched(&id, &profile, &copy, b.why, b.play.as_deref())?;
+        .not_switched(&id, &profile, &copy, b.why, b.play.as_deref(), b.job.as_deref())?;
     Ok(StatusCode::NO_CONTENT)
 }
 

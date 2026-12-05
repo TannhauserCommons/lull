@@ -99,6 +99,16 @@ impl Fetcher {
             self.stays(f, "no better copy turned up");
             return Err(Stop::Failed("no better copy than the one playing turned up".into()));
         }
+        // A better copy another transfer already finished, and matching vouched for, is the
+        // winner as it lies in the cache: racing would ask its peer for the file again.
+        for source in rounds.iter().flat_map(|r| &r.candidates) {
+            if let Some(path) = self.finished_copy(f, source).await {
+                report.winner = Some(source.user.clone());
+                self.said(f, report);
+                f.won.store(true, Ordering::Relaxed);
+                return Ok(path);
+            }
+        }
         let peers = rounds.iter().map(|r| r.candidates.len()).sum();
         self.update(f, |p| {
             p.status = Status::Finding;
