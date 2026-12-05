@@ -2581,9 +2581,10 @@
   };
   /* manual source choice (source picker): useSource(trackId, { peer, path, format, sizeBytes, speed }). The playing
      song switches mid-song (ADR-0008): the chosen peer's stream reopens at the same time, as the same play. */
-  P.useSource = function (trackId, source) {
+  P.useSource = function (trackId, source, uid) {
     var onIndex = ps.queue[ps.index] && ps.queue[ps.index].trackId === trackId;     // the playing copy, when the song is queued twice
-    var i = onIndex ? ps.index : ps.queue.findIndex(function (q) { return q.trackId === trackId; });
+    var i = uid ? ps.queue.findIndex(function (q) { return q.uid === uid; })      // the entry that asked (Ask), whichever is playing
+      : onIndex ? ps.index : ps.queue.findIndex(function (q) { return q.trackId === trackId; });
     var current = i >= 0 && i === ps.index && !!cur && ps.status !== 'ended';
     if (i < 0) { i = ps.queue.length ? ps.index + 1 : 0; ps.queue.splice(i, 0, entry(trackId, 'next', source)); }
     else ps.queue[i].source = source;
@@ -2785,7 +2786,7 @@
       /* streaming `below: ask`: no copy passes the minimum; the listener picks one of `choices` (or skips) */
       case 'choose':
         ps.status = 'choose'; ps.choices = ev.choices || [];
-        if (!e.asked) { e.asked = true; App.hooks.sourcePicker(e.trackId, { choose: true }); }
+        if (!e.asked) { e.asked = true; App.hooks.sourcePicker(e.trackId, { choose: true, play: playOf(e), uid: e.uid }); }
         break;
       case 'finding': case 'queued': case 'stalled':
         if (!heard || ev.status === 'stalled') ps.status = ev.status; break;
