@@ -116,6 +116,19 @@ const OUTRUN: f64 = 1.5;
 /// The copy the player switched away from stops once its response ends, or after this.
 const RETIRE_WAIT: Duration = Duration::from_secs(60);
 
+/// What opens a play: the listener's pick, the search file selected for its queue entry, and the
+/// entry's own identity.
+#[derive(Default, Clone)]
+pub struct Opening {
+    pub pick: Option<SourceRef>,
+    pub evidence: Option<SourceRef>,
+    pub play: Option<String>,
+}
+
+/// How long a named copy waits for another transfer's claim on its file, and how often it asks.
+const CLAIM_WAIT: Duration = Duration::from_secs(30);
+const CLAIM_POLL: Duration = Duration::from_millis(250);
+
 /// How long a request may wait for its first byte before the next peer is asked (ADR-0018).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Patience {
@@ -259,6 +272,9 @@ pub struct Fetch {
     /// Files search results selected for this song's play: each takes part in the ordinary source
     /// order (`ordered_of`) as evidence for its recording, never ahead of it.
     evidence: Mutex<Vec<SourceRef>>,
+    /// The player's own identity for the play (its queue entry): two entries choosing the same
+    /// file, a replay and a preload are told apart by it, a range request shares it.
+    play: std::sync::OnceLock<String>,
     /// An upgrade's bar: it fetches only a copy better than the one the player has.
     bar: Option<Bar>,
     /// What it was started for beside the player's fetch, if it was: fixed when it starts, so
@@ -528,7 +544,7 @@ impl Fetcher {
     /// raced, offered or handed over for `f`'s song.
     fn upgrade_for(&self, f: &Fetch) -> Option<Arc<Fetch>> {
         let u = self.upgrade(&key(f))?;
-        if same_recording(&u, &f.track) {
+        if beside_of(&u, f) {
             return Some(u);
         }
         self.forget(&u);
@@ -613,7 +629,7 @@ impl Fetcher {
         track: &Track,
         key: &Key,
         pick: Option<&SourceRef>,
-        evidence: Option<&SourceRef>,
+        (evidence, play): (Option<&SourceRef>, Option<&str>),
     ) -> Option<Arc<Fetch>> {
         let profile = &key.1;
         let first = || {
@@ -629,7 +645,7 @@ impl Fetcher {
         Self::of_song(&self.live, track).into_iter().find(|f| {
             // One transfer is one recording's and one queue entry's: another recording of the id,
             // or a play that carries other evidence, is never joined.
-            if !same_recording(f, track) || !same_entry(f, evidence) {
+            if !same_recording(f, track) || !same_entry(f, evidence, play) {
                 return false;
             }
             let p = f.now();
@@ -684,23 +700,37 @@ impl Fetcher {
     ///
     /// `profile` is the asking device's preset's (ADR-0017): what everything fetched for this
     /// opening streams by.
+    #[cfg(test)]
     pub async fn stream(&self, track: Track, pick: Option<SourceRef>, profile: &StreamProfile) -> Result<Arc<Fetch>> {
-        let _turn = self.opening.lock().await;
-        self.open(track, pick, profile, None).await
+        self.stream_entry(
+            track,
+            Opening {
+                pick,
+                ..Opening::default()
+            },
+            profile,
+        )
+        .await
     }
 
+    #[cfg(test)]
     pub async fn stream_result(&self, track: Track, pick: SourceRef, profile: &StreamProfile) -> Result<Arc<Fetch>> {
-        let _turn = self.opening.lock().await;
-        self.open(track, None, profile, Some(pick)).await
+        let entry = Opening {
+            evidence: Some(pick),
+            ..Opening::default()
+        };
+        self.stream_entry(track, entry, profile).await
     }
 
-    async fn open(
-        &self,
-        track: Track,
-        pick: Option<SourceRef>,
-        profile: &StreamProfile,
-        evidence: Option<SourceRef>,
-    ) -> Result<Arc<Fetch>> {
+    /// `stream` for a queue entry the player names (`play`): its range requests carry the same
+    /// `play`, so they join its play and no other entry's.
+    pub async fn stream_entry(&self, track: Track, entry: Opening, profile: &StreamProfile) -> Result<Arc<Fetch>> {
+        let _turn = self.opening.lock().await;
+        self.open(track, entry, profile).await
+    }
+
+    async fn open(&self, track: Track, entry: Opening, profile: &StreamProfile) -> Result<Arc<Fetch>> {
+        let Opening { pick, evidence, play } = entry;
         let rules = self.rules.get().with_stream(profile);
         let mode = rules.youtube.mode;
         let key: Key = (track.id.clone(), profile.clone());
@@ -721,7 +751,7 @@ impl Fetcher {
             // A play's selected file belongs to its queue entry, whose stream address carries it on
             // every range request. A request that carries another file or none is another entry's
             // (a replay, the same song through an album): it never borrows the play's bytes.
-            Some(f) if !same_recording(&f, &track) || !same_entry(&f, evidence.as_ref()) => {
+            Some(f) if !same_recording(&f, &track) || !same_entry(&f, evidence.as_ref(), play.as_deref()) => {
                 self.let_go(&key, &f);
                 None
             }
@@ -770,7 +800,7 @@ impl Fetcher {
         }
         // Another preset's fetch of the song, on the copy this device picked or one that suits
         // its preset: it plays here too, so the copy crosses the network once.
-        if let Some(f) = self.joinable_elsewhere(&track, &key, pick.as_ref(), evidence.as_ref()) {
+        if let Some(f) = self.joinable_elsewhere(&track, &key, pick.as_ref(), (evidence.as_ref(), play.as_deref())) {
             if let Ok(mut live) = self.live.lock() {
                 live.insert(key, f.clone());
             }
@@ -798,21 +828,30 @@ impl Fetcher {
                 if let Some(file) = &evidence {
                     f.add_evidence(file);
                 }
+                if let Some(play) = &play {
+                    let _ = f.play.set(play.clone());
+                }
                 if let Some(pick) = &pick {
                     let _ = f.picked_copy.set(pick.clone());
                 }
                 want(&f, |w| w.streaming = true);
                 self.bus.publish("stream", self.player_event(&f, &f.now()));
                 if on_youtube && mode == Mode::StartFast {
-                    self.upgrade_later(track, playing, Instant::now(), profile, &f.evidence())
-                        .await?;
+                    self.upgrade_later(
+                        track,
+                        playing,
+                        Instant::now(),
+                        profile,
+                        (&f.evidence(), f.play.get().map(String::as_str)),
+                    )
+                    .await?;
                 }
                 self.better_later(&f);
                 return Ok(f);
             }
             None => self.start(
                 track,
-                (pick, evidence),
+                Opening { pick, evidence, play },
                 Purpose::Stream,
                 Want::default(),
                 Slot::Live,
@@ -883,7 +922,7 @@ impl Fetcher {
         playing: SourceRef,
         since: Instant,
         profile: &StreamProfile,
-        evidence: &[SourceRef],
+        (evidence, play): (&[SourceRef], Option<&str>),
     ) -> Result<()> {
         if self.upgrade(&(track.id.clone(), profile.clone())).is_some() {
             return Ok(());
@@ -898,7 +937,7 @@ impl Fetcher {
             Some(bar) if rules.switch_to_better => (Purpose::Stream, Some(bar)),
             _ => (Purpose::Save, None),
         };
-        if let Some(f) = self.start_upgrade(track, purpose, bar, since, Beside::StartFast, (profile, evidence)) {
+        if let Some(f) = self.start_upgrade(track, purpose, bar, since, Beside::StartFast, (profile, evidence, play)) {
             tracing::info!(track = %f.track.id, job = f.job_id, "fetching Soulseek's copy while YouTube plays");
         }
         Ok(())
@@ -954,7 +993,7 @@ impl Fetcher {
                 Some(bar),
                 f.opened,
                 Beside::Better,
-                (&f.profile, &f.evidence()),
+                (&f.profile, &f.evidence(), f.play.get().map(String::as_str)),
             ) {
                 tracing::debug!(track = %u.track.id, job = u.job_id, "fetching a better copy beside the one playing");
             }
@@ -988,8 +1027,7 @@ impl Fetcher {
         let lane = self.lane(key);
         let playing = self.live(key)?;
         // An upgrade left under the same id by another recording is no better copy of this play.
-        self.upgrade(&lane)
-            .filter(|u| holds(u, copy) && same_recording(u, &playing.track))
+        self.upgrade(&lane).filter(|u| holds(u, copy) && beside_of(u, &playing))
     }
 
     /// The fetch holding `copy` of the song, playing for the device of `profile` or on its way
@@ -1139,7 +1177,7 @@ impl Fetcher {
             return None;
         }
         let playing = p.source.as_ref()?.source_ref();
-        let u = self.upgrade(&key(f)).filter(|u| same_recording(u, &f.track))?;
+        let u = self.upgrade(&key(f)).filter(|u| beside_of(u, f))?;
         let up = u.now();
         // A better copy raced for is offered once a lane has won, never while lanes race.
         if u.bar.is_some() && !u.won.load(Ordering::Relaxed) {
@@ -1250,7 +1288,7 @@ impl Fetcher {
         if let Some(f) = self
             .upgrade(&key)
             .filter(|u| same_recording(u, &track))
-            .or_else(|| self.joinable_elsewhere(&track, &key, None, None))
+            .or_else(|| self.joinable_elsewhere(&track, &key, None, (None, None)))
         {
             return f;
         }
@@ -1258,7 +1296,7 @@ impl Fetcher {
             prefetch: true,
             ..Want::default()
         };
-        self.start(track, (None, None), Purpose::Stream, listed, Slot::Live, profile)
+        self.start(track, Opening::default(), Purpose::Stream, listed, Slot::Live, profile)
     }
 
     /// Whether the song has a fetch for a device of `profile` (live, an upgrade, or another
@@ -1270,7 +1308,7 @@ impl Fetcher {
             .inspect(|f| want(f, |w| w.prefetch = true))
             .is_some()
             || self.upgrade(&key).is_some_and(|u| same_recording(&u, track))
-            || self.joinable_elsewhere(track, &key, None, None).is_some()
+            || self.joinable_elsewhere(track, &key, None, (None, None)).is_some()
     }
 
     /// Preloads no device lists any more (none of their keys in `keep`) are cancelled after a
@@ -1365,7 +1403,10 @@ impl Fetcher {
         };
         self.start(
             track,
-            (Some(source), None),
+            Opening {
+                pick: Some(source),
+                ..Opening::default()
+            },
             Purpose::Save,
             Want::default(),
             slot,
@@ -1464,7 +1505,7 @@ impl Fetcher {
         Ok(self
             .start(
                 track,
-                (None, None),
+                Opening::default(),
                 Purpose::Stream,
                 Want::default(),
                 Slot::Live,
@@ -1579,6 +1620,7 @@ impl Fetcher {
             picked: AtomicBool::new(false),
             picked_copy: std::sync::OnceLock::new(),
             evidence: Mutex::new(Vec::new()),
+            play: std::sync::OnceLock::new(),
             bar,
             beside,
             racing: AtomicBool::new(beside == Some(Beside::Racer)),
@@ -1626,19 +1668,23 @@ impl Fetcher {
         Ok(f)
     }
 
-    /// `pick`: the copy the listener chose, and whether it is a search result's file (advisory:
-    /// the fetch drops it for the ordinary rules when matching doesn't vouch for it).
+    /// `entry.pick`: the copy the listener chose, and whether it is a search result's file
+    /// (advisory: the fetch drops it for the ordinary rules when matching doesn't vouch for it).
+    /// `entry.evidence` and `entry.play` are the queue entry's selected file and play identity.
     fn start(
         &self,
         track: Track,
-        pick: (Option<SourceRef>, Option<SourceRef>),
+        entry: Opening,
         purpose: Purpose,
         wanted: Want,
         slot: Slot,
         profile: &StreamProfile,
     ) -> Arc<Fetch> {
-        let (pick, evidence) = pick;
+        let Opening { pick, evidence, play } = entry;
         let f = self.new_fetch(track, purpose, Progress::new(Status::Finding), wanted, slot, profile);
+        if let Some(play) = play {
+            let _ = f.play.set(play);
+        }
         if let Some(file) = &evidence {
             f.add_evidence(file);
         }
@@ -1660,7 +1706,7 @@ impl Fetcher {
         bar: Option<Bar>,
         opened: Instant,
         beside: Beside,
-        (profile, evidence): (&StreamProfile, &[SourceRef]),
+        (profile, evidence, play): (&StreamProfile, &[SourceRef], Option<&str>),
     ) -> Option<Arc<Fetch>> {
         let f = self.fetch(
             track,
@@ -1676,6 +1722,9 @@ impl Fetcher {
         // keeps bytes on a result's say alone.
         if purpose == Purpose::Stream {
             evidence.iter().for_each(|file| f.add_evidence(file));
+            if let Some(play) = play {
+                let _ = f.play.set(play.to_owned());
+            }
         }
         {
             let mut upgrades = self.upgrades.lock().ok()?;
@@ -1907,7 +1956,7 @@ impl Fetcher {
             None,
             f.opened,
             Beside::Racer,
-            (&f.profile, &f.evidence()),
+            (&f.profile, &f.evidence(), f.play.get().map(String::as_str)),
         )?;
         tracing::info!(track = %f.track.id, job = u.job_id, "racing Soulseek's copy against YouTube's");
         Some(u)
@@ -2392,12 +2441,53 @@ impl Fetcher {
         Ok(None)
     }
 
+    /// The selected file the song's live play `play` was opened with (`Some(None)`: none), when
+    /// that play is running: its range requests keep it whatever the search listing says now.
+    pub fn evidence_of_play(&self, track: &TrackId, profile: &StreamProfile, play: &str) -> Option<Option<SourceRef>> {
+        let f = self.live(&(track.clone(), profile.clone()))?;
+        (f.play.get().map(String::as_str) == Some(play)).then(|| f.evidence().first().cloned())
+    }
+
+    /// The selected files the running play `play` carries, for the picker that entry opened.
+    pub fn evidence_for_play(&self, track: &TrackId, profile: &StreamProfile, play: &str) -> Vec<SourceRef> {
+        match self.live(&(track.clone(), profile.clone())) {
+            Some(f) if f.play.get().map(String::as_str) == Some(play) => f.evidence(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The copy the waiting play `play` listed as a choice (Ask) that `pick` names, and whether
+    /// that play's own selected file offered it: only the play that asked can accept the answer.
+    pub fn offered(
+        &self,
+        track: &TrackId,
+        profile: &StreamProfile,
+        play: &str,
+        pick: &SourceRef,
+    ) -> Option<(SourceRef, bool)> {
+        let f = self.live(&(track.clone(), profile.clone()))?;
+        if f.play.get().map(String::as_str) != Some(play) {
+            return None;
+        }
+        let p = f.now();
+        let choice = p.choices.iter().find(|c| c.source.is(pick))?;
+        Some((choice.source.source_ref(), f.evidence_names(pick)))
+    }
+
     /// The recording the song's live fetch for a device of `profile` is playing, and the copy it
     /// has now, read from that one fetch: what the listener's answers about the sound ("Right
     /// song?") are about, whichever track record the id resolves to now, and never a copy of
     /// another fetch.
-    pub fn playing(&self, track: &TrackId, profile: &StreamProfile) -> Option<(Track, Option<SourceRef>)> {
+    pub fn playing(
+        &self,
+        track: &TrackId,
+        profile: &StreamProfile,
+        play: Option<&str>,
+    ) -> Option<(Track, Option<SourceRef>)> {
         let f = self.live(&(track.clone(), profile.clone()))?;
+        if play.is_some_and(|heard| f.play.get().map(String::as_str) != Some(heard)) {
+            return None;
+        }
         let copy = f.now().source.map(|s| s.source_ref());
         Some((f.track.clone(), copy))
     }
@@ -2408,7 +2498,7 @@ impl Fetcher {
         for f in Self::of_song(&self.live, track).iter().filter(|f| holds(f, copy)) {
             self.forget(f);
         }
-        self.cache.forget(copy).await
+        self.cache.refuse(track, copy).await
     }
 
     /// A Soulseek copy that arrived is checked by its sound, out of the way (ADR-0016): one that
@@ -2444,6 +2534,31 @@ impl Fetcher {
         });
     }
 
+    /// The claim on `copy`'s file once its holder lets go, within `CLAIM_WAIT`.
+    async fn wait_for_claim(
+        &self,
+        copy: &Source,
+        stop: &mut watch::Receiver<bool>,
+    ) -> Result<Option<lanes::Claim>, Stop> {
+        let deadline = tokio::time::Instant::now() + CLAIM_WAIT;
+        loop {
+            if let Some(claim) = self.lanes.claim(&copy.user, &copy.path) {
+                return Ok(Some(claim));
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(Stop::Failed(format!(
+                    "{} is being fetched by another transfer; try again in a moment",
+                    copy.path
+                )));
+            }
+            // The holder's release has no signal to wait on, so the claim is asked for again.
+            tokio::select! {
+                () = tokio::time::sleep(CLAIM_POLL) => {}
+                () = stopped(stop) => return Err(Stop::Cancelled),
+            }
+        }
+    }
+
     /// Peers in the profile's order, falling back from one to the next: a song's start, a
     /// preload, the listener's pick, a save's copy. A better copy is raced instead (`better_copy`).
     async fn soulseek(
@@ -2472,9 +2587,14 @@ impl Fetcher {
             // the whole transfer, so no lane rewrites or deletes the file this fetch plays. The
             // listener's own pick and a save's named copy are theirs and go ahead regardless.
             let mut claim = self.lanes.claim(&next.user, &next.path);
-            if claim.is_none() && patience == Patience::Brisk && !youtube::is_youtube(&next.source_ref()) {
-                tracing::debug!(peer = %next.user, "a copy another fetch holds is passed over");
-                continue;
+            if claim.is_none() && !youtube::is_youtube(&next.source_ref()) {
+                if patience == Patience::Brisk {
+                    tracing::debug!(peer = %next.user, "a copy another fetch holds is passed over");
+                    continue;
+                }
+                // A named copy (a pick, a save's) waits for the writer that holds the file: two
+                // transfers to one cache file would truncate each other.
+                claim = self.wait_for_claim(&next, &mut stop).await?;
             }
             // A song's start asks a second peer while the first is silent (ADR-0019); what sends
             // first carries on below as the copy.
@@ -2594,6 +2714,12 @@ impl Fetcher {
                     .map_err(|e| Stop::Failed(reason(&e)))?;
                 return Ok(source.clone());
             }
+            // A copy the play's own selected file named, offered to it and answered by it.
+            if f.evidence_names(pick)
+                && let Some(source) = self.sources.get_for_result(&f.track, pick)
+            {
+                return Ok(source);
+            }
             if self
                 .cache
                 .certified(&f.track, pick)
@@ -2694,7 +2820,8 @@ impl Fetcher {
     }
 
     /// Copies of peers not tried yet, in the profile's order, and how many were left out for a
-    /// long queue. Not one another preset's fetch of the song is transferring (`held_elsewhere`).
+    /// long queue. Not one any other fetch of the song is transferring (`held_elsewhere`), nor, on
+    /// a claimed file, one a fetch of another profile or play still writes (`soulseek`'s claim).
     /// A peer that didn't deliver one copy isn't asked for its others: one that never connected
     /// or kept us queued does the same with the next, which cost a start 6 s more each time.
     fn untried(&self, f: &Fetch, tried: &[SourceRef], rules: &Rules) -> (Vec<Ranked>, Skipped) {
@@ -3067,10 +3194,12 @@ impl NotSwitched {
     }
 }
 
-/// Whether `f` plays for the queue entry that carries `evidence` (a selected file, or none).
-fn same_entry(f: &Fetch, evidence: Option<&SourceRef>) -> bool {
+/// Whether `f` plays for the queue entry a request names: the same `play` when both carry one,
+/// and the same selected file (or none) always. A file alone is no identity: two entries may
+/// choose it.
+fn same_entry(f: &Fetch, evidence: Option<&SourceRef>, play: Option<&str>) -> bool {
     let own = f.evidence();
-    match evidence {
+    let same_file = match evidence {
         Some(file) => {
             own.len() == 1
                 && own
@@ -3078,7 +3207,16 @@ fn same_entry(f: &Fetch, evidence: Option<&SourceRef>) -> bool {
                     .all(|known| known.user == file.user && known.path == file.path)
         }
         None => own.is_empty(),
-    }
+    };
+    same_file && f.play.get().is_none_or(|mine| play.is_none_or(|theirs| mine == theirs))
+}
+
+/// Whether a fetch beside the play (a race, a better copy, a preload) is for `play`'s entry and
+/// recording: it never carries another entry's evidence or hands over to another entry.
+fn beside_of(side: &Fetch, play: &Fetch) -> bool {
+    same_recording(side, &play.track)
+        && same_entry(side, play.evidence().first(), play.play.get().map(String::as_str))
+        && side.evidence().len() == play.evidence().len()
 }
 
 /// Whether `f` transfers the recording `track` names: the same id under other facts is another.
@@ -3989,7 +4127,7 @@ mod tests {
                     None,
                     std::time::Instant::now(),
                     super::super::Beside::Racer,
-                    (&profile, evidence),
+                    (&profile, evidence, None),
                 )
                 .ok_or_else(|| Error::internal("no racer"))?;
             assert_eq!(racer.evidence(), vec![file.clone()]);
@@ -4001,7 +4139,7 @@ mod tests {
                     None,
                     std::time::Instant::now(),
                     super::super::Beside::StartFast,
-                    (&profile, evidence),
+                    (&profile, evidence, None),
                 )
                 .ok_or_else(|| Error::internal("no save"))?;
             assert!(

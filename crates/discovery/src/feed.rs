@@ -441,8 +441,8 @@ async fn check_picks(svc: Arc<Service>, updated: i64) {
             continue;
         };
         let soulseek = svc.transfers.song_available(&track).await.ok().flatten();
-        let youtube = svc.youtube.available(&track).await.ok().flatten();
-        let (avail, no_source) = verdict(soulseek, youtube);
+        let youtube = svc.youtube.available(&track).await;
+        let (avail, no_source) = verdict(soulseek, youtube.as_ref().ok().copied().flatten(), youtube.is_err());
         if avail.is_empty() && !no_source {
             continue;
         }
@@ -471,13 +471,18 @@ async fn check_picks(svc: Arc<Service>, updated: i64) {
 
 /// Where a pick can play from, by each source's answer (`None`: it can't say, or is off), and
 /// whether none has a copy. YouTube off answers nothing, so Soulseek's "none" is the answer then.
-fn verdict(soulseek: Option<bool>, youtube: Option<bool>) -> (Vec<String>, bool) {
+/// A YouTube check that could not tell (`youtube_unsure`: a failure or an upload not judgeable
+/// yet) is no confirmed absence, so a song with no Soulseek source is not marked `noSource`.
+fn verdict(soulseek: Option<bool>, youtube: Option<bool>, youtube_unsure: bool) -> (Vec<String>, bool) {
     let avail: Vec<String> = [("soulseek", soulseek), ("youtube", youtube)]
         .into_iter()
         .filter(|(_, found)| *found == Some(true))
         .map(|(source, _)| source.to_owned())
         .collect();
-    (avail, soulseek == Some(false) && youtube != Some(true))
+    (
+        avail,
+        soulseek == Some(false) && youtube != Some(true) && !youtube_unsure,
+    )
 }
 
 /// Stores the feed, served after a restart. Callers hold `current`'s write lock, so the stored
@@ -1769,7 +1774,7 @@ mod tests {
 
     #[test]
     fn a_pick_says_where_it_plays_and_none_only_when_every_source_checked_has_none() {
-        let v = |s, y| super::verdict(s, y);
+        let v = |s, y| super::verdict(s, y, false);
         assert_eq!(
             v(Some(true), Some(true)),
             (vec!["soulseek".into(), "youtube".into()], false)
@@ -1785,6 +1790,11 @@ mod tests {
             v(None, None),
             (vec![], false),
             "nobody could say: no mark, no Search again"
+        );
+        assert_eq!(
+            super::verdict(Some(false), None, true),
+            (vec![], false),
+            "YouTube couldn't judge a lengthless upload: not a confirmed absence"
         );
     }
 

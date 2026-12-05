@@ -2215,9 +2215,14 @@
   var cur = null, nxt = null, loadSeq = 0, sound = null;   // sound: what the output last reported of the song, null until it has
   /* sound comes from an output (docs/context/web.md#output-interface): <audio> here, the native player in the app */
   var out = window.LullNative && window.LullNative.player ? nativeOutput(window.LullNative.player) : audioOutput();
-  function streamUrl(t, source, forceSoulseek) {
+  /* a queue entry's identity on the hub: its range requests share it, another entry (a replay, the same song through an
+     album) has its own, and the page's random prefix keeps two devices' entries apart */
+  var playSalt = Math.random().toString(36).slice(2, 8);
+  function playOf(e) { return e && e.uid ? playSalt + e.uid : null; }
+  function streamUrl(t, source, forceSoulseek, play) {
     if (App.isSaved(t.id) && !forceSoulseek) return M.url('/api/library/stream/' + encodeURIComponent(t.id));
     var q = source ? '?peer=' + encodeURIComponent(source.peer) + '&path=' + encodeURIComponent(source.path) + (source.result ? '&result=true' : '') : '';
+    if (play) q += (q ? '&' : '?') + 'play=' + encodeURIComponent(play);
     return M.url('/api/stream/' + encodeURIComponent(t.id) + q);
   }
   /* ReplayGain in dB for Settings > Playback's mode, when the library supplies it (track.replayGain { track, album });
@@ -2233,7 +2238,7 @@
     var t = M.track(e.trackId); if (!t) return Promise.resolve(null);
     var local = !forceSoulseek && App.downloads ? App.downloads.localUrl(t.id) : Promise.resolve(null);
     return local.then(function (localUrl) {
-      var url = localUrl || streamUrl(t, e.source, forceSoulseek);
+      var url = localUrl || streamUrl(t, e.source, forceSoulseek, playOf(e));
       e.url = url; e.local = !!localUrl; e.soulseek = !localUrl && url.indexOf('api/stream/') >= 0;
       if (!e.soulseek) e.complete = true;
       return item(e, t, localUrl || url);
@@ -2491,6 +2496,7 @@
   };
   /* move to queue[index] without touching the queue: jumpTo(index, { at, autoplay }) */
   P.jumpTo = function (index, opts) { load(index, Object.assign({ reason: 'skipped' }, opts)); };
+  P.currentPlay = function () { return playOf(cur); };
   P.streamUrl = function (trackId, source) { var t = M.track(trackId); return t ? streamUrl(t, source) : null; };
   /* The stream event a song's opening sends is lost when the player opens the stream before /api/events is
      connected (the page reloading, the app starting with a restored song) or while the events are down. The
@@ -2499,7 +2505,7 @@
      with where the song stands (docs/context/api.md, stream). */
   P.resyncStream = function () {
     var t = cur && cur.soulseek && !cur.complete ? M.track(cur.trackId) : null; if (!t) return;   // loaded songs only
-    fetch(streamUrl(t, cur.source), { headers: { Range: 'bytes=0-0' }, credentials: 'include' })
+    fetch(streamUrl(t, cur.source, false, playOf(cur)), { headers: { Range: 'bytes=0-0' }, credentials: 'include' })
       .then(function (r) { if (r.body) r.body.cancel(); }, function () { /* offline: the next connect asks again */ });
   };
   P.playTrack = function (id, contextIds, opts) {
@@ -4512,7 +4518,7 @@
     /* "Right song?" for a YouTube copy no reference could check (ADR-0016): no plays the next copy */
     'verify': function (el) {
       var t = P.current(), yes = el.getAttribute('data-answer') === 'yes'; if (!t) return;
-      M.api('/api/tracks/' + encodeURIComponent(t.id) + '/verify', { method: 'POST', body: { answer: yes ? 'yes' : 'no' } }).then(function () {
+      M.api('/api/tracks/' + encodeURIComponent(t.id) + '/verify', { method: 'POST', body: { answer: yes ? 'yes' : 'no', play: P.currentPlay() } }).then(function () {
         ps.unverified = false; changed('status');
         if (!yes) load(ps.index, { at: ps.pos, autoplay: ps.playing, keepPlay: true });
       }, function (err) { App.toast(err.message, { kind: 'error' }); });

@@ -72,7 +72,12 @@
 
   /* ---------- a track's Soulseek sources: ranked by the server, asked again until `done` ---------- */
   /* the copies in the order the streaming profile takes them, or with forSave the saving one (ADR-0008) */
-  function sourcesPath(id, forSave) { return '/api/tracks/' + encodeURIComponent(id) + '/sources' + (forSave ? '?for=save' : ''); }
+  /* the playing entry's own selected file takes part in its picker (its Ask choices include it); a save's or another
+     song's picker stays ordinary */
+  function sourcesPath(id, forSave) {
+    var play = !forSave && P.currentId() === id && P.currentPlay ? P.currentPlay() : null;
+    return '/api/tracks/' + encodeURIComponent(id) + '/sources' + (forSave ? '?for=save' : play ? '?play=' + encodeURIComponent(play) : '');
+  }
   /* onUpdate({ sources, youtube, done }) after each answer (youtube: the song's YouTube copy while YouTube is on), or
      onUpdate({ error }); returns stop() */
   function watchSources(id, onUpdate, forSave) {

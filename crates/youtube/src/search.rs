@@ -53,12 +53,12 @@ pub struct Matched {
 /// by playback's own rule (`matching::ranked`: title, artist, length within the strictness's
 /// slack), with no extraction. Remembered apart from playback's matches, which prefer YouTube
 /// Music's official audio and confirm it by extraction when the song is played.
-pub async fn available(svc: &Service, track: &Track, strictness: Match) -> Result<bool, Problem> {
+pub async fn available(svc: &Service, track: &Track, strictness: Match) -> Result<Option<bool>, Problem> {
     let known = remembered(svc, track, strictness)
         .await
         .map_err(|e| Problem::Other(e.to_string()))?;
     if let Some(m) = known {
-        return Ok(m.is_some());
+        return Ok(Some(m.is_some()));
     }
     let (key, length) = (track.id.as_str().to_owned(), catalog::recording_length(track));
     if let Some(found) = checked(svc, &key, length, strictness).await? {

@@ -313,6 +313,35 @@ impl Cache {
         self.forget(&e.source).await
     }
 
+    /// The listener said this copy isn't `track`: that recording's evidence for it goes, and the
+    /// cached file only while no other recording of the same id still holds evidence for it.
+    pub async fn refuse(&self, track: &Track, source: &SourceRef) -> Result<()> {
+        let (track, source) = (track.clone(), source.clone());
+        self.db
+            .call(move |c| {
+                c.execute(
+                    "DELETE FROM soulseek_match_evidence WHERE track_id = ?1 AND user = ?2 AND remote_path = ?3
+                     AND artist = ?4 AND title = ?5 AND album = ?6 AND duration IS ?7",
+                    params![
+                        track.id.as_str(),
+                        source.user,
+                        source.path,
+                        track.artist,
+                        track.title,
+                        track.album,
+                        track.duration
+                    ],
+                )?;
+                c.execute(
+                    "DELETE FROM soulseek_files WHERE track_id = ?1 AND user = ?2 AND remote_path = ?3
+                     AND NOT EXISTS (SELECT 1 FROM soulseek_match_evidence WHERE user = ?2 AND remote_path = ?3)",
+                    params![track.id.as_str(), source.user, source.path],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
     pub async fn forget(&self, source: &SourceRef) -> Result<()> {
         let (user, path) = (source.user.clone(), source.path.clone());
         self.db
@@ -735,6 +764,51 @@ mod tests {
         assert!(!asked(album, second).await?, "another peer's identical file");
         assert!(!asked(edit, first.clone()).await?, "another length of the same id");
         assert!(!asked(unknown, first).await?, "a track with no length");
+        Ok(())
+    }
+
+    /// A listener's "no" about a copy is about the recording they heard: another recording of
+    /// the same id (a different length) keeps its evidence, and the cached file with it.
+    #[tokio::test]
+    async fn refusing_a_copy_forgets_only_the_recording_that_was_refused() -> Result<()> {
+        let db = Db::memory()?;
+        db.migrate(&crate::MIGRATIONS)?;
+        let (album, edit) = (recording(Some(298)), recording(Some(216)));
+        let file = SourceRef {
+            user: "peer".into(),
+            path: "The xx\\Coexist\\02 - Shelter.flac".into(),
+            size: 30 * MB,
+        };
+        let cache = Cache::new(
+            db.clone(),
+            Status::new(lull_core::events::Bus::new()),
+            std::env::temp_dir(),
+            0,
+        );
+        db.call({
+            let file = file.clone();
+            move |c| {
+                c.execute(
+                    "INSERT INTO soulseek_files (track_id, user, remote_path, size, local_path, complete, used_at)
+                     VALUES ('t-shelter', ?1, ?2, ?3, 'x', 1, 0)",
+                    params![file.user, file.path, file.size as i64],
+                )?;
+                Ok(())
+            }
+        })
+        .await?;
+        cache.certify(&album, &file).await?;
+        cache.certify(&edit, &file).await?;
+        cache.refuse(&album, &file).await?;
+        assert!(!cache.certified(&album, &file).await?, "the refused recording");
+        assert!(cache.certified(&edit, &file).await?, "another recording of the id");
+        let rows = |db: Db| async move {
+            db.call(|c| Ok(c.query_row("SELECT COUNT(*) FROM soulseek_files", [], |r| r.get::<_, i64>(0))?))
+                .await
+        };
+        assert_eq!(rows(db.clone()).await?, 1, "the other recording still has its file");
+        cache.refuse(&edit, &file).await?;
+        assert_eq!(rows(db).await?, 0, "no recording holds the file any more");
         Ok(())
     }
 }
