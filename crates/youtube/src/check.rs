@@ -450,15 +450,16 @@ async fn library_ref(svc: &Service, track: &Track) -> Option<Kept> {
     // Removed when this check ends however it does, a dropped (cancelled) one included.
     let scratch = Scratch(dir.join(format!("library-{}-{read}", plain(&stamp(track)))));
     let (written, digest) = copy_body(resp.into_body(), &scratch.0, size).await?;
-    // The row is still this recording and file after the read (a save replacing the file in
-    // between is not it), and a second read of the library's stream is these very bytes: a file
-    // of the same length written in between is not the audio that was fingerprinted.
+    // Both reads are of the row validated first: it is this recording and file still after the
+    // second read (a save replacing the file during either is not it), and the second read is these
+    // very bytes (a file of the same length written in between is not the audio fingerprinted).
+    let again = match library.stream(&track.id, None).await {
+        Ok(again) => digest_body(again.into_body(), size).await,
+        Err(_) => None,
+    };
     let steady = written == size
-        && saved_recording(&library, track).await.is_some_and(|now| now == row)
-        && match library.stream(&track.id, None).await {
-            Ok(again) => digest_body(again.into_body(), size).await == Some((size, digest)),
-            Err(_) => false,
-        };
+        && again == Some((size, digest))
+        && saved_recording(&library, track).await.is_some_and(|now| now == row);
     if !steady {
         return None;
     }
@@ -1650,6 +1651,59 @@ pub(crate) mod tests {
                 _ => self.0.stream(id, range).await,
             }
         }
+    }
+
+    /// A library whose row names another file once the second read has been opened: both reads
+    /// must be of the row validated, so neither is a reference.
+    struct Replaced(Shelf, std::sync::atomic::AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl Library for Replaced {
+        async fn search(&self, q: &str, n: usize) -> lull_core::Result<Vec<Track>> {
+            self.0.search(q, n).await
+        }
+        async fn saved(&self, ids: &[TrackId]) -> lull_core::Result<Vec<Track>> {
+            let mut rows = self.0.saved(ids).await?;
+            if self.1.load(std::sync::atomic::Ordering::Relaxed) >= 2 {
+                for file in rows.iter_mut().filter_map(|row| row.file.as_mut()) {
+                    file.size_bytes = file.size_bytes.map(|n| n + 1);
+                }
+            }
+            Ok(rows)
+        }
+        async fn stream(
+            &self,
+            id: &TrackId,
+            range: Option<axum::http::HeaderValue>,
+        ) -> lull_core::Result<axum::response::Response> {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.0.stream(id, range).await
+        }
+    }
+
+    /// LUL2-49 round 14: the two reads and the row check name one item. A row that stops being the
+    /// validated one while the second read is made (the library's item replaced) is no reference,
+    /// and leaves no scratch copy.
+    #[tokio::test]
+    async fn both_library_reads_must_be_of_the_row_validated_before_them()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let (svc, data) = service("replaced").await?;
+        std::fs::create_dir_all(&data)?;
+        let file = data.join("saved.wav");
+        tone(&file)?;
+        let bytes = std::fs::read(&file)?;
+        let song = song();
+        svc.use_library(Arc::new(Replaced(
+            Shelf(vec![saved_as(&song, &bytes, Some(bytes.len() as u64))]),
+            std::sync::atomic::AtomicUsize::new(0),
+        )));
+        assert!(
+            library_ref(&svc, &song).await.is_none(),
+            "the row changed while the second read was made"
+        );
+        assert!(scratch_files(&svc).is_empty(), "left behind: {:?}", scratch_files(&svc));
+        let _ = std::fs::remove_dir_all(&data);
+        Ok(())
     }
 
     fn scratch_files(svc: &Service) -> Vec<std::ffi::OsString> {

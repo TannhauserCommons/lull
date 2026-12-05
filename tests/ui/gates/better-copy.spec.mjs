@@ -17,7 +17,7 @@ const fixtureClient = () => `${test.info().testId}:${test.info().repeatEachIndex
 const youtube = (id, job, size) => ({
   trackId: id, jobId: job, status: 'streaming', attempt: 1, peer: 'YouTube', format: 'YouTube · Opus 160', youtube: true,
   received: size, size, ranges: [[0, 1]], speed: 0, failedPeers: [], peersFound: 0, belowMinimum: false, unverified: false,
-  upgrade: { peer: 'quietcanal', path: 'Music\\Artist\\Album\\01 - Song.mp3', format: 'MP3 320', status: 'streaming', received: size, size, ready: true },
+  upgrade: { peer: 'quietcanal', path: 'Music\\Artist\\Album\\01 - Song.mp3', format: 'MP3 320', status: 'streaming', received: size, size, ready: true, jobId: 'fixture-offer' },
 });
 
 async function setUp(page, request, n) {

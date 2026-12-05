@@ -37,7 +37,7 @@ const playing = (id, o = {}) => ({
   received: SIZE, size: SIZE, ranges: [[0, 1]], speed: 0, seekAheadS: null, failedPeers: [], peersFound: 6, belowMinimum: true,
   unverified: false, upgrade: null, ...o,
 });
-const offer = (o = {}) => ({ peer: 'winner', path: PATH, format: 'MP3 320', status: 'streaming', received: SIZE, size: SIZE, ready: true, ...o });
+const offer = (o = {}) => ({ peer: 'winner', path: PATH, format: 'MP3 320', status: 'streaming', received: SIZE, size: SIZE, ready: true, jobId: 'fixture-offer', ...o });
 
 async function setUp(page, request, { slowSwitch = false, desktop = false } = {}) {
   await page.context().setExtraHTTPHeaders({ 'x-fixture-client': fixtureClient() });
