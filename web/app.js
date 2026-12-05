@@ -2582,6 +2582,9 @@
   /* manual source choice (source picker): useSource(trackId, { peer, path, format, sizeBytes, speed }). The playing
      song switches mid-song (ADR-0008): the chosen peer's stream reopens at the same time, as the same play. */
   P.useSource = function (trackId, source, uid) {
+    /* an answer to an Ask belongs to the entry that asked and to nothing else: when that entry is no longer the one
+       playing (skipped, replaced, gone), the answer does nothing and says so, never moving another entry of the song */
+    if (uid && !P.isEntry(uid)) return false;
     var onIndex = ps.queue[ps.index] && ps.queue[ps.index].trackId === trackId;     // the playing copy, when the song is queued twice
     var i = uid ? ps.queue.findIndex(function (q) { return q.uid === uid; })      // the entry that asked (Ask), whichever is playing
       : onIndex ? ps.index : ps.queue.findIndex(function (q) { return q.trackId === trackId; });
@@ -2590,7 +2593,13 @@
     else ps.queue[i].source = source;
     load(i, current ? { forceSoulseek: true, at: ps.pos, autoplay: ps.playing, keepPlay: true } : { forceSoulseek: true });
     queueChanged();
+    return true;
   };
+  /* whether the entry with this uid is the one playing now (what an Ask sheet may still act on) */
+  P.isEntry = function (uid) { var e = ps.queue[ps.index]; return !!e && e.uid === uid; };
+  /* Skip and Play best from an Ask sheet: only for the entry that opened it */
+  P.skipEntry = function (uid) { if (!P.isEntry(uid)) return false; P.next(); return true; };
+  P.restartEntry = function (uid) { if (!P.isEntry(uid)) return false; load(ps.index, { at: 0 }); return true; };
   P.retry = function () { load(ps.index, { at: ps.status === 'failed' ? 0 : ps.pos }); };
   /* a saved song Jellyfin can't serve: stream it from Soulseek instead */
   P.trySoulseek = function () { if (P.current()) load(ps.index, { forceSoulseek: true }); };
@@ -2752,10 +2761,16 @@
   });
 
   /* ---------- server `stream` events: the Soulseek side of the playing song ---------- */
+  function ownsStreamEvent(q, ev) {
+    if (!q || q.trackId !== ev.trackId) return false;
+    var named = (ev.plays || []).concat(ev.play ? [ev.play] : []), mine = playOf(q);
+    return !named.length || !mine || named.indexOf(mine) >= 0;
+  }
   function onStreamEvent(ev) {
-    var e = cur && cur.trackId === ev.trackId ? cur : nxt && nxt.trackId === ev.trackId ? nxt : null;
+    /* an event belongs to the queue entry whose play it names (`play`, or one of `plays` when entries share a
+       transfer); the same song's other entry, playing or next, is tried in turn and never takes it */
+    var e = [cur, nxt].filter(function (q) { return ownsStreamEvent(q, ev); })[0];
     if (!e || !e.soulseek) return;
-    if (ev.play && playOf(e) && ev.play !== playOf(e)) return;   // another queue entry's play of the same song
     if (ev.size && ev.received >= ev.size) e.complete = true;
     /* a fallback to another peer ends the old response: reopen the stream and seek back to where we were.
        The first event of a fetch only says which attempt the response already belongs to (the hub sends one on

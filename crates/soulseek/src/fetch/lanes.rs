@@ -39,6 +39,8 @@ struct Inner {
     cancels: Mutex<HashMap<String, (i64, u32)>>,
     /// Copies (peer, path) a lane has asked for or a race winner is bringing: nobody else asks.
     claimed: Mutex<std::collections::HashSet<(String, String)>>,
+    /// Woken when any claim is released, for the transfers that wait for a file's holder.
+    released: tokio::sync::Notify,
 }
 
 /// A copy claimed for one lane; released when dropped.
@@ -52,6 +54,7 @@ impl Drop for Claim {
         if let Ok(mut claimed) = self.lanes.inner.claimed.lock() {
             claimed.remove(&self.copy);
         }
+        self.lanes.inner.released.notify_waiters();
     }
 }
 
@@ -148,6 +151,12 @@ impl Lanes {
             lanes: self.clone(),
             copy,
         })
+    }
+
+    /// Resolves when some claim is released; ask for it before the claim is tried, so a release
+    /// between the try and the wait is not missed.
+    pub(super) fn release_wait(&self) -> tokio::sync::futures::Notified<'_> {
+        self.inner.released.notified()
     }
 
     /// Whether `peer` may be raced: fewer than `CANCELS_A_DAY` of its sending uploads were cancelled today.

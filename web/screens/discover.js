@@ -1226,7 +1226,11 @@
     return sheet;
   }
   App.hooks.sourcePicker = function (trackId, o) { openPicker(trackId, o); };
-  App.action('disc-choose-skip', function () { P.next(); });
+  App.action('disc-choose-skip', function () {
+    var pk = picker;
+    if (pk && pk.uid && !P.skipEntry(pk.uid)) App.toast('That song is no longer waiting for a pick', { group: 'source' });
+    else if (!pk || !pk.uid) P.next();
+  });
   App.action('disc-src-sort', function (el) {
     var pk = picker; if (!pk || pk.closed) return;
     pk.sort = el.getAttribute('data-value');
@@ -1241,7 +1245,10 @@
       App.toast('Retrying the save from ' + s.peer + ', ' + fmt(s.format).label, { confirms: true, group: 'source', icon: 'soulseek' });
       return;
     }
-    P.useSource(pk.trackId, sourceFor(s), pk.uid);
+    if (P.useSource(pk.trackId, sourceFor(s), pk.uid) === false) {
+      App.toast('That song is no longer waiting for a pick', { group: 'source' });
+      return;
+    }
     /* a YouTube copy's format already names YouTube ("YouTube · Opus 160") */
     var label = s.peer === 'YouTube' ? String(s.format).replace(/^YouTube · /, '') : fmt(s.format).label;
     App.toast((note ? 'Trying ' + s.peer + ' again, ' : 'Playing from ' + s.peer + ', ') + label, { confirms: true, group: 'source', icon: s.peer === 'YouTube' ? 'globe' : 'soulseek' });
@@ -1258,7 +1265,12 @@
   /* the best source that hasn't failed; before any source has answered, the player (or the save job) picks on its own */
   App.action('disc-play-best', function (el) {
     var id = el.getAttribute('data-id'), pk = picker && picker.trackId === id ? picker : null;
-    if (!pk || !pk.sources || !pk.sources.length) { if (pk && pk.forSave) App.saves.retry(id); else P.playTrack(id); return; }
+    if (!pk || !pk.sources || !pk.sources.length) {
+      if (pk && pk.forSave) App.saves.retry(id);
+      else if (pk && pk.uid) { if (!P.restartEntry(pk.uid)) App.toast('That song is no longer waiting for a pick', { group: 'source' }); }
+      else P.playTrack(id);
+      return;
+    }
     var notes = failedNotes(id, pk.sources);
     useSource(pk, pk.sources.filter(function (s) { return !notes[s.peer]; })[0] || pk.sources[0]);
   });
