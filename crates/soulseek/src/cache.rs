@@ -319,7 +319,12 @@ impl Cache {
     /// the paths of fetches still transferring or read, whatever their release, size or
     /// recording) uses the very file; with none it is removed, the pin check and the unlink under one hold of the pins so no play pins the song
     /// between them, and its row stays when the unlink fails.
-    pub async fn refuse(&self, track: &Track, source: &SourceRef, in_use: &[PathBuf]) -> Result<()> {
+    pub async fn refuse(
+        &self,
+        track: &Track,
+        source: &SourceRef,
+        in_use: &(dyn Fn() -> Vec<PathBuf> + Send + Sync),
+    ) -> Result<()> {
         let (recording, track_id, user, path, size) = (
             lull_core::catalog::recording_key(track),
             track.id.as_str().to_owned(),
@@ -327,6 +332,8 @@ impl Cache {
             source.path.clone(),
             i64::try_from(source.size).unwrap_or(i64::MAX),
         );
+        // Evidence of any release, recording or size for the file's path keeps the one file on
+        // disk: the cache holds a single copy per user and path.
         let still_held = self
             .db
             .call(move |c| {
@@ -337,8 +344,8 @@ impl Cache {
                 )?;
                 Ok(c.query_row(
                     "SELECT EXISTS (SELECT 1 FROM soulseek_match_evidence
-                                    WHERE user = ?1 AND remote_path = ?2 AND size = ?3)",
-                    params![user, path, size],
+                                    WHERE user = ?1 AND remote_path = ?2)",
+                    params![user, path],
                     |row| row.get::<_, bool>(0),
                 )?)
             })
@@ -352,8 +359,7 @@ impl Cache {
             .into_iter()
             .find(|e| e.source.user == source.user && e.source.path == source.path && e.source.size == source.size);
         match file {
-            Some(file) if in_use.contains(&file.path) => Ok(()),
-            Some(file) => self.remove_unless_pinned(&file).await,
+            Some(file) => self.remove_unless_pinned(&file, in_use).await,
             None => Ok(()),
         }
     }
@@ -361,13 +367,15 @@ impl Cache {
     /// Removes exactly `e` (its size's row and evidence) unless a play, preload or save holds its
     /// song. The pins stay locked across the unlink, a short synchronous call, so a pin cannot
     /// land between the check and the removal.
-    async fn remove_unless_pinned(&self, e: &Entry) -> Result<()> {
+    async fn remove_unless_pinned(&self, e: &Entry, in_use: &(dyn Fn() -> Vec<PathBuf> + Send + Sync)) -> Result<()> {
         {
             let pins = self
                 .pins
                 .lock()
                 .map_err(|_| Error::internal("the cache's pins are poisoned"))?;
-            if pins.contains_key(&e.track) {
+            // Read under the pins, beside the unlink: a transfer or reader that began since the
+            // caller looked still protects the very file.
+            if pins.contains_key(&e.track) || in_use().contains(&e.path) {
                 return Ok(());
             }
             match std::fs::remove_file(&e.path) {
@@ -904,18 +912,18 @@ mod tests {
             size: 8192,
             ..file.clone()
         };
-        cache.refuse(&album, &another_size, &[]).await?;
+        cache.refuse(&album, &another_size, &Vec::new).await?;
         assert!(
             cache.certified(&album, &file).await?,
             "another size of the path is another file"
         );
 
-        cache.refuse(&album, &file, &[]).await?;
+        cache.refuse(&album, &file, &Vec::new).await?;
         assert!(!cache.certified(&album, &file).await?, "the refused recording");
         assert!(cache.certified(&edit, &file).await?, "another recording of the id");
         assert!(on_disk.exists(), "the other recording still has its file");
 
-        cache.refuse(&edit, &file, &[]).await?;
+        cache.refuse(&edit, &file, &Vec::new).await?;
         assert!(!on_disk.exists(), "no recording holds the file any more");
         let rows = db
             .call(|c| Ok(c.query_row("SELECT COUNT(*) FROM soulseek_files", [], |r| r.get::<_, i64>(0))?))
@@ -975,14 +983,14 @@ mod tests {
         cache.certify(&album, &file).await?;
 
         let hold = cache.pin(&album.id);
-        cache.refuse(&album, &file, &[]).await?;
+        cache.refuse(&album, &file, &Vec::new).await?;
         assert!(on_disk.exists(), "a playing song's file is not removed");
         assert_eq!(rows().await?, 1, "and stays tracked");
         drop(hold);
 
         // Another release's play still reads the very file: it stays, tracked, whatever this
         // song's evidence says.
-        cache.refuse(&album, &file, std::slice::from_ref(&on_disk)).await?;
+        cache.refuse(&album, &file, &|| vec![on_disk.clone()]).await?;
         assert!(on_disk.exists(), "a file another fetch uses is not removed");
         assert_eq!(rows().await?, 1, "and stays tracked");
         cache.certify(&album, &file).await?;
@@ -996,7 +1004,7 @@ mod tests {
             .map_err(|e| Error::internal(e.to_string()))?;
         cache.certify(&album, &file).await?;
         assert!(
-            cache.refuse(&album, &file, &[]).await.is_err(),
+            cache.refuse(&album, &file, &Vec::new).await.is_err(),
             "the failed unlink is reported"
         );
         assert_eq!(rows().await?, 1, "and the row stays");

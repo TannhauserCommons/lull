@@ -2221,7 +2221,7 @@
   function playOf(e) { return e && e.uid ? playSalt + e.uid : null; }
   function streamUrl(t, source, forceSoulseek, play) {
     if (App.isSaved(t.id) && !forceSoulseek) return M.url('/api/library/stream/' + encodeURIComponent(t.id));
-    var q = source ? '?peer=' + encodeURIComponent(source.peer) + '&path=' + encodeURIComponent(source.path) + (source.result ? '&result=true' : '') : '';
+    var q = source ? '?peer=' + encodeURIComponent(source.peer) + '&path=' + encodeURIComponent(source.path) + (source.result ? '&result=true' : '') + (source.job ? '&job=' + encodeURIComponent(source.job) : '') : '';
     if (play) q += (q ? '&' : '?') + 'play=' + encodeURIComponent(play);
     return M.url('/api/stream/' + encodeURIComponent(t.id) + q);
   }
@@ -2801,7 +2801,7 @@
       /* streaming `below: ask`: no copy passes the minimum; the listener picks one of `choices` (or skips) */
       case 'choose':
         ps.status = 'choose'; ps.choices = ev.choices || [];
-        if (!e.asked) { e.asked = true; App.hooks.sourcePicker(e.trackId, { choose: true, play: playOf(e), uid: e.uid }); }
+        if (!e.asked) { e.asked = true; App.hooks.sourcePicker(e.trackId, { choose: true, play: playOf(e), uid: e.uid, job: ev.jobId }); }
         break;
       case 'finding': case 'queued': case 'stalled':
         if (!heard || ev.status === 'stalled') ps.status = ev.status; break;
@@ -2841,7 +2841,7 @@
     if (!up) { ps.upgrade = null; return; }
     var key = up.peer + '\n' + up.path;
     if (!e.better || e.better.key !== key) e.better = { key: key, tries: 0, note: null };
-    ps.upgrade = { peer: up.peer, path: up.path, format: up.format, pct: up.size ? clamp(up.received / up.size, 0, 1) : 0,
+    ps.upgrade = { peer: up.peer, path: up.path, job: up.jobId, format: up.format, pct: up.size ? clamp(up.received / up.size, 0, 1) : 0,
       state: e.better.note ? 'next-play' : up.ready ? 'ready' : 'arriving', note: e.better.note };
     trySwitch();
   }
@@ -2852,7 +2852,7 @@
     var up = ps.upgrade;
     if (!why || !up || e.better.told) return;
     e.better.told = true;
-    M.api('/api/stream/' + encodeURIComponent(e.trackId) + '/not-switched', { method: 'POST', body: { peer: up.peer, path: up.path, why: why, play: playOf(e) } }).catch(function () {});
+    M.api('/api/stream/' + encodeURIComponent(e.trackId) + '/not-switched', { method: 'POST', body: { peer: up.peer, path: up.path, job: up.job, why: why, play: playOf(e) } }).catch(function () {});
   }
   /* switch when the song plays steadily, far enough from its end, from a copy nobody picked, with the better copy
      here up to a little past where the song is; anything else waits for a later tick */
@@ -2868,11 +2868,11 @@
     if (now !== 'switch') return;
     var t = M.track(e.trackId); if (!t) return;
     var id = encodeURIComponent(t.id), from = P.playingCopy().format, at = ps.pos;
-    var url = M.url('/api/stream/' + id + '/copy?peer=' + encodeURIComponent(up.peer) + '&path=' + encodeURIComponent(up.path) + '&play=' + encodeURIComponent(playOf(e) || ''));
+    var url = M.url('/api/stream/' + id + '/copy?peer=' + encodeURIComponent(up.peer) + '&path=' + encodeURIComponent(up.path) + '&play=' + encodeURIComponent(playOf(e) || '') + (up.job ? '&job=' + encodeURIComponent(up.job) : ''));
     switching = true; up.state = 'switching'; releaseNext(); changed('source');
     out.switchTo(item(e, t, url), { commit: function () {
       /* the answer is the copy's own job's event: followed from here, so every surface names it as the fade begins */
-      return M.api('/api/stream/' + id + '/switch', { method: 'POST', body: { peer: up.peer, path: up.path, play: playOf(e) } }).then(function (ev) {
+      return M.api('/api/stream/' + id + '/switch', { method: 'POST', body: { peer: up.peer, path: up.path, job: up.job, play: playOf(e) } }).then(function (ev) {
         if (cur !== e || !ev || !ev.jobId) return;
         e.job = ev.jobId; e.attempt = ev.attempt || 0;
         onStreamEvent(ev);

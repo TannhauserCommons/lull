@@ -1202,7 +1202,7 @@
   function openPicker(trackId, o) {
     var t = M.track(trackId); if (!t) return null;
     var forSave = !!(o && o.forSave), choose = !!(o && o.choose);
-    var pk = picker = { trackId: trackId, forSave: forSave, choose: choose, play: (o && o.play) || null, uid: (o && o.uid) || null, sources: null, youtube: null, done: false, error: null, sort: 'score', stop: null, closed: false };
+    var pk = picker = { trackId: trackId, forSave: forSave, choose: choose, play: (o && o.play) || null, uid: (o && o.uid) || null, job: (o && o.job) || null, sources: null, youtube: null, done: false, error: null, sort: 'score', stop: null, closed: false };
     var sheet;
     function repaint() {
       if (pk.closed) return;
@@ -1245,7 +1245,7 @@
       App.toast('Retrying the save from ' + s.peer + ', ' + fmt(s.format).label, { confirms: true, group: 'source', icon: 'soulseek' });
       return;
     }
-    if (P.useSource(pk.trackId, sourceFor(s), pk.uid) === false) {
+    if (P.useSource(pk.trackId, pk.job ? Object.assign(sourceFor(s), { job: pk.job }) : sourceFor(s), pk.uid) === false) {
       App.toast('That song is no longer waiting for a pick', { group: 'source' });
       return;
     }

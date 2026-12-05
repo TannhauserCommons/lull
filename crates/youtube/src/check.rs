@@ -445,27 +445,50 @@ async fn library_ref(svc: &Service, track: &Track) -> Option<Kept> {
     if row.size_bytes.is_some_and(|n| n != bytes.len() as u64) || saved_recording(&library, track).await? != row {
         return None;
     }
-    let dir = svc.dir.join("check");
-    tokio::fs::create_dir_all(&dir).await.ok()?;
-    // One file per read: two checks of the same song never write or remove each other's bytes.
-    static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let read = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let path = dir.join(format!("library-{}-{read}", plain(&stamp(track))));
-    tokio::fs::write(&path, &bytes).await.ok()?;
-    let p = path.clone();
-    let print = tokio::task::spawn_blocking(move || sound::print_file(&p, Some(FILE_SPAN_S)))
-        .await
-        .ok()?;
-    let _ = tokio::fs::remove_file(&path).await;
-    let print = print
-        .map_err(|why| tracing::debug!(why, "fingerprinting the library's copy"))
-        .ok()?;
+    let print = print_bytes(
+        svc,
+        &format!("library-{}", plain(&stamp(track))),
+        None,
+        &bytes,
+        Some(FILE_SPAN_S),
+    )
+    .await?;
     // The decoded audio is as long as the saved recording: the bytes are its own.
     if is_the_audio(track, print.seconds, Some(FILE_SPAN_S)) != Some(true) {
         return None;
     }
     keep_print(svc, &key, &print.items).await;
     Some(kept("library", track.id.as_str(), &key, &print.items))
+}
+
+/// Fingerprints exactly `bytes`, the ones a caller opened and checked: written once to a private
+/// file of their own (two checks never write or remove each other's), so the audio decoded is
+/// the audio read, whatever happens to the original file after.
+async fn print_bytes(
+    svc: &Service,
+    name: &str,
+    extension: Option<&str>,
+    bytes: &[u8],
+    limit: Option<f64>,
+) -> Option<Print> {
+    let dir = svc.dir.join("check");
+    tokio::fs::create_dir_all(&dir).await.ok()?;
+    static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let read = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut file = format!("read-{name}-{read}");
+    if let Some(ext) = extension {
+        file = format!("{file}.{ext}");
+    }
+    let path = dir.join(file);
+    tokio::fs::write(&path, bytes).await.ok()?;
+    let p = path.clone();
+    let print = tokio::task::spawn_blocking(move || sound::print_file(&p, limit))
+        .await
+        .ok()?;
+    let _ = tokio::fs::remove_file(&path).await;
+    print
+        .map_err(|why| tracing::debug!(why, "fingerprinting the opened bytes"))
+        .ok()
 }
 
 /// The song's finished Soulseek copies, each fingerprinted once (but the one being checked).
@@ -759,11 +782,17 @@ pub async fn confirm(svc: &Service, track: &Track, video: &str, path: Option<&Pa
         return;
     }
     remember(svc, track, video, Verdict::Same(0.0), listener).await;
-    let Some(path) = path.map(Path::to_owned) else { return };
-    let whole = match tokio::task::spawn_blocking(move || sound::print_file(&path, None)).await {
-        Ok(Ok(print)) => print,
-        Ok(Err(why)) => return tracing::info!(video, why, "can't fingerprint the confirmed copy"),
-        Err(_) => return,
+    let Some(path) = path else { return };
+    // The file is read once and the print is of those bytes: a file replaced after the read, or
+    // growing while it is read, can't make the print one of other audio than was opened.
+    let extension = path.extension().and_then(|e| e.to_str()).map(str::to_owned);
+    let bytes = match tokio::fs::read(path).await {
+        Ok(bytes) if bytes.len() as u64 <= LIBRARY_MAX as u64 => bytes,
+        Ok(_) => return tracing::info!(video, "the confirmed file is too large to fingerprint"),
+        Err(e) => return tracing::info!(video, error = %e, "can't open the confirmed copy"),
+    };
+    let Some(whole) = print_bytes(svc, "confirmed", extension.as_deref(), &bytes, None).await else {
+        return tracing::info!(video, "can't fingerprint the confirmed copy");
     };
     if is_the_audio(track, whole.seconds, None) == Some(false) {
         return tracing::info!(
