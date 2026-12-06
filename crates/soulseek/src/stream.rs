@@ -22,7 +22,9 @@ const CHUNK: usize = 64 * 1024;
 /// Re-checks the file this often while waiting for slskd to write more.
 const TICK: Duration = Duration::from_millis(250);
 
-pub async fn serve(mut fetch: Arc<Fetch>, headers: &HeaderMap) -> Result<Response> {
+/// `play`: the queue entry the response is for; it ends if that entry says No to the copy while
+/// other entries go on playing the same transfer.
+pub async fn serve(mut fetch: Arc<Fetch>, headers: &HeaderMap, play: Option<&str>) -> Result<Response> {
     let requested = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
     // Start fast's race: another fetch may become the song's before this one sends a byte; the
     // response serves that one (its successor), as the player's next request would.
@@ -65,6 +67,7 @@ pub async fn serve(mut fetch: Arc<Fetch>, headers: &HeaderMap) -> Result<Respons
         fetch: fetch.clone(),
         asked: None,
         rx,
+        play: play.filter(|p| !p.is_empty()).map(str::to_owned),
         attempt: p.attempt,
         span,
         pos: span.start,
@@ -172,6 +175,7 @@ struct Feed {
     fetch: Arc<Fetch>,
     asked: Option<(u64, Waiting)>,
     rx: watch::Receiver<Progress>,
+    play: Option<String>,
     attempt: u32,
     span: Span,
     pos: u64,
@@ -188,6 +192,9 @@ fn chunks(state: Feed) -> impl futures_util::Stream<Item = std::io::Result<Bytes
         loop {
             if s.pos >= s.span.end {
                 return Ok(None);
+            }
+            if s.play.as_deref().is_some_and(|play| s.fetch.refused_for(play)) {
+                return Err(std::io::Error::other("the listener said this is not the song"));
             }
             let p = s.rx.borrow().clone();
             if p.attempt != s.attempt {

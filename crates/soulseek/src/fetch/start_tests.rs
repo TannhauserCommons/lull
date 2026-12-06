@@ -1061,7 +1061,7 @@ async fn a_start_serves_the_finished_copy_a_hedge_found_and_asks_nobody_for_it()
         axum::http::header::RANGE,
         axum::http::HeaderValue::from_static("bytes=100-299"),
     );
-    let response = crate::stream::serve(f.clone(), &headers).await?;
+    let response = crate::stream::serve(f.clone(), &headers, None).await?;
     assert_eq!(response.status(), axum::http::StatusCode::PARTIAL_CONTENT);
     assert_eq!(
         response
