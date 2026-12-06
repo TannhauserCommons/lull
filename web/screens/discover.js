@@ -1228,7 +1228,7 @@
   App.hooks.sourcePicker = function (trackId, o) { openPicker(trackId, o); };
   App.action('disc-choose-skip', function () {
     var pk = picker;
-    if (pk && pk.uid && !P.skipEntry(pk.uid)) App.toast('That song is no longer waiting for a pick', { group: 'source' });
+    if (pk && pk.uid && !P.skipEntry(pk.uid, pk.job)) App.toast('That song is no longer waiting for a pick', { group: 'source' });
     else if (!pk || !pk.uid) P.next();
   });
   App.action('disc-src-sort', function (el) {
@@ -1267,7 +1267,7 @@
     var id = el.getAttribute('data-id'), pk = picker && picker.trackId === id ? picker : null;
     if (!pk || !pk.sources || !pk.sources.length) {
       if (pk && pk.forSave) App.saves.retry(id);
-      else if (pk && pk.uid) { if (!P.restartEntry(pk.uid)) App.toast('That song is no longer waiting for a pick', { group: 'source' }); }
+      else if (pk && pk.uid) { if (!P.restartEntry(pk.uid, pk.job)) App.toast('That song is no longer waiting for a pick', { group: 'source' }); }
       else P.playTrack(id);
       return;
     }

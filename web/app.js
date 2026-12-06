@@ -2584,7 +2584,7 @@
   P.useSource = function (trackId, source, uid) {
     /* an answer to an Ask belongs to the entry that asked and to nothing else: when that entry is no longer the one
        playing (skipped, replaced, gone), the answer does nothing and says so, never moving another entry of the song */
-    if (uid && !P.isEntry(uid)) return false;
+    if (uid && !P.isEntry(uid, source && source.job)) return false;
     var onIndex = ps.queue[ps.index] && ps.queue[ps.index].trackId === trackId;     // the playing copy, when the song is queued twice
     var i = uid ? ps.queue.findIndex(function (q) { return q.uid === uid; })      // the entry that asked (Ask), whichever is playing
       : onIndex ? ps.index : ps.queue.findIndex(function (q) { return q.trackId === trackId; });
@@ -2596,10 +2596,11 @@
     return true;
   };
   /* whether the entry with this uid is the one playing now (what an Ask sheet may still act on) */
-  P.isEntry = function (uid) { var e = ps.queue[ps.index]; return !!e && e.uid === uid; };
-  /* Skip and Play best from an Ask sheet: only for the entry that opened it */
-  P.skipEntry = function (uid) { if (!P.isEntry(uid)) return false; P.next(); return true; };
-  P.restartEntry = function (uid) { if (!P.isEntry(uid)) return false; load(ps.index, { at: 0 }); return true; };
+  P.isEntry = function (uid, job) { return LullRules.asksFor(ps.queue[ps.index], uid, job); };
+  /* Skip and Play best from an Ask sheet: only for the entry that opened it, and while that entry's fetch is still the
+     job that asked (a revisited row has a new job) */
+  P.skipEntry = function (uid, job) { if (!P.isEntry(uid, job)) return false; P.next(); return true; };
+  P.restartEntry = function (uid, job) { if (!P.isEntry(uid, job)) return false; load(ps.index, { at: 0 }); return true; };
   P.retry = function () { load(ps.index, { at: ps.status === 'failed' ? 0 : ps.pos }); };
   /* a saved song Jellyfin can't serve: stream it from Soulseek instead */
   P.trySoulseek = function () { if (P.current()) load(ps.index, { forceSoulseek: true }); };
