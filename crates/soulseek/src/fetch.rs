@@ -135,9 +135,6 @@ fn offered_as(u: &Fetch, job: Option<&str>) -> bool {
     job.is_none_or(|job| u.job_id == job)
 }
 
-/// The most times one stop follows its entry to another fetch.
-const MOVES: usize = 8;
-
 /// How long a named copy waits for another transfer's claim on its file, and how often it asks.
 const CLAIM_WAIT: Duration = Duration::from_secs(30);
 
@@ -786,9 +783,10 @@ impl Fetcher {
         };
         // An entry's transfer can change hands between the lookup and the release (an adoption or
         // a hand-over moves its membership): the release then finds it absent and looks again,
-        // so the stop reaches the fetch that carries the entry now. Each retry follows a move
-        // that happened, and an entry moves a handful of times, never without end.
-        for _ in 0..MOVES {
+        // so the stop reaches the fetch that carries the entry now. `by_play` and `release_play`
+        // ask the same membership, so a release finds the entry absent only because a move happened
+        // in between: every turn follows one, and a stop is never dropped.
+        loop {
             let Some(f) = self.by_play(&key, play) else {
                 return;
             };
@@ -5752,6 +5750,15 @@ mod tests {
             };
             let first = hub.stream_entry(single.clone(), entry("single"), &profile).await?;
             drained(open_range(&first, "bytes=0-").await?).await?;
+            // The last byte is served before the transfer records the finished file, so the song is
+            // in the cache only once the fetch has ended.
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !first.now().ended() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .map_err(|_| Error::internal("the single's transfer did not finish"))?;
             let on_disk = first
                 .now()
                 .path
@@ -5781,15 +5788,16 @@ mod tests {
             assert_eq!(drained(held).await?, bytes, "the reader got the whole file");
 
             // The last reader is done: the same refusal now retires exactly that file.
-            // The hub's history of ended fetches is the last other handle on it.
+            // The fetch's own task and the hub's history of ended fetches are the other handles on
+            // it. The task is still finishing when the reader is done (it files the fetch in that
+            // history as it ends), so the history is cleared until the fetch is gone.
             let weak = Arc::downgrade(&first);
             drop(first);
-            hub.ended_fetches
-                .lock()
-                .map_err(|_| Error::internal("the history is poisoned"))?
-                .clear();
             tokio::time::timeout(Duration::from_secs(10), async {
                 while weak.strong_count() > 0 {
+                    if let Ok(mut ended) = hub.ended_fetches.lock() {
+                        ended.clear();
+                    }
                     tokio::task::yield_now().await;
                 }
             })
