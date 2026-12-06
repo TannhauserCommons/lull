@@ -437,7 +437,11 @@ impl Cache {
                     let bytes = e.ranges.as_ref().map_or(m.len(), Ranges::total);
                     present.push((e, bytes));
                 }
-                Err(_) => self.forget(&e.source).await?,
+                // Only a file that is not there retires its own row: another read error says nothing
+                // of the file, and a newer row of the same peer and path (another size) is another
+                // write's.
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => self.retire(&e).await?,
+                Err(_) => {}
             }
         }
         Ok(present)
@@ -872,6 +876,45 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    /// A file that is gone retires its own row and evidence when the cache is measured, and only
+    /// that one: another row, and a file that is there, stay.
+    #[tokio::test]
+    async fn a_file_that_is_gone_retires_only_its_own_row() -> Result<()> {
+        let fx = Fixture::new("gone", 1_000)?;
+        let gone = fx.file(1, 10).await?;
+        fx.file(2, 10).await?;
+        std::fs::remove_file(&gone).map_err(|e| Error::internal(e.to_string()))?;
+        fx.cache.make_room(0).await?;
+        assert!(
+            fx.cache.entries_for(&TrackId("t-1".into())).await?.is_empty(),
+            "the missing file's row is gone"
+        );
+        assert_eq!(
+            fx.cache.entries_for(&TrackId("t-2".into())).await?.len(),
+            1,
+            "another file's row stays"
+        );
+        Ok(())
+    }
+
+    /// Only a file that is not there retires its row: a path that cannot be read for another reason
+    /// (here a folder that is a file) says nothing of the bytes, and the row stays.
+    #[tokio::test]
+    async fn an_unreadable_path_does_not_retire_its_row() -> Result<()> {
+        let fx = Fixture::new("unreadable", 1_000)?;
+        let blocker = fx.file(1, 10).await?;
+        let mut e = entry(3, 3);
+        e.path = blocker.join("child");
+        fx.cache.record(e).await?;
+        fx.cache.make_room(0).await?;
+        assert_eq!(
+            fx.cache.entries_for(&TrackId("t-3".into())).await?.len(),
+            1,
+            "a read error other than not-found keeps the row"
+        );
+        Ok(())
     }
 
     #[tokio::test]
