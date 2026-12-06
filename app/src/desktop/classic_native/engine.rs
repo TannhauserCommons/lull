@@ -2055,12 +2055,15 @@ mod tests {
             copy_path("s", &named),
             "/api/stream/s/copy?peer=better&path=rips%2Fs.flac&job=offer%201"
         );
-        let unnamed = Upgrade {
-            job_id: None,
-            ..named
-        };
-        assert_eq!(switch_body(&unnamed), json!({ "peer": "better", "path": "rips/s.flac" }));
-        assert_eq!(copy_path("s", &unnamed), "/api/stream/s/copy?peer=better&path=rips%2Fs.flac");
+        let unnamed = Upgrade { job_id: None, ..named };
+        assert_eq!(
+            switch_body(&unnamed),
+            json!({ "peer": "better", "path": "rips/s.flac" })
+        );
+        assert_eq!(
+            copy_path("s", &unnamed),
+            "/api/stream/s/copy?peer=better&path=rips%2Fs.flac"
+        );
     }
 
     const RATE: u32 = 48_000;
