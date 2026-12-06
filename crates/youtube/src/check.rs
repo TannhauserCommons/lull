@@ -522,16 +522,13 @@ struct Item {
 }
 
 impl Item {
-    /// What names the item: the validators the library sent, `None` when it sent none.
+    /// What names the item: its entity tag, with the modification time when sent. A modification
+    /// time alone can coincide for two files of one size, so a library that sends no entity tag
+    /// names no item and gives no reference.
     fn identity(&self) -> Option<String> {
-        match (&self.etag, &self.modified) {
-            (None, None) => None,
-            (etag, modified) => Some(format!(
-                "{}|{}",
-                etag.as_deref().unwrap_or_default(),
-                modified.as_deref().unwrap_or_default()
-            )),
-        }
+        self.etag
+            .as_ref()
+            .map(|etag| format!("{etag}|{}", self.modified.as_deref().unwrap_or_default()))
     }
 }
 
@@ -1712,6 +1709,28 @@ pub(crate) mod tests {
         );
         let _ = std::fs::remove_dir_all(&data);
         Ok(())
+    }
+
+    /// A modification time alone names no item: two files of one size can share it, so the library's
+    /// answer without an entity tag gives no reference, and a tag names the item with or without it.
+    #[test]
+    fn a_modification_time_alone_names_no_library_item() {
+        let at = Some("Tue, 01 Dec 2026 10:00:00 GMT".to_owned());
+        let stamped = Item {
+            etag: None,
+            modified: at.clone(),
+        };
+        assert_eq!(stamped.identity(), None);
+        let tagged = Item {
+            etag: Some("\"v1\"".into()),
+            modified: None,
+        };
+        let both = Item {
+            etag: Some("\"v1\"".into()),
+            modified: at,
+        };
+        assert!(tagged.identity().is_some());
+        assert_ne!(tagged.identity(), both.identity());
     }
 
     /// Staging is bounded and a short first read ends the check at once: a row naming more bytes

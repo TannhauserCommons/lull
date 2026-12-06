@@ -426,6 +426,7 @@ impl Fetch {
             crowd.left.push(play.to_owned());
             return Release::Left;
         }
+        crowd.left.push(play.to_owned());
         crowd.closed = true;
         Release::Last
     }
@@ -441,6 +442,13 @@ impl Fetch {
         }
         for entry in entries {
             self.join_play(&entry);
+        }
+    }
+
+    /// One entry plays through this fetch: it owns it when it has no owner yet.
+    fn take_entry(&self, play: &str) {
+        if self.play.set(play.to_owned()).is_err() {
+            self.join_play(play);
         }
     }
 
@@ -1037,7 +1045,10 @@ impl Fetcher {
         }
         // Another preset's fetch of the song, on the copy this device picked or one that suits
         // its preset: it plays here too, so the copy crosses the network once.
-        if let Some(f) = self.joinable_elsewhere(&track, &key, pick.as_ref(), (evidence.as_ref(), play.as_deref())) {
+        if let Some(f) = self
+            .joinable_elsewhere(&track, &key, pick.as_ref(), (evidence.as_ref(), play.as_deref()))
+            .filter(|f| play.as_deref().is_none_or(|p| f.join_play(p)))
+        {
             if let Ok(mut live) = self.live.lock() {
                 live.insert(key, f.clone());
             }
@@ -1347,13 +1358,20 @@ impl Fetcher {
             }
             upgrades.retain(|_, other| !Arc::ptr_eq(other, &u));
             let old = live.insert(key, u.clone());
-            if let Some(old) = &old {
+            // A choice is one entry's: entries still playing the old copy keep it (it moves to the
+            // side list for them), and only the choosing entry follows to the better one.
+            let others = old.as_ref().is_some_and(|o| {
+                play.filter(|p| !p.is_empty())
+                    .is_some_and(|p| o.plays().iter().any(|e| e != p))
+            });
+            if let Some(old) = old.as_ref().filter(|_| !others) {
                 for other in live.values_mut().filter(|other| Arc::ptr_eq(other, old)) {
                     *other = u.clone();
                 }
             }
-            old
+            (old, others)
         };
+        let (old, others) = old;
         u.picked.store(picked, Ordering::Relaxed);
         u.racing.store(false, Ordering::Relaxed);
         // One switch per play: no other race runs for this song now (ADR-0018).
@@ -1361,7 +1379,13 @@ impl Fetcher {
         want(&u, |w| w.streaming = true);
         let old = old.filter(|o| !Arc::ptr_eq(o, &u));
         if let Some(old) = &old {
-            u.inherit_entries(old);
+            match play.filter(|p| !p.is_empty()) {
+                Some(p) if others => {
+                    u.take_entry(p);
+                    old.release_play(p);
+                }
+                _ => u.inherit_entries(old),
+            }
         }
         // The player follows this job from now on: its events name the one it replaces, which
         // the player was following, so none of them is taken for another fetch's.
@@ -1373,7 +1397,13 @@ impl Fetcher {
             self.update(&u, |p| p.note = Some(note));
         }
         if let Some(old) = old {
-            self.retire(old);
+            if others {
+                if let Ok(mut side) = self.side.lock() {
+                    side.push(old);
+                }
+            } else {
+                self.retire(old);
+            }
         }
         tracing::info!(track = %track, job = u.job_id, picked, "the player switched to the better copy");
         self.bus.publish("stream", self.player_event(&u, &u.now()));
@@ -1916,16 +1946,24 @@ impl Fetcher {
             Slot::Live => &self.live,
             Slot::Upgrade => &self.upgrades,
         };
-        // A save that finds the player's offer in the upgrade slot runs beside it: replacing the
-        // offer would withdraw a copy the player was lined up to switch to.
-        let offered = slot == Slot::Upgrade && purpose == Purpose::Save && running(map, &key(&f)).is_some();
-        if offered {
-            if let Ok(mut side) = self.side.lock() {
-                side.retain(|other| !other.now().ended() || other.waited_on());
-                side.push(f.clone());
+        // A save never takes a slot a running fetch holds: the player's live fetch, or the offer it
+        // was lined up to switch to, goes on, and the save runs beside it. The check and the
+        // insert are one step, so a fetch installed in between is not displaced either.
+        let beside = match map.lock() {
+            Ok(mut m) => {
+                let occupied = purpose == Purpose::Save
+                    && m.get(&key(&f))
+                        .is_some_and(|held| !matches!(held.now().status, Status::Failed | Status::Cancelled));
+                if !occupied {
+                    m.insert(key(&f), f.clone());
+                }
+                occupied
             }
-        } else if let Ok(mut m) = map.lock() {
-            m.insert(key(&f), f.clone());
+            Err(_) => false,
+        };
+        if beside && let Ok(mut side) = self.side.lock() {
+            side.retain(|other| !other.now().ended() || other.waited_on());
+            side.push(f.clone());
         }
         f
     }
@@ -2418,6 +2456,8 @@ impl Fetcher {
     /// `f`'s place, a response waiting on `f` serves it instead, and its events name `f`'s job,
     /// so the player follows it. `f` ends (`why`, for Activity).
     fn hand_over(&self, f: &Fetch, u: &Arc<Fetch>, why: &str) {
+        // The entries move before `u` is published, so a Stop never finds neither fetch its own.
+        u.inherit_entries(f);
         if let (Ok(mut live), Ok(mut upgrades)) = (self.live.lock(), self.upgrades.lock()) {
             upgrades.retain(|_, other| !Arc::ptr_eq(other, u));
             for l in live.values_mut().filter(|l| std::ptr::eq(Arc::as_ptr(l), f)) {
@@ -2425,7 +2465,6 @@ impl Fetcher {
             }
         }
         u.racing.store(false, Ordering::Relaxed);
-        u.inherit_entries(f);
         let _ = u.replaces.set(f.job_id.clone());
         let (streaming, prefetch) = want(f, |w| {
             let had = (w.streaming, w.prefetch);
@@ -2847,9 +2886,12 @@ impl Fetcher {
     ) -> bool {
         let key: Key = (track.clone(), profile.clone());
         self.upgrade_of(&key, copy).is_some_and(|u| u.job_id == job)
-            || play
-                .and_then(|p| self.by_play(&key, p))
-                .is_some_and(|f| holds(&f, copy) && (f.job_id == job || f.answers.get().is_some_and(|a| a == job)))
+            || play.and_then(|p| self.by_play(&key, p)).is_some_and(|f| {
+                // The accepted answer's reopens name the copy the entry's fetch started with, before
+                // its source publishes and after a fallback moved it to another peer.
+                let named = holds(&f, copy) || f.picked_copy.get() == Some(copy);
+                named && (f.job_id == job || f.answers.get().is_some_and(|a| a == job))
+            })
     }
 
     /// The copy the waiting play `play` listed as a choice (Ask) that `pick` names, and whether
@@ -2900,10 +2942,16 @@ impl Fetcher {
 
     /// The listener said a copy isn't the song ("Right song? No", ADR-0016): it leaves the cache
     /// and the song's live fetch lets go of it, so the player's next opening takes the next copy.
-    pub async fn refused(&self, track: &Track, copy: &SourceRef, answered: Option<&str>) -> Result<()> {
-        for f in self.all().iter().filter(|f| {
-            same_recording(f, track) && holds_exactly(f, copy) && answered.is_none_or(|job| f.job_id == job)
-        }) {
+    pub async fn refused(&self, track: &Track, copy: &SourceRef, answered: Option<(&str, Option<&str>)>) -> Result<()> {
+        for f in self.all().iter().filter(|f| answers(f, track, copy, answered)) {
+            // An entry's late No leaves the other entries that play through the same fetch their
+            // transfer: only the one who heard it stops.
+            if let Some((_, Some(heard))) = answered
+                && f.plays().iter().any(|other| other != heard)
+            {
+                f.release_play(heard);
+                continue;
+            }
             self.replace(f);
             self.forget(f);
         }
@@ -2916,10 +2964,18 @@ impl Fetcher {
     /// newer play of the same copy, started before the late No, is left to the one who hears it);
     /// a file another song's, release's or recording's fetch holds is theirs, whatever this
     /// song's evidence says, and stays until its last reader is done.
-    async fn drop_from_cache(&self, track: &Track, copy: &SourceRef, answered: Option<&str>) -> Result<()> {
-        for f in self.all().iter().filter(|f| {
-            same_recording(f, track) && holds_exactly(f, copy) && answered.is_none_or(|job| f.job_id == job)
-        }) {
+    async fn drop_from_cache(
+        &self,
+        track: &Track,
+        copy: &SourceRef,
+        answered: Option<(&str, Option<&str>)>,
+    ) -> Result<()> {
+        for f in self.all().iter().filter(|f| answers(f, track, copy, answered)) {
+            if let Some((_, Some(heard))) = answered
+                && f.plays().iter().any(|other| other != heard)
+            {
+                continue;
+            }
             f.release_file();
         }
         self.cache.refuse(track, copy).await
@@ -3014,7 +3070,6 @@ impl Fetcher {
         while asks < MAX_ATTEMPTS {
             let mut next = self.next_source(f, pick.as_ref(), &tried, &mut stop).await?;
             tried.push(next.source_ref());
-            asks += 1;
             // A copy a race (or another fetch's start) holds is not taken: the claim is kept for
             // the whole transfer, so no lane rewrites or deletes the file this fetch plays. A
             // named copy (the listener's pick, a save's) waits for its holder instead.
@@ -3042,6 +3097,9 @@ impl Fetcher {
                     claim = Some(self.claim_or_fail(&next.source_ref(), &mut stop).await?);
                 }
             }
+            // Only a request that can be made counts against the start's budget: a copy passed
+            // over for another fetch's claim is contention, not an ask that failed.
+            asks += 1;
             // What another transfer finished while this one waited for the file is served as it
             // is, when matching vouched for it: no second request goes to the peer.
             if !youtube::is_youtube(&next.source_ref())
@@ -3677,6 +3735,12 @@ fn holds(f: &Fetch, copy: &SourceRef) -> bool {
 
 /// Whether `f` has exactly `copy`: peer, path and size, for a refusal, which names one file and
 /// not another size a peer shared under the same path.
+/// Whether a refusal answered for `copy` of `track` (by the job the listener heard, when given) is
+/// about the fetch `f`.
+fn answers(f: &Fetch, track: &Track, copy: &SourceRef, answered: Option<(&str, Option<&str>)>) -> bool {
+    same_recording(f, track) && holds_exactly(f, copy) && answered.is_none_or(|(job, _)| f.job_id == job)
+}
+
 fn holds_exactly(f: &Fetch, copy: &SourceRef) -> bool {
     f.now().source.is_some_and(|s| s.is(copy) && s.size == copy.size)
 }
@@ -5109,7 +5173,8 @@ mod tests {
                     .map_err(|_| Error::internal("a play never got its copy"))?
                     .map_err(|e| Error::internal(e.to_string()))?;
             }
-            hub.refused(&track(), &file.source_ref(), Some(&first.job_id)).await?;
+            hub.refused(&track(), &file.source_ref(), Some((&first.job_id, None)))
+                .await?;
             assert!(
                 hub.checked(&key, Some("a")).is_err() || hub.checked(&key, Some("a")).is_ok_and(|f| f.is_none()),
                 "the answered attempt is let go"

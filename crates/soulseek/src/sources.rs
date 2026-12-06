@@ -367,7 +367,10 @@ impl Sources {
 
     /// One known source of the track, by reference.
     pub fn get(&self, track: &Track, r: &SourceRef) -> Option<Source> {
-        self.pool(track).into_iter().find(|s| s.is(r))
+        // A size of 0 names the file by peer and path alone; any other size is part of the file.
+        self.pool(track)
+            .into_iter()
+            .find(|s| s.is(r) && (r.size == 0 || s.size == r.size))
     }
 
     /// An exact item is usable only when the caller carries that result's selection.

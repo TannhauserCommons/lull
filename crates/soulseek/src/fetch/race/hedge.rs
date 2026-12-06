@@ -75,11 +75,15 @@ impl Fetcher {
         ));
         let mut won: Option<Box<Lane>> = None;
         let mut error: Option<Stop> = None;
+        // A finished copy turned up: the start's own order takes it on its next turn, so no further
+        // ask is made and the asks still waiting are let go.
+        let mut ready = false;
         loop {
             let (settled, latest) = *requested.borrow_and_update();
             // Every ask sent has its request made (or refused) before the next is considered.
             let hedge_at = latest.filter(|_| settled == dispatched).map(|at| at + HEDGE_AFTER);
-            let may_hedge = won.is_none() && error.is_none() && flying.len() < IN_FLIGHT && *asks < MAX_ATTEMPTS;
+            let may_hedge =
+                won.is_none() && error.is_none() && !ready && flying.len() < IN_FLIGHT && *asks < MAX_ATTEMPTS;
             tokio::select! {
                 done = flying.next() => match done {
                     None => break,
@@ -103,6 +107,8 @@ impl Fetcher {
                         if here {
                             let gone = source.source_ref();
                             tried.retain(|t| *t != gone);
+                            ready = true;
+                            over.send_replace(true);
                         }
                         asking.retain(|s| s.user != source.user);
                         self.show_asking(f, &asking, false);
