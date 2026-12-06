@@ -791,10 +791,7 @@ impl Run {
         let soulseek = !track.saved;
         let path = match (&entry.source, soulseek) {
             (_, false) => format!("/api/library/stream/{id}"),
-            (Some(s), true) => {
-                let job = s.job.as_ref().map_or_else(String::new, |job| format!("&job={}", encode(job)));
-                format!("/api/stream/{id}?peer={}&path={}{job}", encode(&s.peer), encode(&s.path))
-            }
+            (Some(s), true) => format!("/api/stream/{id}?peer={}&path={}", encode(&s.peer), encode(&s.path)),
             (None, true) => format!("/api/stream/{id}"),
         };
         let url = self.hub.origin().join(&path).map_or(path, |u| u.to_string());
@@ -1254,13 +1251,10 @@ impl Run {
         let (Some(peer), Some(path)) = (source["peer"].as_str(), source["path"].as_str()) else {
             return;
         };
-        // The job of the `choose` event that offered the copies, kept apart from a better copy's offer (`upgrade`).
-        let job = self.current.as_ref().and_then(|c| c.job.clone());
         if let Some(entry) = self.queue.queue.get_mut(self.queue.index) {
             entry.source = Some(super::queue::Source {
                 peer: peer.to_owned(),
                 path: path.to_owned(),
-                job,
             });
         }
         self.reopen();
@@ -2718,23 +2712,6 @@ mod tests {
             (json!("a"), json!(["a", "b"]), json!(0))
         );
         drop(engine);
-        Ok(())
-    }
-
-    /// LUL2-49: the hub takes an answer to an asking `choose` once, by its job; the pick's every opening names it.
-    #[test]
-    fn a_picked_copy_is_opened_as_the_choose_events_job() -> Result<(), String> {
-        let hub = hub(json!({})).ok_or("no hub")?;
-        let (mut run, _output) = by_hand(&hub, &[("s", false, Some(60.0))], Repeat::Off).ok_or("no player")?;
-        run.hear(stream_event("s", 0, None));
-        run.command(Command::Choose(json!({ "peer": "p1", "path": "rips/s.flac" })));
-        let opens = lock(&hub.book).stream_opens.clone();
-        assert!(
-            opens
-                .last()
-                .is_some_and(|t| t.contains("peer=p1") && t.ends_with("&job=j")),
-            "the pick is opened as the choose event's job: {opens:?}"
-        );
         Ok(())
     }
 

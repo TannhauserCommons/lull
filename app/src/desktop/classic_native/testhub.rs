@@ -28,8 +28,6 @@ pub struct Book {
     pub copies: HashMap<String, Vec<u8>>,
     /// The target (path and query) of every opening of one of those copies.
     pub copy_opens: Vec<String>,
-    /// The target (path and query) of every opening of a song's stream.
-    pub stream_opens: Vec<String>,
     /// This device listens privately: plays are answered with no id.
     pub private: bool,
     /// Calls to paths starting with these are dropped unanswered, as a hub out of reach would.
@@ -124,7 +122,6 @@ fn answer(stream: TcpStream, book: &Mutex<Book>) {
         let serve = {
             let mut book = lock(book);
             *book.fetches.entry(id.to_owned()).or_default() += 1;
-            book.stream_opens.push(target.clone());
             book.songs.get(id).cloned()
         };
         return song(&mut out, serve, headers.get("range"));
