@@ -239,7 +239,7 @@ Every change reaches main as a pull request, and main's ruleset requires `check 
 
 1. `mise run ship <topic>` pushes HEAD to the branch `<topic>`, opens its pull request (or updates the open one) and waits for `check / gate` on that commit. The topic says what the change holds; the repository is public.
 2. It opens pull requests only with the App's token (`GH_TOKEN`): a person's account stamps its time zone on the test-merge commit GitHub makes for an open pull request. It refuses any other token.
-3. Green: `mise run merge <pr>` merges it, where `home/merge-policy.toml` lets it go without the owner's yes; otherwise the owner approves it first. The merge rebases, so each commit keeps its subject for the release notes, and it names the checked head, so a push after the check makes it refuse.
+3. Green: `mise run merge <pr>` merges it, where `home/merge-policy.toml` lets it go without the owner's yes; otherwise the owner approves it first. The merge rebases, so each commit keeps its subject for the release notes, and it names the checked head, so a push after the check makes it refuse. It too refuses any token but the App's (`scripts/app-token.sh`, shared with `ship`): a merge made through a person's account, by GitHub's merge button or a tool signed in as them, writes main's commits in that account's time zone, and `privacy` then fails on main for good.
 4. Red: fix it on the branch and ship the same topic again.
 5. After the merge, `main.yml` runs the checks whose paths changed since its newest green run on main (all, without one), publishes the image and the post-merge jobs; `after.yml` keeps one `main is red` issue for a red there (The check: one gate, above).
 

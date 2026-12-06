@@ -7,6 +7,8 @@ set -eu
 die() { echo "merge: $*" >&2; exit 1; }
 pr=${1:-}
 echo "$pr" | grep -Eq '^[0-9]+$' || die "give the pull request's number: mise run merge <pr>"
+. "$(dirname "$0")/app-token.sh"
+require_app_token "merge pull requests"
 repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
 head=$(gh pr view "$pr" --repo "$repo" --json headRefOid,state --jq 'select(.state == "OPEN") | .headRefOid')
 [ -n "$head" ] || die "#$pr isn't open"

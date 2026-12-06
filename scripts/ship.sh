@@ -14,11 +14,8 @@ git fetch -q origin main
 [ -n "$(git rev-list origin/main..HEAD)" ] || die "nothing on HEAD that main doesn't have"
 # The merge rebases; a conflict is cheaper to find here.
 git merge-tree --write-tree origin/main HEAD >/dev/null 2>&1 || die "HEAD conflicts with origin/main: rebase on it first"
-# Only the App's token opens pull requests: a person's account stamps its time zone on the test-merge commit
-# GitHub makes for every open pull request, and the repository is public. An App's installation token can list
-# its installation's repositories; a person's token can't.
-gh api installation/repositories --jq .total_count >/dev/null 2>&1 \
-  || die "open pull requests with the App's token (GH_TOKEN), never a person's: see docs/context/quality.md, Landing a change"
+. "$(dirname "$0")/app-token.sh"
+require_app_token "open pull requests"
 tip=$(git rev-parse HEAD)
 repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
 git push -q --force origin "HEAD:refs/heads/$topic"
