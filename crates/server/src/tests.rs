@@ -1231,3 +1231,152 @@ async fn a_better_copy_switch_or_report_over_http_must_name_the_offers_job() -> 
     let _ = std::fs::remove_dir_all(dir);
     Ok(())
 }
+
+/// A paired hub holding one finished, certified cached copy of a song (the cache a restart or a
+/// reload finds), the way real peers' files get there; slskd is never asked.
+struct Cached {
+    hub: Arc<Hub>,
+    dir: PathBuf,
+    device: String,
+    song: String,
+    peer: &'static str,
+    bytes: Vec<u8>,
+}
+
+const CACHED_PEER: &str = "quietcanal";
+const CACHED_PATH: &str = r"Music\Artist\Album\01 - Song.mp3";
+/// `CACHED_PATH` as a query value.
+const CACHED_PATH_QUERY: &str = "Music%5CArtist%5CAlbum%5C01%20-%20Song.mp3";
+
+async fn hub_with_cached_song() -> Result<Cached, BoxError> {
+    use lull_core::ids::{AlbumId, ArtistId, TrackId};
+    use lull_core::model::{SourceRef, Track};
+    let (hub, dir) = test_hub().await?;
+    let (_, cookie, _) = call(
+        &hub,
+        send(
+            "POST",
+            "/api/setup/claim",
+            Auth::None,
+            json!({ "code": SETUP_CODE, "name": "Laptop" }),
+        )?,
+    )
+    .await?;
+    let device = cookie_token(cookie);
+
+    let song = Track {
+        id: TrackId("t-song".into()),
+        title: "Song".into(),
+        artist_id: ArtistId("ar-1".into()),
+        artist: "Artist".into(),
+        album_id: AlbumId("al-1".into()),
+        album: "Album".into(),
+        year: None,
+        no: Some(1),
+        disc: None,
+        duration: Some(200),
+        tags: Vec::new(),
+        saved: false,
+        file: None,
+    };
+    let bytes: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+    let file = dir.join("transfers").join("quietcanal-song.mp3");
+    std::fs::write(&file, &bytes)?;
+    let source = SourceRef {
+        user: CACHED_PEER.into(),
+        path: CACHED_PATH.into(),
+        size: bytes.len() as u64,
+    };
+    let (track, copy, local) = (song.clone(), source, file.to_string_lossy().into_owned());
+    hub.db
+        .call(move |c| {
+            lull_core::catalog::remember(c, std::slice::from_ref(&track))?;
+            c.execute(
+                "INSERT INTO soulseek_files (track_id, user, remote_path, size, local_path, complete, used_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 1, 1)",
+                rusqlite::params![track.id.as_str(), copy.user, copy.path, copy.size as i64, local],
+            )?;
+            c.execute(
+                "INSERT INTO soulseek_match_evidence (track_id, user, remote_path, size, recording, length_agrees)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 1)",
+                rusqlite::params![
+                    track.id.as_str(),
+                    copy.user,
+                    copy.path,
+                    copy.size as i64,
+                    lull_core::catalog::recording_key(&track)
+                ],
+            )?;
+            Ok(())
+        })
+        .await?;
+    Ok(Cached {
+        hub,
+        dir,
+        device,
+        song: song.id.0,
+        peer: CACHED_PEER,
+        bytes,
+    })
+}
+
+/// `GET /api/stream/{song}` with `query`, the response whole (a held body keeps its play's fetch alive).
+async fn stream_of(h: &Cached, query: &str) -> Result<axum::response::Response, BoxError> {
+    let uri = format!("/api/stream/{}?{query}", h.song);
+    Ok(router(h.hub.clone())
+        .oneshot(get(&uri, Auth::Cookie(&h.device))?)
+        .await?)
+}
+
+fn pick(h: &Cached, play: &str, job: &str) -> String {
+    format!("peer={}&path={CACHED_PATH_QUERY}&play={play}&job={job}", h.peer)
+}
+
+/// The captain's morning ask (LUL2-47): a reload gives a queue entry a new play id while its saved
+/// pick still names the Ask job of the play that is gone; the hub plays that pick as the listener's own.
+#[tokio::test]
+async fn a_restored_ask_pick_plays_under_its_new_play() -> Result<(), BoxError> {
+    let h = hub_with_cached_song().await?;
+    let resp = stream_of(&h, &pick(&h, "restored", "the-asking-job")).await?;
+    assert_eq!(resp.status(), StatusCode::OK, "a pick of a certified cached copy plays");
+    let body = axum::body::to_bytes(resp.into_body(), 1 << 22).await?;
+    assert_eq!(body.as_ref(), h.bytes.as_slice(), "the cached copy's own bytes");
+    h.hub.stop().await;
+    let _ = std::fs::remove_dir_all(&h.dir);
+    Ok(())
+}
+
+/// While the play that asked still runs, a pick naming an Ask job that is not open answers 409.
+#[tokio::test]
+async fn a_stale_ask_job_is_refused_while_its_asking_play_runs() -> Result<(), BoxError> {
+    let h = hub_with_cached_song().await?;
+    let running = stream_of(&h, "play=asking").await?;
+    assert_eq!(
+        running.status(),
+        StatusCode::OK,
+        "the asking play opens on the cached copy"
+    );
+    let stale = stream_of(&h, &pick(&h, "asking", "an-earlier-job")).await?;
+    assert_eq!(
+        stale.status(),
+        StatusCode::CONFLICT,
+        "its play still runs and that job offers nothing"
+    );
+    drop(running);
+    h.hub.stop().await;
+    let _ = std::fs::remove_dir_all(&h.dir);
+    Ok(())
+}
+
+/// Native Classic names a peer and a path only: no play, no job (app/src/desktop/classic_native).
+#[tokio::test]
+async fn a_pick_with_no_play_and_no_job_plays_as_it_always_did() -> Result<(), BoxError> {
+    let h = hub_with_cached_song().await?;
+    let resp = stream_of(&h, &format!("peer={}&path={CACHED_PATH_QUERY}", h.peer)).await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), 1 << 22).await?;
+    assert_eq!(body.as_ref(), h.bytes.as_slice());
+    h.hub.stop().await;
+    let _ = std::fs::remove_dir_all(&h.dir);
+    Ok(())
+}

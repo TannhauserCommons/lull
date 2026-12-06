@@ -301,7 +301,7 @@ export function fakeOutput() {
     time();
   }, 100);
   window.__out = {
-    switches: [], seeks: [], pauses: 0, keys: [],
+    switches: [], seeks: [], pauses: 0, keys: [], urls: [],
     at(s) { pos = s; over = false; },
     end() { pos = length(); finish(); },
     buffered(ranges) { fire('buffered', { key: cur.key, ranges }); },
@@ -314,7 +314,7 @@ export function fakeOutput() {
   window.LullNative = {
     player: {
       on(type, fn) { (subs[type] = subs[type] || []).push(fn); return () => { subs[type] = subs[type].filter((f) => f !== fn); }; },
-      load(item, o) { window.__out.keys.push(item.key); abandonFade(); cur = item; next = null; over = false; pos = (o && o.at) || 0; playing = !o || o.autoplay !== false; },
+      load(item, o) { window.__out.keys.push(item.key); window.__out.urls.push(item.url); abandonFade(); cur = item; next = null; over = false; pos = (o && o.at) || 0; playing = !o || o.autoplay !== false; },
       play() { playing = true; },
       pause() { window.__out.pauses++; playing = false; abandonFade(); },
       seek(s) { window.__out.seeks.push(s); pos = s; over = false; },
