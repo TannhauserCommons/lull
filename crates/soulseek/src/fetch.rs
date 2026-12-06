@@ -887,9 +887,6 @@ impl Fetcher {
             other => other,
         };
         if let Some(f) = live {
-            if let Some(p) = &play {
-                f.join_play(p);
-            }
             let current = f.now().source.map(|s| s.source_ref());
             // A copy in a format streaming switched off (a save's, or one cached before the
             // switch) isn't joined: only the listener's own pick of it plays (`policy::allowed`).
@@ -911,7 +908,12 @@ impl Fetcher {
             } else if pick.is_none() || pick == current || started_with {
                 // Start fast: a preload still waiting for a peer becomes the upgrade, and
                 // YouTube starts the song below.
+                // A fetch that steps aside becomes the song's upgrade and belongs to no queue
+                // position: the entry joins it only when it stays, so every position has one owner.
                 if !(pick.is_none() && mode == Mode::StartFast && self.make_way(&f)) {
+                    if let Some(p) = &play {
+                        f.join_play(p);
+                    }
                     want(&f, |w| w.streaming = true);
                     self.cache.touch(&track.id).await?;
                     // Every opening tells the player where the song stands now: a preload or save
@@ -1570,9 +1572,9 @@ impl Fetcher {
             },
         };
         let (path, got) = self.wait_saving(&f).await?;
-        // A fetch that was still finding may have ended on the other kind of copy: a save never
-        // takes a YouTube copy it didn't ask for, so it fetches its own.
-        if got.is_some_and(|g| youtube::is_youtube(&g) != from_youtube) {
+        // A fetch that was still finding may have ended on another copy (another peer's file, or the
+        // other provider's): a save returns the file it named, so it fetches its own.
+        if got.is_some_and(|g| g != source) {
             let own = self.start_save(track, source);
             return self.wait_saving(&own).await.map(|(path, _)| path);
         }
@@ -2719,7 +2721,7 @@ impl Fetcher {
         // One reading of the fetch: the attempt that was heard and the copy it names are the
         // same moment's, so a fallback between two reads can't pair an old attempt with a new copy.
         let now = f.now();
-        if heard.job.is_some_and(|job| f.job_id != job) || heard.attempt.is_some_and(|attempt| now.attempt != attempt) {
+        if f.job_id != heard.job || now.attempt != heard.attempt {
             return None;
         }
         let copy = now.source.map(|s| s.source_ref());
@@ -3592,11 +3594,11 @@ fn transfer_state(s: Status) -> &'static str {
 
 /// What a listener's answer about the sound ("Right song?") says they heard: the queue
 /// entry's play, the fetch's job and its attempt (each fallback is another attempt, another copy).
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct Heard<'a> {
     pub play: Option<&'a str>,
-    pub job: Option<&'a str>,
-    pub attempt: Option<u32>,
+    pub job: &'a str,
+    pub attempt: u32,
 }
 
 /// What one fetch is playing, read at one moment: the recording, the copy it has now and, once
@@ -4447,32 +4449,26 @@ mod tests {
                 "another entry's stop leaves the play running"
             );
             let heard = |play, job, attempt| crate::fetch::Heard { play, job, attempt };
+            let (job, attempt) = (first.job_id.clone(), first.now().attempt);
+            assert!(hub.playing(&id, &profile, heard(Some("a"), &job, attempt)).is_some());
             assert!(
-                hub.playing(
-                    &id,
-                    &profile,
-                    heard(Some("a"), Some(&first.job_id), Some(first.now().attempt))
-                )
-                .is_some()
-            );
-            assert!(
-                hub.playing(&id, &profile, heard(Some("b"), None, None)).is_none(),
+                hub.playing(&id, &profile, heard(Some("b"), &job, attempt)).is_none(),
                 "another entry's answer"
             );
             assert!(
-                hub.playing(&id, &profile, heard(Some("a"), Some("other-job"), None))
+                hub.playing(&id, &profile, heard(Some("a"), "other-job", attempt))
                     .is_none(),
                 "another job"
             );
             assert!(
-                hub.playing(&id, &profile, heard(Some("a"), None, Some(first.now().attempt + 1)))
+                hub.playing(&id, &profile, heard(Some("a"), &job, attempt + 1))
                     .is_none(),
                 "an attempt that is not the one heard"
             );
             ended(&first).await?;
             // The heard file is the one the play finished, as it was then.
             let file = hub
-                .playing(&id, &profile, heard(Some("a"), None, None))
+                .playing(&id, &profile, heard(Some("a"), &job, first.now().attempt))
                 .ok_or_else(|| Error::internal("the play is gone"))?
                 .file;
             let (path, stamp) = file.ok_or_else(|| Error::internal("a finished play has no heard file"))?;
