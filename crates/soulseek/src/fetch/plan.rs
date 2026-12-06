@@ -123,8 +123,9 @@ impl Fetcher {
                 self.said(f, report);
                 kept?
             }
-            Raced::Finished(source, path) => {
+            Raced::Finished(source, path, hold) => {
                 self.publish_finished(f, &source, &path);
+                drop(hold);
                 report.winner = Some(source.user.clone());
                 self.said(f, report);
                 f.won.store(true, Ordering::Relaxed);

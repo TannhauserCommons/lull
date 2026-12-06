@@ -451,7 +451,10 @@ async fn a_hedged_ask_that_meets_a_finished_copy_blames_no_peer_and_puts_it_back
             "the finished copy is handed back for the start to serve",
         ));
     };
-    assert_eq!(found.source_ref(), copy, "the copy handed back is the finished one");
+    assert_eq!(found.0.source_ref(), copy, "the copy handed back is the finished one");
+    // Between the hedge's find and the start's serve, the file is held: eviction cannot take it
+    // while the start still has only the path.
+    assert_eq!(h.fetcher.cache.holders(&found.1), 1, "the handed-back file is held");
     assert!(h.asked().is_empty(), "no request went to the peer: {:?}", h.asked());
     assert!(
         f.now().failed_peers.is_empty(),
@@ -898,7 +901,7 @@ async fn a_finished_hedge_copy_ends_the_asking_and_is_left_to_the_start() -> Res
         return Err(Error::internal("the finished copy is handed back, not lost"));
     };
     assert_eq!(
-        found.source_ref(),
+        found.0.source_ref(),
         second,
         "the finished copy is handed back to the start"
     );

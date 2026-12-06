@@ -25,6 +25,7 @@ use lull_core::quality::Band;
 use tokio::sync::watch;
 
 use super::lanes::{Claim, Permit, Priority};
+use crate::cache::FileHold;
 use super::legs::{Copy, Leg, OpenError, Started, Watch, watch_leg};
 use super::{Fetch, Fetcher, OUTRUN, POLL, SLOW_AFTER, Stop, reason, stopped};
 use crate::slskd::{Phase, Transfer};
@@ -64,7 +65,7 @@ pub(super) enum Raced {
     /// Nothing sent.
     Lost,
     /// A copy of the band whose turn it was lay finished in the cache: nobody was asked.
-    Finished(Box<Source>, PathBuf),
+    Finished(Box<Source>, PathBuf, FileHold),
 }
 
 /// The copy that won: its source and what it has running.
@@ -92,7 +93,7 @@ struct Counts {
     asked: AtomicUsize,
     cancelled: AtomicUsize,
     /// A finished copy found at a band's entry or after a lane's claim, and its peer.
-    finished: Mutex<Option<(Source, PathBuf)>>,
+    finished: Mutex<Option<(Source, PathBuf, FileHold)>>,
 }
 
 /// One request to a peer, running.
@@ -311,12 +312,12 @@ impl Fetcher {
             report.took = to.unwrap_or_else(Instant::now).duration_since(began);
             report.winner = winner;
         };
-        if let (Some((source, path)), Ok(None)) = (finished, &outcome) {
+        if let (Some((source, path, hold)), Ok(None)) = (finished, &outcome) {
             if let Some((_, lane)) = kept {
                 self.cancel_lane(*lane, &counts, true).await;
             }
             done(report, &counts, None, Some(source.user.clone()));
-            return Ok(Raced::Finished(Box::new(source), path));
+            return Ok(Raced::Finished(Box::new(source), path, hold));
         }
         match outcome {
             Ok(Some(lane)) => {
@@ -345,10 +346,10 @@ impl Fetcher {
 
     /// The first copy of the band's round that lies finished in the cache and that matching
     /// vouched for, best first. A cache that can't be read is the race's error, never a miss.
-    async fn finished_in(&self, f: &Fetch, cached: &[Source]) -> Result<Option<(Source, PathBuf)>, Stop> {
+    async fn finished_in(&self, f: &Fetch, cached: &[Source]) -> Result<Option<(Source, PathBuf, FileHold)>, Stop> {
         for source in cached {
-            if let Some(path) = self.finished_entry(f, source).await? {
-                return Ok(Some((source.clone(), path)));
+            if let Some((path, hold)) = self.finished_entry(f, source).await? {
+                return Ok(Some((source.clone(), path, hold)));
             }
         }
         Ok(None)
@@ -433,9 +434,9 @@ impl Fetcher {
                     continue;
                 }
                 Err(Skipped::Race(stop)) => return Err(stop),
-                Err(Skipped::Done(source, path)) => {
+                Err(Skipped::Done(source, path, hold)) => {
                     if let Ok(mut found) = ctx.counts.finished.lock() {
-                        found.get_or_insert((*source, path));
+                        found.get_or_insert((*source, path, hold));
                     }
                     ctx.over.send_replace(true);
                     return Ok(None);
@@ -466,8 +467,8 @@ impl Fetcher {
         let copy_ref = source.source_ref();
         // A copy another transfer finished while this lane waited for its claim is reused as it
         // lies, vouched for or not: a lane never rewrites a finished file.
-        if let Some(path) = self.finished_entry(f, &source).await.map_err(Skipped::Race)? {
-            return Err(Skipped::Done(Box::new(source), path));
+        if let Some((path, hold)) = self.finished_entry(f, &source).await.map_err(Skipped::Race)? {
+            return Err(Skipped::Done(Box::new(source), path, hold));
         }
         if self
             .cache
@@ -694,5 +695,5 @@ enum Skipped {
     /// Something that ends the race (slskd is down, the disk is full).
     Race(Stop),
     /// The copy lay finished in the cache: it wins as it is.
-    Done(Box<Source>, PathBuf),
+    Done(Box<Source>, PathBuf, FileHold),
 }
