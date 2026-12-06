@@ -1584,9 +1584,11 @@ impl Fetcher {
                 best_first(entries, |e| {
                     let meets = known(e).is_some_and(|s| s.meets(rules.minimum(purpose), duration));
                     let at = ordered.iter().position(|r| r.source.is(&e.source));
-                    // Copies no listing describes tie on place: the length tier their accepting
-                    // listing gave them settles it, as rank-last does for automatic picks.
-                    (!meets, at.unwrap_or(usize::MAX), !agreed.contains(&e.source))
+                    // The length tier comes before listing place, as rank-last has it for automatic
+                    // picks: a listed copy by its listing's length, an unlisted one by the tier its
+                    // accepting listing gave it (`known` carries that).
+                    let lengthless = known(e).is_none_or(|s| policy::lengthless(&s, duration));
+                    (!meets, lengthless, at.unwrap_or(usize::MAX))
                 })
             }
         };

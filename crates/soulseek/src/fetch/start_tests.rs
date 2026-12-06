@@ -1092,7 +1092,8 @@ async fn a_start_serves_the_finished_copy_a_hedge_found_and_asks_nobody_for_it()
 /// whose accepting listing agreed on the length, whichever the cache listed first.
 #[tokio::test]
 async fn a_save_takes_the_cached_copy_whose_length_was_confirmed_over_one_without() -> Result<()> {
-    for lengthless_first in [true, false] {
+    // A fresh search may list the lengthless copy while the confirmed one is cached but unlisted.
+    for (lengthless_first, lengthless_listed) in [(true, false), (false, false), (true, true), (false, true)] {
         let h = hub(Rules::default(), vec![]).await?;
         let song = track();
         let confirmed = SourceRef {
@@ -1130,6 +1131,11 @@ async fn a_save_takes_the_cached_copy_whose_length_was_confirmed_over_one_withou
                 .call(move |c| crate::cache::certify_source(c, &t, &s, agrees))
                 .await?;
         }
+        if lengthless_listed {
+            let mut listed = super::bare_source(&unsure, Some(200)).ok_or_else(|| Error::internal("not audio"))?;
+            listed.length = None;
+            h.fetcher.sources.add(HashMap::from([(song.id.clone(), vec![listed])]));
+        }
         let best = h
             .fetcher
             .best_cached(&song, crate::rules::Purpose::Save, &h.fetcher.rules.get())
@@ -1138,7 +1144,7 @@ async fn a_save_takes_the_cached_copy_whose_length_was_confirmed_over_one_withou
         assert_eq!(
             best.as_deref(),
             Some("confirmed"),
-            "lengthless listed first: {lengthless_first}"
+            "lengthless cached first: {lengthless_first}, lengthless listed now: {lengthless_listed}"
         );
     }
     Ok(())
