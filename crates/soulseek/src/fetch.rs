@@ -1074,7 +1074,17 @@ impl Fetcher {
                 f.refused_for(p) && f.plays().iter().any(|other| other != p)
             })
         };
-        if let Some(f) = live.filter(|f| !passed_over(f)) {
+        // It moves to the side list, running on for the entries still reading it, which find it by
+        // their play ids; left in `live` it would be overwritten by the refusing entry's own fetch
+        // and lost to every Stop and to their seeks.
+        let live = live.filter(|f| {
+            let over = passed_over(f);
+            if over {
+                self.displace(&key, f);
+            }
+            !over
+        });
+        if let Some(f) = live {
             let current = f.now().source.map(|s| s.source_ref());
             // A copy in a format streaming switched off (a save's, or one cached before the
             // switch) isn't joined: only the listener's own pick of it plays (`policy::allowed`).
@@ -5358,6 +5368,9 @@ mod tests {
             // never put back on the transfer carrying the copy it refused.
             let again = hub.stream_entry(track(), entry("a"), &profile).await?;
             assert!(!Arc::ptr_eq(&first, &again), "a's reopen does not rejoin the refused copy's fetch");
+            // The other entry's seek or reopen still finds its own transfer, not a's new fetch.
+            let b_again = hub.stream_entry(track(), entry("b"), &profile).await?;
+            assert!(Arc::ptr_eq(&first, &b_again), "b's reopen after a's No is still its own transfer");
             assert!(
                 drained(a.into_body().into_data_stream()).await.is_err(),
                 "the entry that said No has its response ended"
