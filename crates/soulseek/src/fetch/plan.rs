@@ -197,7 +197,8 @@ impl Report {
 
 /// A band's rounds: the copies whose length agrees race first, and the copies with none only
 /// after them, so a quicker lengthless lane never wins a round a confirmed copy was entered in.
-/// The band's finished copies (`cached`) are judged once, with the first round.
+/// The band's finished copies (`cached`) follow their own tier: a finished copy with no length is
+/// judged only in the round that has none, so it never ends the round a confirmed copy is in.
 fn band_rounds(
     band: lull_core::quality::Band,
     asked: Vec<Ranked>,
@@ -208,18 +209,22 @@ fn band_rounds(
         asked.into_iter().partition(|r| policy::lengthless(&r.source, duration));
     let candidates = |copies: Vec<Ranked>| copies.into_iter().map(|r| r.source).collect::<Vec<_>>();
     match (confirmed.is_empty(), lengthless.is_empty()) {
-        (false, false) => vec![
-            Round {
-                band,
-                candidates: candidates(confirmed),
-                cached,
-            },
-            Round {
-                band,
-                candidates: candidates(lengthless),
-                cached: Vec::new(),
-            },
-        ],
+        (false, false) => {
+            let (later, first): (Vec<Source>, Vec<Source>) =
+                cached.into_iter().partition(|s| policy::lengthless(s, duration));
+            vec![
+                Round {
+                    band,
+                    candidates: candidates(confirmed),
+                    cached: first,
+                },
+                Round {
+                    band,
+                    candidates: candidates(lengthless),
+                    cached: later,
+                },
+            ]
+        }
         (_, true) => vec![Round {
             band,
             candidates: candidates(confirmed),
@@ -268,7 +273,7 @@ mod tests {
     }
 
     /// The lengthless copy is its own later round: a quicker lane of it cannot win the round the
-    /// confirmed copy is in. The band's finished copies are judged with the first round only.
+    /// confirmed copy is in. A finished copy is judged in the round of its own length tier.
     #[test]
     fn a_lengthless_copy_races_in_a_round_after_the_confirmed_ones_of_its_band() {
         let mut confirmed = crate::sources::tests::ranked_copy("slow", "mp3", 320);
@@ -287,6 +292,10 @@ mod tests {
             .map(|r| r.candidates.iter().map(|c| c.user.as_str()).collect())
             .collect();
         assert_eq!(users, [vec!["slow"], vec!["fast"]]);
-        assert_eq!((rounds[0].cached.len(), rounds[1].cached.len()), (2, 0));
+        let cached_users: Vec<Vec<&str>> = rounds
+            .iter()
+            .map(|r| r.cached.iter().map(|c| c.user.as_str()).collect())
+            .collect();
+        assert_eq!(cached_users, [vec!["slow"], vec!["fast"]]);
     }
 }

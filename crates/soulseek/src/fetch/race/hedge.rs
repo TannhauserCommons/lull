@@ -15,6 +15,7 @@ use tokio::sync::watch;
 use super::super::lanes::{Claim, Priority};
 use super::super::{FailedPeer, Fetch, Fetcher, MAX_ATTEMPTS, Status, Stop, stopped};
 use super::{Counts, Lane, LaneEnd, Mode, Skipped, Winner};
+use crate::policy;
 use crate::sources::Source;
 
 /// A second peer is asked when the first has sent nothing this long: a little over the median
@@ -121,7 +122,7 @@ impl Fetcher {
                 },
                 _ = requested.changed() => {}
                 () = sleep_until(hedge_at), if may_hedge => {
-                    match self.hedge_candidate(f, tried) {
+                    match self.hedge_candidate(f, tried, &asking) {
                         Some((source, claim)) => {
                             tried.push(source.source_ref());
                             *asks += 1;
@@ -219,12 +220,17 @@ impl Fetcher {
 
     /// The next copy to hedge with, claimed: the first in the profile's order that passes the
     /// streaming minimum within its cap, from a peer not asked yet that may be raced (`polite`).
+    /// While a copy whose length agrees is still being asked, no copy with none is hedged in: the
+    /// ranking puts it last, and a quicker lengthless peer must not win over the agreeing one.
     /// Never searches or waits: the start's own choice (`next_source`) does.
-    fn hedge_candidate(&self, f: &Fetch, tried: &[SourceRef]) -> Option<(Source, Claim)> {
+    fn hedge_candidate(&self, f: &Fetch, tried: &[SourceRef], asking: &[Source]) -> Option<(Source, Claim)> {
+        let duration = f.track.duration;
+        let confirmed_asked = asking.iter().any(|s| !policy::lengthless(s, duration));
         let (copies, _) = self.untried(f, tried, &self.rules_of(f));
         copies
             .into_iter()
             .filter(|r| r.meets && !r.above_max)
+            .filter(|r| !(confirmed_asked && policy::lengthless(&r.source, duration)))
             .filter(|r| !youtube::is_youtube(&r.source.source_ref()) && self.lanes.polite(&r.source.user))
             .find_map(|r| {
                 let claim = self.lanes.claim(&r.source.user, &r.source.path)?;
