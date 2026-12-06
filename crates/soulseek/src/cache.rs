@@ -450,11 +450,38 @@ impl Cache {
     /// Evicts one file and its row, unless a fetch holds the file (it stays for a later pass).
     /// Answers whether the file was actually freed.
     async fn remove(&self, e: &Entry) -> Result<Unlinked> {
+        // A victim chosen from a snapshot is removed only while its row still describes this very
+        // file: one a newer write replaced since is that write's, and its bytes stay.
+        if !self.still_recorded(e).await? {
+            return Ok(Unlinked::Missing);
+        }
         let unlinked = self.unlink_unless_held(&e.path)?;
         if unlinked != Unlinked::Held {
             self.retire(e).await?;
         }
         Ok(unlinked)
+    }
+
+    /// Whether the cache's row for this file's peer and path is still this entry (its size and
+    /// place on disk).
+    async fn still_recorded(&self, e: &Entry) -> Result<bool> {
+        let (user, path, size, local) = (
+            e.source.user.clone(),
+            e.source.path.clone(),
+            i64::try_from(e.source.size).unwrap_or(i64::MAX),
+            e.path.to_string_lossy().into_owned(),
+        );
+        self.db
+            .call(move |c| {
+                let n: i64 = c.query_row(
+                    "SELECT COUNT(*) FROM soulseek_files
+                     WHERE user = ?1 AND remote_path = ?2 AND size = ?3 AND local_path = ?4",
+                    params![user, path, size, local],
+                    |r| r.get(0),
+                )?;
+                Ok(n > 0)
+            })
+            .await
     }
 
     /// Deletes the row and the evidence of exactly this file once its bytes are gone (none at its
@@ -1033,6 +1060,24 @@ mod tests {
         fx.cache.make_room(20).await?;
         assert!(held.exists(), "the held oldest file stays");
         assert!(!free.exists(), "the next oldest is evicted to make the room");
+        Ok(())
+    }
+
+    /// A victim picked from a snapshot is removed only while its row still describes that file: a
+    /// newer write of the same peer and path (another size, the same place on disk) keeps its bytes
+    /// and its row, and nothing is counted freed.
+    #[tokio::test]
+    async fn an_eviction_leaves_a_file_a_newer_write_replaced_after_the_snapshot() -> Result<()> {
+        let fx = Fixture::new("replaced-victim", 40)?;
+        let path = fx.file(1, 30).await?;
+        let snapshot = fx.cache.on_disk().await?;
+        let (victim, _) = snapshot.into_iter().next().ok_or_else(|| Error::internal("no entry"))?;
+        let mut newer = victim.clone();
+        newer.source.size += 7;
+        fx.cache.record(newer).await?;
+        assert!(matches!(fx.cache.remove(&victim).await?, Unlinked::Missing));
+        assert!(path.exists(), "the newer write's bytes stay");
+        assert_eq!(fx.cache.entries_for(&TrackId("t-1".into())).await?.len(), 1);
         Ok(())
     }
 

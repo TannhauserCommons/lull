@@ -17,7 +17,7 @@ use super::{Fetch, Fetcher, Patience, Skip, Status, Stop, key, reason, stopped};
 use crate::budget::Lane as SearchLane;
 use crate::policy::{self, Bar};
 use crate::rules::Purpose;
-use crate::sources::Ranked;
+use crate::sources::{Ranked, Source};
 
 impl Fetcher {
     /// The copies a song playing `bar.playing` may switch to, by band, highest first: every known
@@ -48,7 +48,7 @@ impl Fetcher {
         let duration = f.track.duration;
         self.bands(f, bar)
             .into_iter()
-            .map(|(band, copies)| {
+            .flat_map(|(band, copies)| {
                 // `copies` keeps the policy's order (best sound first), so a peer's first copy is its
                 // best; lane readiness only orders who is asked, after that choice.
                 let cached = copies.iter().map(|r| r.source.clone()).collect();
@@ -57,11 +57,7 @@ impl Fetcher {
                     .filter(|r| peers.insert(r.peer.clone()) && self.lanes.polite(&r.peer))
                     .collect();
                 asked.sort_by(|a, b| lane_order(a, b, duration));
-                Round {
-                    band,
-                    candidates: asked.into_iter().map(|r| r.source).collect(),
-                    cached,
-                }
+                band_rounds(band, asked, cached, duration)
             })
             .collect()
     }
@@ -199,6 +195,44 @@ impl Report {
     }
 }
 
+/// A band's rounds: the copies whose length agrees race first, and the copies with none only
+/// after them, so a quicker lengthless lane never wins a round a confirmed copy was entered in.
+/// The band's finished copies (`cached`) are judged once, with the first round.
+fn band_rounds(
+    band: lull_core::quality::Band,
+    asked: Vec<Ranked>,
+    cached: Vec<Source>,
+    duration: Option<u32>,
+) -> Vec<Round> {
+    let (lengthless, confirmed): (Vec<Ranked>, Vec<Ranked>) =
+        asked.into_iter().partition(|r| policy::lengthless(&r.source, duration));
+    let candidates = |copies: Vec<Ranked>| copies.into_iter().map(|r| r.source).collect::<Vec<_>>();
+    match (confirmed.is_empty(), lengthless.is_empty()) {
+        (false, false) => vec![
+            Round {
+                band,
+                candidates: candidates(confirmed),
+                cached,
+            },
+            Round {
+                band,
+                candidates: candidates(lengthless),
+                cached: Vec::new(),
+            },
+        ],
+        (_, true) => vec![Round {
+            band,
+            candidates: candidates(confirmed),
+            cached,
+        }],
+        (true, false) => vec![Round {
+            band,
+            candidates: candidates(lengthless),
+            cached,
+        }],
+    }
+}
+
 /// The order lanes ask peers in: a free slot and no queue first, then the speed lull measured, then
 /// what the peer reports, which only breaks ties (ADR-0015); a peer that stalled before goes last.
 /// Who is asked first within a band: copies whose length agrees before a copy with none (the
@@ -231,5 +265,28 @@ mod tests {
         let mut asked = [lengthless, confirmed];
         asked.sort_by(|a, b| lane_order(a, b, Some(200)));
         assert_eq!(asked[0].peer, "slow", "the length-confirmed copy is asked first");
+    }
+
+    /// The lengthless copy is its own later round: a quicker lane of it cannot win the round the
+    /// confirmed copy is in. The band's finished copies are judged with the first round only.
+    #[test]
+    fn a_lengthless_copy_races_in_a_round_after_the_confirmed_ones_of_its_band() {
+        let mut confirmed = crate::sources::tests::ranked_copy("slow", "mp3", 320);
+        confirmed.source.length = Some(200);
+        let mut lengthless = crate::sources::tests::ranked_copy("fast", "mp3", 320);
+        lengthless.source.length = None;
+        let cached = vec![confirmed.source.clone(), lengthless.source.clone()];
+        let rounds = band_rounds(
+            lull_core::quality::Band::HighLossy,
+            vec![confirmed, lengthless],
+            cached,
+            Some(200),
+        );
+        let users: Vec<Vec<&str>> = rounds
+            .iter()
+            .map(|r| r.candidates.iter().map(|c| c.user.as_str()).collect())
+            .collect();
+        assert_eq!(users, [vec!["slow"], vec!["fast"]]);
+        assert_eq!((rounds[0].cached.len(), rounds[1].cached.len()), (2, 0));
     }
 }

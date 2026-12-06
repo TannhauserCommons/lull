@@ -291,15 +291,17 @@ impl Fetcher {
         // the song out from under its reader) or resume it (writing bytes into a file whose reader
         // already trusts what it holds).
         let own = u32::from(f.holds(&path));
+        let mut open = OpenOptions::new();
+        open.read(true).write(true).create(true);
+        let file = open.open(&path).await.map_err(|e| io(&path, e))?;
+        // Checked after the awaited open and before any byte changes, with nothing awaited between:
+        // a reader that took the file while it opened is met, and the file is untouched.
         if self.cache.holders(&path) > own {
             return Err(OpenError::Busy("that copy is being played by another entry".into()));
         }
-        let mut open = OpenOptions::new();
-        open.read(true).write(true).create(true);
         if ranges.total() == 0 {
-            open.truncate(true);
+            file.set_len(0).await.map_err(|e| io(&path, e))?;
         }
-        let file = open.open(&path).await.map_err(|e| io(&path, e))?;
         let saved = ranges.total();
         Ok(Copy {
             path,

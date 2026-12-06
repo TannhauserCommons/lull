@@ -508,7 +508,9 @@ async fn verify(
         )
         .await?;
     if !yes {
-        svc.fetcher.refused(&track, &copy, Some(&a.job_id)).await?;
+        svc.fetcher
+            .refused(&track, &copy, Some((&a.job_id, a.play.as_deref())))
+            .await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }
