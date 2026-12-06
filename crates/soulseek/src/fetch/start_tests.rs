@@ -1021,7 +1021,8 @@ async fn a_start_serves_the_finished_copy_a_hedge_found_and_asks_nobody_for_it()
         "the finished copy was never selected"
     );
     // A better-ranked peer listed after selection is servable, so any contact with it would show
-    // in `asked`; the selected copy must play without it.
+    // in `asked`: this pins that nothing reaches for it once the copy is selected. The window
+    // between the hedge finding the copy and the player taking it is not staged here.
     let mut late = h
         .fetcher
         .sources
@@ -1061,17 +1062,28 @@ async fn a_start_serves_the_finished_copy_a_hedge_found_and_asks_nobody_for_it()
         axum::http::HeaderValue::from_static("bytes=100-299"),
     );
     let response = crate::stream::serve(f.clone(), &headers).await?;
+    assert_eq!(response.status(), axum::http::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        response
+            .headers()
+            .get(axum::http::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok()),
+        Some(format!("bytes 100-299/{SIZE}").as_str()),
+        "the response says exactly which bytes of the finished copy it carries"
+    );
     let mut body = response.into_body().into_data_stream();
     let mut got = Vec::new();
-    while got.len() < 200 {
-        let chunk = tokio::time::timeout(Duration::from_secs(10), body.next())
-            .await
-            .map_err(|_| Error::internal("the Range body never arrived"))?
-            .ok_or_else(|| Error::internal("the Range body ended early"))?
-            .map_err(|e| Error::internal(e.to_string()))?;
-        got.extend_from_slice(&chunk);
+    while let Some(chunk) = tokio::time::timeout(Duration::from_secs(10), body.next())
+        .await
+        .map_err(|_| Error::internal("the Range body never arrived"))?
+    {
+        got.extend_from_slice(&chunk.map_err(|e| Error::internal(e.to_string()))?);
     }
-    assert_eq!(got[..200], want[100..300], "the player got the finished copy's bytes");
+    assert_eq!(
+        got,
+        want[100..300],
+        "the player got exactly the finished copy's bytes 100-299"
+    );
     assert_eq!(h.asked(), ["silent"], "reading the range asked no one else");
     Ok(())
 }

@@ -46,7 +46,7 @@ enum Asked {
     /// It gave way: no byte in time, refused or dropped.
     Gave(Box<Source>, String),
     /// The copy is not requestable now and nobody failed: it was already here, or in use. `here`
-    /// puts it back for the start's own order, which reuses a finished copy on its next turn.
+    /// ends the hedge as `Hedged::Finished`, which the start serves directly.
     Passed(Box<Source>, bool),
     /// Another ask won first.
     Over,

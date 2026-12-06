@@ -216,6 +216,47 @@ impl Cache {
             .await
     }
 
+    /// Files finished before match evidence existed keep playing: each complete file with no
+    /// evidence of its own is accepted for its track's recording as the catalog knows it, the
+    /// acceptance main made when it fetched them. The length tier stays unconfirmed, so such a
+    /// copy ranks after any whose listing agreed. Returns how many files were carried over.
+    pub async fn carry_over_legacy(&self) -> Result<usize> {
+        self.db
+            .call(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT track_id, user, remote_path, size FROM soulseek_files f WHERE complete = 1
+                     AND NOT EXISTS (SELECT 1 FROM soulseek_match_evidence e WHERE e.track_id = f.track_id
+                     AND e.user = f.user AND e.remote_path = f.remote_path AND e.size = f.size)",
+                )?;
+                let rows = stmt
+                    .query_map([], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, i64>(3)?,
+                        ))
+                    })?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                drop(stmt);
+                let mut carried = 0;
+                for (id, user, path, size) in rows {
+                    let Some(track) = lull_core::catalog::track(conn, &TrackId(id))? else {
+                        continue;
+                    };
+                    let source = SourceRef {
+                        user,
+                        path,
+                        size: size.max(0) as u64,
+                    };
+                    certify_source(conn, &track, &source, false)?;
+                    carried += 1;
+                }
+                Ok(carried)
+            })
+            .await
+    }
+
     /// Whether the listing that vouched for this copy for this recording reported a length that
     /// agreed with it.
     pub async fn length_agreed(&self, track: &Track, source: &SourceRef) -> Result<bool> {
@@ -905,6 +946,58 @@ mod tests {
         }
     }
 
+    /// Songs cached before match evidence existed keep playing from the cache (the captain: a
+    /// wrong-match gate must not affect playback): a complete file with no evidence is accepted for
+    /// its track once, an unfinished one is not, and a second run adds nothing.
+    #[tokio::test]
+    async fn files_cached_before_evidence_existed_are_carried_over_once() -> Result<()> {
+        let fx = Fixture::new("legacy", 1_000)?;
+        fx.cache.db.migrate(&lull_core::catalog::MIGRATIONS)?;
+        let track = recording(Some(312));
+        fx.cache
+            .db
+            .call({
+                let track = track.clone();
+                move |c| lull_core::catalog::remember(c, std::slice::from_ref(&track))
+            })
+            .await?;
+        let file = SourceRef {
+            user: "peer".into(),
+            path: "Shelter.flac".into(),
+            size: 30 * MB,
+        };
+        let mut done = entry(1, 1);
+        done.track = track.id.clone();
+        done.source = file.clone();
+        done.path = fx.dir.join("shelter.flac");
+        std::fs::write(&done.path, [0u8; 10]).map_err(|e| Error::internal(e.to_string()))?;
+        fx.cache.record(done).await?;
+        let mut partial = entry(2, 2);
+        partial.track = track.id.clone();
+        partial.complete = false;
+        partial.source.path = "Shelter-partial.flac".into();
+        fx.cache.record(partial.clone()).await?;
+        assert!(
+            !fx.cache.certified(&track, &file).await?,
+            "no evidence before the upgrade ran"
+        );
+        assert_eq!(fx.cache.carry_over_legacy().await?, 1);
+        assert!(
+            fx.cache.certified(&track, &file).await?,
+            "the finished file plays again"
+        );
+        assert!(
+            !fx.cache.certified(&track, &partial.source).await?,
+            "an unfinished file is no copy"
+        );
+        assert!(
+            !fx.cache.length_agreed(&track, &file).await?,
+            "its length tier stays unconfirmed"
+        );
+        assert_eq!(fx.cache.carry_over_legacy().await?, 0, "a second run adds nothing");
+        Ok(())
+    }
+
     /// A file that is gone retires its own row and evidence when the cache is measured, and only
     /// that one: another row, and a file that is there, stay.
     #[tokio::test]
@@ -928,6 +1021,9 @@ mod tests {
 
     /// Only a file that is not there retires its row: a path that cannot be read for another reason
     /// (here a folder that is a file) says nothing of the bytes, and the row stays.
+    // Unix reports a path below a file as NotADirectory; Windows reports it as not found, so the
+    // fixture can only stage "another error" there.
+    #[cfg(unix)]
     #[tokio::test]
     async fn an_unreadable_path_does_not_retire_its_row() -> Result<()> {
         let fx = Fixture::new("unreadable", 1_000)?;

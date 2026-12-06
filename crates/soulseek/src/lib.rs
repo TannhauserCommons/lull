@@ -215,6 +215,10 @@ pub async fn start(ctx: &Ctx, youtube: Arc<dyn Youtube>) -> Result<Arc<Service>>
     });
     ctx.status
         .set("soulseek", State::Down, "Connecting to slskd", Value::Null);
+    let carried = svc.cache.carry_over_legacy().await?;
+    if carried > 0 {
+        tracing::info!(carried, "cached files from before match evidence keep playing");
+    }
     svc.cache.report().await?;
     // These loops end when the hub stops this set of crates; searches and fetches finish on
     // their own, so a stream playing across a restart isn't cut.
