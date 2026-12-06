@@ -178,7 +178,7 @@ impl Cache {
                     "INSERT INTO soulseek_files (track_id, user, remote_path, size, local_path, complete, used_at, ranges)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                      ON CONFLICT(user, remote_path) DO UPDATE SET track_id = excluded.track_id,
-                       local_path = excluded.local_path, complete = excluded.complete, used_at = excluded.used_at,
+                       size = excluded.size, local_path = excluded.local_path, complete = excluded.complete, used_at = excluded.used_at,
                        ranges = excluded.ranges",
                     params![
                         e.track.as_str(),
@@ -237,6 +237,25 @@ impl Cache {
         Ok(self.complete(track).await?.into_iter().find(|e| e.source == *source))
     }
 
+    /// The finished file of this user's path, whichever song or release it was last recorded
+    /// for, when matching vouched for that recording: the one physical file a second release's
+    /// play of the same upload shares.
+    pub async fn finished_file(&self, source: &SourceRef) -> Result<Option<Entry>> {
+        let (user, path) = (source.user.clone(), source.path.clone());
+        self.db
+            .call(move |c| {
+                let mut stmt = c.prepare_cached(&format!(
+                    "{SELECT} WHERE user = ?1 AND remote_path = ?2 AND complete = 1
+                     AND EXISTS (SELECT 1 FROM soulseek_match_evidence e
+                                 WHERE e.track_id = soulseek_files.track_id AND e.user = soulseek_files.user
+                                   AND e.remote_path = soulseek_files.remote_path AND e.size = soulseek_files.size)"
+                ))?;
+                let rows = stmt.query_map(params![user, path], row)?;
+                Ok(rows.collect::<Result<Vec<_>, _>>()?.pop())
+            })
+            .await
+    }
+
     /// The unfinished copy of this source lull has on disk, with what of it has arrived: a later
     /// fetch of the same copy fetches only what is missing.
     pub async fn partial(&self, track: &TrackId, source: &SourceRef) -> Result<Option<Entry>> {
@@ -290,17 +309,25 @@ impl Cache {
         let pinned = self.pinned();
         let free = disk_free(&self.root);
         let plan = plan(&entries, &pinned, self.cap, incoming, free);
+        // Only the bytes that were actually freed count: a file a reader holds stays.
+        let mut freed = 0;
+        let mut removed = 0;
         for victim in &plan.evict {
-            self.remove(victim).await?;
+            if self.remove(victim).await? {
+                freed += entries
+                    .iter()
+                    .find(|(e, _)| e.path == victim.path)
+                    .map_or(0, |(_, bytes)| *bytes);
+                removed += 1;
+            }
         }
-        if !plan.evict.is_empty() {
-            tracing::info!(
-                files = plan.evict.len(),
-                "stream cache evicted least recently used audio"
-            );
+        if removed > 0 {
+            tracing::info!(files = removed, "stream cache evicted least recently used audio");
         }
-        self.report_usage(plan.used_after, held(&entries, &pinned), plan.disk_short);
-        if plan.disk_short {
+        let used_before: u64 = entries.iter().map(|(_, bytes)| bytes).sum();
+        let disk_short = free.saturating_add(freed) < incoming.saturating_add(DISK_MARGIN);
+        self.report_usage(used_before - freed, held(&entries, &pinned), disk_short);
+        if disk_short {
             return Err(Error::unavailable(
                 "cache",
                 "the transfers disk is full; free some space or lower LULL_CACHE_MAX_GB",
@@ -327,9 +354,12 @@ impl Cache {
                 cleared.kept_bytes += bytes;
                 continue;
             }
-            self.remove(&e).await?;
-            cleared.freed_bytes += bytes;
-            cleared.files += 1;
+            if self.remove(&e).await? {
+                cleared.freed_bytes += bytes;
+                cleared.files += 1;
+            } else {
+                cleared.kept_bytes += bytes;
+            }
         }
         tracing::info!(
             files = cleared.files,
@@ -376,11 +406,40 @@ impl Cache {
     }
 
     /// Evicts one file and its row, unless a fetch holds the file (it stays for a later pass).
-    async fn remove(&self, e: &Entry) -> Result<()> {
+    /// Answers whether the file was actually freed.
+    async fn remove(&self, e: &Entry) -> Result<bool> {
         if !self.unlink_unless_held(&e.path)? {
-            return Ok(());
+            return Ok(false);
         }
-        self.forget(&e.source).await
+        self.retire(e).await?;
+        Ok(true)
+    }
+
+    /// Deletes the row and the evidence of exactly this file once its bytes are gone: a newer
+    /// row for the same user and path with another size or file is another write's and stays.
+    async fn retire(&self, e: &Entry) -> Result<()> {
+        let (user, path, size, local) = (
+            e.source.user.clone(),
+            e.source.path.clone(),
+            i64::try_from(e.source.size).unwrap_or(i64::MAX),
+            e.path.to_string_lossy().into_owned(),
+        );
+        self.db
+            .call(move |c| {
+                let gone = c.execute(
+                    "DELETE FROM soulseek_files
+                     WHERE user = ?1 AND remote_path = ?2 AND size = ?3 AND local_path = ?4",
+                    params![user, path, size, local],
+                )?;
+                if gone > 0 {
+                    c.execute(
+                        "DELETE FROM soulseek_match_evidence WHERE user = ?1 AND remote_path = ?2 AND size = ?3",
+                        params![user, path, size],
+                    )?;
+                }
+                Ok(())
+            })
+            .await
     }
 
     /// The listener said this copy isn't `track`: this recording's evidence for exactly this file
@@ -442,24 +501,7 @@ impl Cache {
                 return Ok(());
             }
         }
-        let (user, path, size) = (
-            e.source.user.clone(),
-            e.source.path.clone(),
-            i64::try_from(e.source.size).unwrap_or(i64::MAX),
-        );
-        self.db
-            .call(move |c| {
-                c.execute(
-                    "DELETE FROM soulseek_files WHERE user = ?1 AND remote_path = ?2 AND size = ?3",
-                    params![user, path, size],
-                )?;
-                c.execute(
-                    "DELETE FROM soulseek_match_evidence WHERE user = ?1 AND remote_path = ?2 AND size = ?3",
-                    params![user, path, size],
-                )?;
-                Ok(())
-            })
-            .await
+        self.retire(e).await
     }
 
     pub async fn forget(&self, source: &SourceRef) -> Result<()> {
@@ -817,6 +859,46 @@ mod tests {
             .get("cache")
             .map(|s| s.extra["usedBytes"].clone());
         assert_eq!(used, Some(serde_json::json!(20)), "the status shows what is left");
+        Ok(())
+    }
+
+    /// A file a reader still holds stays on disk, and neither a clear nor an eviction counts its
+    /// bytes as freed: the reported usage is what is really left.
+    #[tokio::test]
+    async fn a_file_a_reader_holds_survives_a_clear_and_an_eviction_and_is_not_counted_freed() -> Result<()> {
+        let fx = Fixture::new("held-reader", 10)?;
+        let held = fx.file(1, 30).await?;
+        let free = fx.file(2, 20).await?;
+        let reader = fx.cache.hold_file(&held);
+        fx.cache.make_room(0).await?;
+        assert!(held.exists() && !free.exists(), "eviction takes the file nobody holds");
+        let used = |fx: &Fixture| {
+            fx.cache
+                .status
+                .snapshot()
+                .get("cache")
+                .map(|s| s.extra["usedBytes"].clone())
+        };
+        assert_eq!(
+            used(&fx),
+            Some(serde_json::json!(30)),
+            "the held file's bytes still count"
+        );
+        let cleared = fx.cache.clear().await?;
+        assert_eq!(
+            cleared,
+            Cleared {
+                files: 0,
+                freed_bytes: 0,
+                kept_bytes: 30
+            },
+            "nothing was freed"
+        );
+        assert!(held.exists(), "the reader's file is still there");
+        drop(reader);
+        let cleared = fx.cache.clear().await?;
+        assert_eq!(cleared.freed_bytes, 30, "freed once the reader is done");
+        assert!(!held.exists());
         Ok(())
     }
 

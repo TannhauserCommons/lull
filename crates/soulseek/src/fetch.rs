@@ -322,6 +322,9 @@ pub struct Fetch {
     /// The file this fetch transfers or reads, held in the cache while the fetch lives (until
     /// its last response is done), so no refusal or eviction of another song removes it.
     file: Mutex<Option<FileHold>>,
+    /// To hold the file again for each reader: a hold belongs to a consumer (the transfer while it
+    /// runs, each response while it is sent), never to a fetch that is only remembered.
+    cache: Cache,
     /// What that file was when the fetch finished (`Done`): the audio a listener's answer about
     /// the sound is about, however the path is written again afterwards.
     stamp: Mutex<Option<FileStamp>>,
@@ -414,7 +417,16 @@ impl Fetch {
     /// Marks a response body in flight; the fetch counts as playing while any is.
     pub fn reading(self: &Arc<Self>) -> Reader {
         self.readers.fetch_add(1, Ordering::Relaxed);
-        Reader(self.clone())
+        let hold = self.now().path.map(|path| self.cache.hold_file(&path));
+        Reader(self.clone(), hold)
+    }
+
+    /// Lets go of the file once nothing consumes it: the transfer ended and no response is being
+    /// sent. A finished fetch that stays in the history keeps no file from being retired.
+    fn settle_file(&self) {
+        if self.now().ended() && self.readers.load(Ordering::Relaxed) == 0 {
+            self.release_file();
+        }
     }
 
     /// A reader waits for `byte`, which hasn't arrived, for as long as it holds the `Waiting`: a
@@ -468,7 +480,7 @@ impl Drop for Waiting {
     }
 }
 
-pub struct Reader(Arc<Fetch>);
+pub struct Reader(Arc<Fetch>, Option<FileHold>);
 
 impl Drop for Reader {
     fn drop(&mut self) {
@@ -479,6 +491,8 @@ impl Drop for Reader {
         if was == 1 {
             self.0.unread.notify_waiters();
         }
+        self.1 = None;
+        self.0.settle_file();
     }
 }
 
@@ -1573,12 +1587,17 @@ impl Fetcher {
         };
         let (path, got) = self.wait_saving(&f).await?;
         // A fetch that was still finding may have ended on another copy (another peer's file, or the
-        // other provider's): a save returns the file it named, so it fetches its own.
-        if got.is_some_and(|g| g != source) {
-            let own = self.start_save(track, source);
-            return self.wait_saving(&own).await.map(|(path, _)| path);
+        // other provider's), or on none it names: a save returns the file it named, so it fetches
+        // its own, and what that ends on must be that copy too.
+        if got.as_ref() == Some(&source) {
+            return Ok(path);
         }
-        Ok(path)
+        let own = self.start_save(track, source.clone());
+        let (path, got) = self.wait_saving(&own).await?;
+        match got.as_ref() == Some(&source) {
+            true => Ok(path),
+            false => Err(Error::Conflict("the saved file is not the copy named".into())),
+        }
     }
 
     /// A save's own fetch: out of the player's way, beside the song's live fetch, when the
@@ -1841,6 +1860,7 @@ impl Fetcher {
             asks: AtomicU64::new(0),
             _pin: self.cache.pin(&track.id),
             file: Mutex::new(held),
+            cache: self.cache.clone(),
             stamp: Mutex::new(finished),
             track,
         })
@@ -2514,6 +2534,23 @@ impl Fetcher {
         }
         self.cache.make_room(copy_ref.size).await.map_err(failed)?;
         let dest = self.cache.youtube_file(&copy).await.map_err(failed)?;
+        // One physical file, whichever release's play reads it: while another consumer holds it,
+        // it is neither unlinked nor rewritten. A finished copy another release recorded is served
+        // as it lies (this recording matched the same upload above); an unfinished one is not.
+        if self.cache.holders(&dest) > u32::from(f.holds(&dest)) {
+            let Some(e) = self.cache.finished_file(copy_ref).await.map_err(failed)? else {
+                return Err(Stop::Failed(
+                    "that YouTube copy is being played by another entry".into(),
+                ));
+            };
+            self.update(f, |p| {
+                begin(p);
+                p.ranges = Ranges::front(copy_ref.size);
+                p.path = Some(e.path.clone());
+                p.status = Status::Streaming;
+            });
+            return self.youtube_checked(f, copy_ref, check, e.path, stop).await;
+        }
         // What a cancelled download left is never served as this one's first bytes.
         // (Should it be open elsewhere, the download truncates it as it starts.)
         if let Err(e) = tokio::fs::remove_file(&dest).await
@@ -2925,11 +2962,15 @@ impl Fetcher {
             // when asked) downloads as YouTube's always do; failing, the next copy is tried.
             // Only a copy matching vouched for is remembered for ordinary playback and saves; one
             // only a search result named stays that result's.
-            if !youtube::is_youtube(&next.source_ref()) && self.sources.get(&f.track, &next.source_ref()).is_some() {
-                self.cache
-                    .certify(&f.track, &next.source_ref())
-                    .await
-                    .map_err(|e| Stop::Failed(reason(&e)))?;
+            self.certify_matched(f, &next).await?;
+            // Certified just now, a copy another release's play finished is this recording's too:
+            // served as it lies, never opened for a second write.
+            if started.is_none()
+                && !youtube::is_youtube(&next.source_ref())
+                && let Some(path) = self.finished_copy(f, &next).await?
+            {
+                drop(claim);
+                return Ok(path);
             }
             let got = if youtube::is_youtube(&next.source_ref()) {
                 match self.youtube_attempt(f, &next.source_ref(), true, &mut stop).await {
@@ -2980,6 +3021,19 @@ impl Fetcher {
         )))
     }
 
+    /// Remembers a copy matching vouched for as evidence for this recording; a result-only copy
+    /// and a YouTube one are left alone.
+    async fn certify_matched(&self, f: &Fetch, next: &Source) -> Result<(), Stop> {
+        let source = next.source_ref();
+        if !youtube::is_youtube(&source) && self.sources.get(&f.track, &source).is_some() {
+            self.cache
+                .certify(&f.track, &source)
+                .await
+                .map_err(|e| Stop::Failed(reason(&e)))?;
+        }
+        Ok(())
+    }
+
     /// The whole copy of `next` in the cache, shown as this fetch's own attempt, when matching
     /// vouched for it for this recording (never a result-only file's bytes, which have no
     /// provenance to reuse).
@@ -2989,10 +3043,26 @@ impl Fetcher {
     async fn finished_copy(&self, f: &Fetch, next: &Source) -> Result<Option<PathBuf>, Stop> {
         let source = next.source_ref();
         let read = |e: Error| Stop::Failed(reason(&e));
-        if !self.cache.certified(&f.track, &source).await.map_err(read)? {
-            return Ok(None);
+        let certified = self.cache.certified(&f.track, &source).await.map_err(read)?;
+        // One physical file per peer path: another release's finished copy of exactly this source
+        // is this recording's too, when its own recording was vouched for and matching vouches for
+        // this one now. A file only a search result named has no such evidence and is never reused.
+        let found = if certified {
+            match self.cache.finished(&f.track.id, &source).await.map_err(read)? {
+                Some(entry) => Some(entry),
+                None => self.cache.finished_file(&source).await.map_err(read)?,
+            }
+        } else if self.sources.get(&f.track, &source).is_some() {
+            let entry = self.cache.finished_file(&source).await.map_err(read)?;
+            if entry.is_some() {
+                self.certify_matched(f, next).await?;
+            }
+            entry
+        } else {
+            None
         }
-        let Some(entry) = self.cache.finished(&f.track.id, &source).await.map_err(read)? else {
+        .filter(|entry| entry.source == source);
+        let Some(entry) = found else {
             return Ok(None);
         };
         let (attempt, below) = (f.now().attempt + 1, !next.meets(&f.profile.minimum, f.track.duration));
@@ -3018,7 +3088,15 @@ impl Fetcher {
         if patience != Patience::Brisk || priority_of(f) != Priority::Start || youtube::is_youtube(&next.source_ref()) {
             return false;
         }
-        let partial = self.cache.partial(&f.track.id, &next.source_ref()).await;
+        let source = next.source_ref();
+        // A whole file another release left in the cache is no start to hedge: it is used as it
+        // lies, or waited for, never opened by a second writer.
+        if self.sources.get(&f.track, &source).is_some()
+            && self.cache.finished_file(&source).await.is_ok_and(|e| e.is_some())
+        {
+            return false;
+        }
+        let partial = self.cache.partial(&f.track.id, &source).await;
         // A cache that can't be read hedges nothing: the one leg that follows meets the error.
         partial.is_ok_and(|e| !e.and_then(|e| e.ranges).is_some_and(|r| r.has(0)))
     }
@@ -3186,12 +3264,19 @@ impl Fetcher {
     /// Applies a change and publishes `stream`, `transfer` and `job` events when it matters.
     fn update(&self, f: &Fetch, change: impl FnOnce(&mut Progress)) {
         let before = f.now();
-        f.progress.send_modify(change);
+        // The file is held before the new path is visible to anyone: no writer or retirement
+        // can take it between the path's publication and its hold.
+        f.progress.send_modify(|p| {
+            change(p);
+            if p.path != before.path
+                && let (Some(path), Ok(mut file)) = (&p.path, f.file.lock())
+            {
+                *file = Some(self.cache.hold_file(path));
+            }
+        });
         let p = f.now();
-        if p.path != before.path
-            && let (Some(path), Ok(mut file)) = (&p.path, f.file.lock())
-        {
-            *file = Some(self.cache.hold_file(path));
+        if p.ended() {
+            f.settle_file();
         }
         if p.status == Status::Done
             && (before.status != Status::Done || p.path != before.path)
@@ -4688,6 +4773,96 @@ mod tests {
             Ok(())
         }
 
+        /// A second release of the same upload plays while the first release's response is still being
+        /// sent: one physical file means one download, and the second is served the file as it lies.
+        #[tokio::test]
+        async fn another_releases_youtube_play_never_rewrites_the_file_a_response_is_sending() -> Result<()> {
+            let downloads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let (_fake, hub) = racing(
+                HashMap::from([(REMOTE.to_owned(), vec![5u8; 40_000])]),
+                start_fast_rules(),
+                Arc::new(Counting(downloads.clone())),
+            )
+            .await?;
+            let profile = start_fast_rules().stream;
+            let album = Track {
+                id: TrackId("t-2".into()),
+                album_id: AlbumId("al-2".into()),
+                album: "Collected".into(),
+                ..track()
+            };
+            let entry = |play: &str| crate::fetch::Opening {
+                evidence: Some(upload("rightupload")),
+                play: Some(play.into()),
+                ..Default::default()
+            };
+            let first = hub.stream_entry(track(), entry("single"), &profile).await?;
+            let done = ended(&first).await?;
+            assert_eq!(done.status, Status::Done, "{:?}", done.error);
+            let sending = open_range(&first, "bytes=0-").await?;
+            let second = hub.stream_entry(album, entry("album"), &profile).await?;
+            let again = ended(&second).await?;
+            assert_eq!(again.status, Status::Done, "{:?}", again.error);
+            assert_eq!(again.path, done.path, "the second release is served the same file");
+            assert_eq!(
+                downloads.load(std::sync::atomic::Ordering::Relaxed),
+                1,
+                "no second writer touched the file a response was sending"
+            );
+            assert_eq!(
+                drained(sending).await?,
+                vec![7u8; SIZE as usize],
+                "the response got every byte"
+            );
+            Ok(())
+        }
+
+        /// The same for Soulseek: another release's play of a file the first release's response is
+        /// still sending uses it as it lies and asks the peer for nothing.
+        #[tokio::test]
+        async fn another_releases_soulseek_play_never_rewrites_the_file_a_response_is_sending() -> Result<()> {
+            let bytes: Vec<u8> = (0..300_000usize).map(|i| (i % 251) as u8).collect();
+            let peer = Peer {
+                per_tick: 65_536,
+                overwrite: false,
+                reported: None,
+                settles: Duration::ZERO,
+            };
+            let fake = Fake::start(HashMap::from([(REMOTE.to_owned(), bytes.clone())]), peer)
+                .await
+                .map_err(|e| Error::internal(e.to_string()))?;
+            let hub = with_youtube(&fake, Rules::default(), Arc::new(NoYoutube)).await?;
+            let profile = Rules::default().stream;
+            let single = track();
+            let album = Track {
+                id: TrackId("t-2".into()),
+                album_id: AlbumId("al-2".into()),
+                album: "Collected".into(),
+                ..track()
+            };
+            let file = shared("peer", REMOTE, bytes.len() as u64, "mp3", Some(320), false);
+            for t in [&single, &album] {
+                hub.sources.add(HashMap::from([(t.id.clone(), vec![file.clone()])]));
+                hub.sources.mark_exact(t, &file.source_ref());
+            }
+            let entry = |play: &str| crate::fetch::Opening {
+                evidence: Some(file.source_ref()),
+                play: Some(play.into()),
+                ..Default::default()
+            };
+            let first = hub.stream_entry(single.clone(), entry("single"), &profile).await?;
+            let done = ended(&first).await?;
+            assert_eq!(done.status, Status::Done, "{:?}", done.error);
+            let sending = open_range(&first, "bytes=0-").await?;
+            let second = hub.stream_entry(album, entry("album"), &profile).await?;
+            let again = ended(&second).await?;
+            assert_eq!(again.status, Status::Done, "{:?}", again.error);
+            assert_eq!(again.path, done.path, "the second release is served the same file");
+            assert_eq!(fake.starts().len(), 1, "the peer was asked once");
+            assert_eq!(drained(sending).await?, bytes, "the response got every byte");
+            Ok(())
+        }
+
         /// A player's request that streams its body into `got` until the response ends or fails.
         fn stream_into(
             f: &Arc<Fetch>,
@@ -6004,6 +6179,52 @@ mod tests {
             assert_eq!(reused.status, Status::Done, "{:?}", reused.error);
             assert_eq!(reused.path, done.path, "the finished copy wins as it lies");
             assert_eq!(fake.starts().len(), 1, "the peer was not asked again");
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn a_finished_copy_of_the_next_band_wins_when_the_higher_band_gives_way() -> Result<()> {
+            // The finished copy is checked when its own band's turn comes, not once before the
+            // race: the lossless peer sends nothing, and the 320 kbps band after it is whole in
+            // the cache, so it wins as it lies and its peer is not asked a second time.
+            const FLAC: &str = "Music\\Artist\\Album\\01 - Song.flac";
+            let bytes: Vec<u8> = (0..300_000).map(|i| (i % 241) as u8).collect();
+            let (fake, fetcher) = racing(
+                HashMap::from([(REMOTE.to_owned(), bytes.clone())]),
+                start_fast_rules(),
+                Timed::new(Duration::ZERO, true),
+            )
+            .await?;
+            let known = shared("peer", REMOTE, bytes.len() as u64, "mp3", Some(320), false);
+            fetcher.sources.add(HashMap::from([(track().id, vec![known])]));
+            fetcher.sources.mark_searched(&track());
+            let yt = fetcher.play(track(), None).await?;
+            first_bytes(&yt).await?;
+            let key = (track().id, fetcher.rules.get().stream);
+            let first = fetcher
+                .upgrade(&key)
+                .ok_or_else(|| Error::internal("Soulseek's copy stopped"))?;
+            let done = ended(&first).await?;
+            assert_eq!(done.status, Status::Done, "{:?}", done.error);
+
+            let lossless = shared("other-peer", FLAC, 400_000, "flac", None, true);
+            fetcher.sources.add(HashMap::from([(track().id, vec![lossless])]));
+            fetcher.forget(&first);
+            yt.raced.store(false, std::sync::atomic::Ordering::Relaxed);
+            fetcher.better_later(&yt);
+            let again = fetcher
+                .upgrade(&key)
+                .ok_or_else(|| Error::internal("the race did not start"))?;
+            let reused = ended(&again).await?;
+            assert_eq!(reused.status, Status::Done, "{:?}", reused.error);
+            assert_eq!(reused.path, done.path, "the next band's finished copy wins as it lies");
+            assert_eq!(
+                fake.starts_of("peer").len(),
+                1,
+                "the finished copy's peer was not asked again"
+            );
+            let file = done.path.ok_or_else(|| Error::internal("no path"))?;
+            assert_eq!(std::fs::read(file).map_err(|e| Error::internal(e.to_string()))?, bytes);
             Ok(())
         }
 

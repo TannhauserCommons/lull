@@ -4535,10 +4535,11 @@
     /* "Right song?" for a YouTube copy no reference could check (ADR-0016): no plays the next copy */
     'verify': function (el) {
       var t = P.current(), yes = el.getAttribute('data-answer') === 'yes'; if (!t || !cur || !cur.job) return;
-      var asked = cur, play = P.currentPlay();
-      M.api('/api/tracks/' + encodeURIComponent(t.id) + '/verify', { method: 'POST', body: { answer: yes ? 'yes' : 'no', play: play, jobId: asked.job, attempt: asked.attempt } }).then(function () {
-        /* the reply is about the play that was asked: a song that moved on meanwhile is not touched by it */
-        if (cur !== asked || P.currentPlay() !== play) return;
+      var asked = cur, play = P.currentPlay(), job = asked.job, attempt = asked.attempt;
+      M.api('/api/tracks/' + encodeURIComponent(t.id) + '/verify', { method: 'POST', body: { answer: yes ? 'yes' : 'no', play: play, jobId: job, attempt: attempt } }).then(function () {
+        /* the reply is about the audio that was heard: a song that moved on, or a fetch that fell back to another copy
+           meanwhile (the entry's job and attempt move with it), is not touched by it */
+        if (cur !== asked || P.currentPlay() !== play || asked.job !== job || asked.attempt !== attempt) return;
         ps.unverified = false; changed('status');
         if (!yes) load(ps.index, { at: ps.pos, autoplay: ps.playing, keepPlay: true });
       }, function (err) { App.toast(err.message, { kind: 'error' }); });
