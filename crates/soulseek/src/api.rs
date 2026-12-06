@@ -508,7 +508,7 @@ async fn verify(
         )
         .await?;
     if !yes {
-        svc.fetcher.refused(&track, &copy).await?;
+        svc.fetcher.refused(&track, &copy, Some(&a.job_id)).await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }
