@@ -442,6 +442,7 @@ async fn library_ref(svc: &Service, track: &Track) -> Option<Kept> {
     // many as it says, whichever file the library's stream chose.
     let size = row.file.size_bytes?;
     let resp = library.stream(&track.id, None).await.ok()?;
+    let item = item_of(&resp)?;
     let dir = svc.dir.join("check");
     tokio::fs::create_dir_all(&dir).await.ok()?;
     // One file per read: two checks of the same song never write or remove each other's bytes.
@@ -454,8 +455,8 @@ async fn library_ref(svc: &Service, track: &Track) -> Option<Kept> {
     // second read (a save replacing the file during either is not it), and the second read is these
     // very bytes (a file of the same length written in between is not the audio fingerprinted).
     let again = match library.stream(&track.id, None).await {
-        Ok(again) => digest_body(again.into_body(), size).await,
-        Err(_) => None,
+        Ok(again) if item_of(&again).as_ref() == Some(&item) => digest_body(again.into_body(), size).await,
+        _ => None,
     };
     let steady = written == size
         && again == Some((size, digest))
@@ -475,6 +476,29 @@ async fn library_ref(svc: &Service, track: &Track) -> Option<Kept> {
     }
     keep_print(svc, &key, &print.items).await;
     Some(kept("library", track.id.as_str(), &key, &print.items))
+}
+
+/// What a library response says about the file it serves: its entity tag and last modification, as
+/// the library sent them. Two reads are of one item only when both say the same, and a library
+/// that says neither (nothing tells a rewritten file from the one validated) gives no reference.
+#[derive(PartialEq)]
+struct Item {
+    etag: Option<String>,
+    modified: Option<String>,
+}
+
+fn item_of(resp: &axum::response::Response) -> Option<Item> {
+    let text = |name| {
+        resp.headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+    };
+    let item = Item {
+        etag: text(axum::http::header::ETAG),
+        modified: text(axum::http::header::LAST_MODIFIED),
+    };
+    (item.etag.is_some() || item.modified.is_some()).then_some(item)
 }
 
 /// A scratch file that goes with its owner, whether the check finishes, fails or is dropped.
@@ -1489,8 +1513,17 @@ pub(crate) mod tests {
                 .iter()
                 .find(|(row, _)| row.id == *id)
                 .ok_or_else(|| lull_core::Error::NotFound("not saved".into()))?;
-            Ok(axum::response::IntoResponse::into_response(bytes.clone()))
+            Ok(served(bytes.clone(), Some("\"v1\"")))
         }
+    }
+
+    /// A library's answer for a file: its bytes and, as a real library sends it, the file's entity tag.
+    fn served(bytes: Vec<u8>, etag: Option<&str>) -> axum::response::Response {
+        let mut response = axum::response::IntoResponse::into_response(bytes);
+        if let Some(tag) = etag.and_then(|t| axum::http::HeaderValue::from_str(t).ok()) {
+            response.headers_mut().insert(axum::http::header::ETAG, tag);
+        }
+        response
     }
 
     fn saved_as(track: &Track, bytes: &[u8], size: Option<u64>) -> (Track, Vec<u8>) {
@@ -1622,6 +1655,10 @@ pub(crate) mod tests {
     enum Odd {
         Swap(Vec<u8>),
         Stall,
+        /// The same bytes, but a second read carries another entity tag: the file was rewritten.
+        Retagged(()),
+        /// A library that sends no validator at all.
+        Untagged,
     }
 
     struct Misbehaving(Shelf, Odd, std::sync::atomic::AtomicUsize);
@@ -1642,11 +1679,31 @@ pub(crate) mod tests {
             use futures_util::StreamExt;
             let call = self.2.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             match &self.1 {
-                Odd::Swap(other) if call > 0 => Ok(axum::response::IntoResponse::into_response(other.clone())),
+                Odd::Swap(other) if call > 0 => Ok(served(other.clone(), Some("\"v1\""))),
+                Odd::Retagged(_) if call > 0 => {
+                    let (_, bytes) = self
+                        .0
+                        .0
+                        .first()
+                        .ok_or_else(|| lull_core::Error::NotFound("none".into()))?;
+                    Ok(served(bytes.clone(), Some("\"v2\"")))
+                }
+                Odd::Untagged => {
+                    let (_, bytes) = self
+                        .0
+                        .0
+                        .first()
+                        .ok_or_else(|| lull_core::Error::NotFound("none".into()))?;
+                    Ok(served(bytes.clone(), None))
+                }
                 Odd::Stall if call == 0 => {
                     let first = futures_util::stream::once(async { Ok::<_, std::io::Error>(vec![0u8; 4096]) });
                     let body = axum::body::Body::from_stream(first.chain(futures_util::stream::pending()));
-                    Ok(axum::response::IntoResponse::into_response(body))
+                    let mut response = axum::response::IntoResponse::into_response(body);
+                    response
+                        .headers_mut()
+                        .insert(axum::http::header::ETAG, axum::http::HeaderValue::from_static("\"v1\""));
+                    Ok(response)
                 }
                 _ => self.0.stream(id, range).await,
             }
@@ -1714,6 +1771,43 @@ pub(crate) mod tests {
             .map(|e| e.file_name())
             .filter(|n| n.to_string_lossy().starts_with("library-"))
             .collect()
+    }
+
+    /// LUL2-49 round 15: both reads are of one item. A file rewritten between them (the same bytes, a new
+    /// entity tag) or a library whose answers carry no validator cannot show the reads were of one item.
+    #[tokio::test]
+    async fn both_library_reads_must_say_they_are_of_one_item() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        // A service binds its library once, so each case gets its own.
+        for (name, odd) in [
+            ("retagged", Some(Odd::Retagged(()))),
+            ("untagged", Some(Odd::Untagged)),
+            ("steady", None),
+        ] {
+            let (svc, data) = service(&format!("one-item-{name}")).await?;
+            std::fs::create_dir_all(&data)?;
+            let file = data.join("saved.wav");
+            tone(&file)?;
+            let bytes = std::fs::read(&file)?;
+            let song = song();
+            let shelf = Shelf(vec![saved_as(&song, &bytes, Some(bytes.len() as u64))]);
+            match odd {
+                Some(odd) => svc.use_library(Arc::new(Misbehaving(
+                    shelf,
+                    odd,
+                    std::sync::atomic::AtomicUsize::new(0),
+                ))),
+                None => svc.use_library(Arc::new(shelf)),
+            }
+            let reference = library_ref(&svc, &song).await;
+            assert_eq!(
+                reference.is_some(),
+                name == "steady",
+                "{name}: only the same item twice, with its tag, is a reference"
+            );
+            assert!(scratch_files(&svc).is_empty(), "left behind: {:?}", scratch_files(&svc));
+            let _ = std::fs::remove_dir_all(&data);
+        }
+        Ok(())
     }
 
     /// A library file of the same length written between the two reads is not the audio that was

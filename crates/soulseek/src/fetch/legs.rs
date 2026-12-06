@@ -268,6 +268,18 @@ impl Fetcher {
             Some(e) => (e.path, e.ranges.unwrap_or_default()),
             None => (self.cache.copy_file(&source.source_ref()).await?, Ranges::default()),
         };
+        // Another fetch's file is its to the last read: opening it to start over would cut the song
+        // out from under its reader.
+        let own = u32::from(f.holds(&path));
+        if ranges.total() == 0 && self.cache.holders(&path) > own {
+            return Err(lull_core::Error::unavailable(
+                "soulseek",
+                format!(
+                    "{} is being played by another entry; try again in a moment",
+                    path.display()
+                ),
+            ));
+        }
         let mut open = OpenOptions::new();
         open.read(true).write(true).create(true);
         if ranges.total() == 0 {
