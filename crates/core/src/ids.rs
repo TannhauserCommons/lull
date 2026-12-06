@@ -122,12 +122,19 @@ pub fn loose_title(s: &str) -> String {
 /// credits for the same artist: https://musicbrainz.org/artist/debabff3-2559-46e5-862d-ef2a906d7010/aliases
 pub fn artist_aliases(artist: &str) -> &'static [&'static str] {
     const HALL_AND_OATES: &[&str] = &["Hall & Oates", "Daryl Hall & John Oates"];
-    let credit = normalize(artist);
-    if HALL_AND_OATES.iter().any(|name| normalize(name) == credit) {
+    let credit = whole_credit(artist);
+    if HALL_AND_OATES.iter().any(|name| whole_credit(name) == credit) {
         HALL_AND_OATES
     } else {
         &[]
     }
+}
+
+/// A whole credit with "&" and "and" alike and accents folded, but nothing dropped: a featured
+/// artist or a tribute act's extra words keep it a different credit.
+fn whole_credit(artist: &str) -> String {
+    let words: Vec<String> = normalize(artist).split(' ').map(fold).filter(|w| w != "and").collect();
+    words.join(" ")
 }
 
 /// `loose_title` for artists: featured artists dropped, and a leading "the".
@@ -245,6 +252,11 @@ mod tests {
         );
         assert_eq!(
             artist_aliases("Daryl Hall & John Oates"),
+            artist_aliases("Hall & Oates")
+        );
+        assert_eq!(artist_aliases("Hall and Oates"), artist_aliases("Hall & Oates"));
+        assert_eq!(
+            artist_aliases("Daryl Hall and John Oates"),
             artist_aliases("Hall & Oates")
         );
         assert!(artist_aliases("Daryl Hall").is_empty());

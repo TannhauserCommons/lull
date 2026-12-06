@@ -135,9 +135,20 @@ pub const MIGRATIONS: Migrations = Migrations {
     ],
 };
 
-/// Facts that must stay the same before remembered recording evidence may be reused.
-pub fn recording_key(track: &Track) -> String {
-    serde_json::json!([track.artist, track.title, track.album, track.duration]).to_string()
+/// How far (s) two lengths of one song may be apart and still be one recording: the slack
+/// Soulseek matching allows a file. A song's id pins its names, so its length is what tells
+/// another edit sharing the id.
+pub const LENGTH_SLACK_S: u32 = 6;
+
+/// The length a remembered answer is for; none when the song's is missing or zero.
+pub fn recording_length(track: &Track) -> Option<u32> {
+    track.duration.filter(|d| *d > 0)
+}
+
+/// SQL for "the remembered length `column` is this recording's `param`": both missing, or within
+/// `LENGTH_SLACK_S`. Remembered answers (Soulseek's availability, YouTube's matches) use it.
+pub fn same_length_sql(column: &str, param: &str) -> String {
+    format!("(({column} IS NULL AND {param} IS NULL) OR ABS({column} - {param}) <= {LENGTH_SLACK_S})")
 }
 
 /// A miss is looked up again after this long (seconds): the catalog gains songs.

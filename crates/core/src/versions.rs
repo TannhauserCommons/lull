@@ -68,8 +68,9 @@ pub fn is_another_version(title: &str, flagged_live: bool, song_words: &[String]
 
 /// Whether `candidate` is a live performance where the song isn't, or the reverse. Only a
 /// performance marker counts (`performance_markers`): a bare "live" is a word of its own, so the
-/// band Live and "I Want to Live" are not performances. A song that is itself a live recording
-/// also needs the candidate to name its venue.
+/// band Live and "I Want to Live" are not performances. A studio song refuses a live candidate
+/// (unless its album has the word live: "Live After Death" holds live songs by name), a live
+/// song refuses a studio one, and a live song's candidate that names a place names the same one.
 pub fn live_mismatch(candidate: &str, flagged_live: bool, title: &str, album: &str) -> bool {
     live_mismatch_in(&[candidate], flagged_live, title, album)
 }
@@ -90,7 +91,10 @@ pub fn live_mismatch_in(fields: &[&str], flagged_live: bool, title: &str, album:
     let (in_title, in_album) = (retained(title), retained(album));
     let wanted_live = !in_title.is_empty() || !in_album.is_empty();
     let candidate: Vec<String> = fields.iter().flat_map(|field| retained(field)).collect();
-    if (flagged_live || !candidate.is_empty()) != wanted_live {
+    let candidate_live = flagged_live || !candidate.is_empty();
+    // An album titled with the bare word live ("Live Killers") holds live files without a marker.
+    let album_says_live = normalize(album).split_whitespace().any(|w| w == "live");
+    if candidate_live != wanted_live && !(candidate_live && album_says_live) {
         return true;
     }
     // The place comes from the performance annotation kept, field by field: never from words of a
@@ -100,9 +104,11 @@ pub fn live_mismatch_in(fields: &[&str], flagged_live: bool, title: &str, album:
         // The candidate's own annotation names the place: the venue's words elsewhere in its title
         // ("Wembley Song (Live at Hammersmith)") are another thing.
         // Every place it names must be the wanted one: a second, conflicting annotation (the
-        // parent's and the chapter's) is no match.
-        let places: Vec<String> = candidate.iter().filter_map(|m| venue_after_live(m)).collect();
-        return places.is_empty() || places.iter().any(|place| *place != venue);
+        // parent's and the chapter's) is no match. One that names no place ("(Live)") may be it.
+        return candidate
+            .iter()
+            .filter_map(|m| venue_after_live(m))
+            .any(|place| !same_place(&place, &venue));
     }
     false
 }
@@ -115,6 +121,20 @@ fn venue_after_live(marker: &str) -> Option<String> {
         .position(|pair| pair[0] == "live" && matches!(pair[1], "at" | "in" | "from"))?;
     let venue = words[at + 2..].join(" ");
     (!venue.is_empty()).then_some(venue)
+}
+
+/// Whether two places are one: the words of one (years aside) are all in the other, so
+/// "Wembley Stadium" and "Wembley '86", or "Dublin 2014" and "Dublin", are the same.
+fn same_place(a: &str, b: &str) -> bool {
+    let words = |place: &str| -> Vec<String> {
+        place
+            .split_whitespace()
+            .filter(|w| !w.chars().all(|c| c.is_ascii_digit()))
+            .map(str::to_owned)
+            .collect()
+    };
+    let (a, b) = (words(a), words(b));
+    a.iter().all(|w| b.contains(w)) || b.iter().all(|w| a.contains(w))
 }
 
 /// Words after "live" that say a performance, not a title that merely has the word.
@@ -354,7 +374,57 @@ mod tests {
         let (title, album) = ("Song", "Live at Wembley");
         assert!(!live_mismatch("Artist - Song (Live at Wembley)", false, title, album));
         assert!(live_mismatch("Wembley Song (Live at Hammersmith)", false, title, album));
-        assert!(live_mismatch("Wembley Song - Live", false, title, album));
+        assert!(
+            !live_mismatch("Wembley Song - Live", false, title, album),
+            "a bare Live names no other place"
+        );
+    }
+
+    /// Captain: gates must not cost real sources. A live album's song keeps its "(Live)" files
+    /// when the place is the same one spelled another way, and loses only another place's.
+    #[test]
+    fn a_live_albums_song_keeps_files_that_name_its_place_another_way() {
+        let song = "Song";
+        assert!(!live_mismatch("A - Song (Live)", false, song, "Live at Wembley"));
+        assert!(!live_mismatch(
+            "A - Song (Live at Wembley '86)",
+            false,
+            song,
+            "Live at Wembley Stadium"
+        ));
+        assert!(!live_mismatch(
+            "A - Song (Live in Dublin 2014)",
+            false,
+            song,
+            "Live in Dublin"
+        ));
+        assert!(live_mismatch("A - Song (Live in Cork)", false, song, "Live in Dublin"));
+        assert!(
+            live_mismatch("A - Song", false, song, "Live in Dublin"),
+            "a studio file is not the live song"
+        );
+    }
+
+    /// An album titled with the bare word live holds its songs live without any marker: their
+    /// "(Live)" files are the songs (Live After Death, Live Killers), a studio album's are not.
+    #[test]
+    fn an_album_titled_with_the_word_live_keeps_its_live_files() {
+        for album in ["Live After Death", "Live Killers", "Greatest Hits Live"] {
+            assert!(
+                !live_mismatch("Iron Maiden - Wasted Years (Live)", false, "Wasted Years", album),
+                "{album}"
+            );
+            assert!(
+                !live_mismatch("Iron Maiden - Wasted Years", true, "Wasted Years", album),
+                "{album} stream"
+            );
+        }
+        assert!(live_mismatch(
+            "Iron Maiden - Wasted Years (Live)",
+            false,
+            "Wasted Years",
+            "Somewhere in Time"
+        ));
     }
 
     /// A file's title and path, or a chapter and its upload, are read field by field: a parent

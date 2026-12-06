@@ -62,7 +62,7 @@ A YouTube copy's chip is its own: `YouTube · Opus 160`, `YouTube · AAC 128` (`
 
 ## Matching
 
-`find` remembers its answer per song and strictness in `youtube_matches` (a match for 30 days, no match for a day; a migration forgets the misses when the rules below find more). A match with no audio lull can stream is an error that says so, not a miss.
+`find` remembers its answer per song (and the length it was for, within 6 s: another edit under the same id is matched again) and strictness in `youtube_matches` (a match for 30 days, no match for a day; a migration forgets the misses when the rules below find more). A match with no audio lull can stream is an error that says so, not a miss.
 
 1. **YouTube Music songs** for `"artist" title`, the name quoted so it reads as one name (unquoted, "Germany Germany LENA" was the country and the singer Lena, and the song wasn't among the 5) (`music.youtube.com/search#songs`, first 5, no extraction): those whose title matches are extracted, at most 2, and judged on the full facts.
 2. **Videos** (`ytsearch8:`, first 8 with channel and length): judged, best first, then those only their sound could take (`plausible`); at most 3 extracted and judged again.
@@ -74,7 +74,7 @@ An upload is the song when (`matching.rs`):
 - **the title matches** after `split` reads it (packaging brackets like "(Official Audio)", a translation's "(Sub.Español)" and quality tags like "HD 1080p" dropped, a " | …" tail and a leading "<show> Soundtrack - " dropped, an "Artist - " or "Artist • " prefix split off, a repeated artist and whole-title quotes dropped), with `ids::loose_title` and one slip per 8 letters; numbers must agree. A fan's "Title - Artist" reads the other way round when only that reading is the song and its artist (Clairo's "mount airy, georgia" is on YouTube only as such uploads);
 - **the artist matches** YouTube's music metadata, the title's artist part, the channel ("- Topic", "VEVO", " Official", " Music" dropped), or the title itself;
 - **the length agrees** within the strictness's slack;
-- **it is no other version**: live (or a recorded live stream), cover, nightcore, sped up, slowed, reverb, 8D, karaoke, instrumental, remix, acoustic, piano, reaction and the like are refused unless the song's artist, title or album has the word (`lull_core::versions`, shared with Soulseek's [matching](soulseek.md#matching)).
+- **it is no other version**: live (a performance marker, not the word: "Live Forever" and the band Live are songs; a live album's song refuses a studio upload and one that names another venue, but takes a bare "(Live)" or the same place spelled another way; an album titled with the word live, such as Live After Death, takes its "(Live)" uploads; a recorded live stream), cover, nightcore, sped up, slowed, reverb, 8D, karaoke, instrumental, remix, acoustic, piano, reaction and the like are refused unless the song's artist, title or album has the word (`lull_core::versions`, shared with Soulseek's [matching](soulseek.md#matching)).
 
 `split` is the one reading of an upload's title: `read_upload` (the same, plus music metadata and Topic channels, and whether the length is the song's) gives the artist and title of each song `Youtube::playlist` lists, which collection's link imports and outside playlists take as they are.
 

@@ -255,7 +255,11 @@ pub fn title_matches(wanted: &Wanted, raw_title: &str) -> bool {
 /// Whether a chapter of a full-album upload is the song. A chapter is a bare song title, so what
 /// says studio or live is the parent upload's own title and live status, read together with it.
 pub fn chapter_matches(wanted: &Wanted, chapter: &str, parent: &Candidate) -> bool {
-    !versions::is_another_version(&parent.title, parent.live, &wanted.words)
+    // An album upload's "(Extended Edition)" or "1 Hour" says how it was published, not that its
+    // chapters are other recordings; live, instrumental and the like still do.
+    let mut edition_words = wanted.words.clone();
+    edition_words.extend(["extended", "hour", "hours"].map(str::to_owned));
+    !versions::is_another_version(&parent.title, parent.live, &edition_words)
         && !versions::is_another_version(chapter, false, &wanted.words)
         && !versions::live_mismatch_in(&[&parent.title, chapter], parent.live, &wanted.raw_title, &wanted.album)
         && (same_title(&loose_title(&split(chapter).1), &wanted.title)
@@ -654,6 +658,15 @@ mod tests {
             chapter_matches(&studio, "Weird Fishes / Arpeggi", &album),
             "a studio album's chapter"
         );
+        for title in [
+            "Radiohead - In Rainbows (Extended Edition)",
+            "Radiohead - In Rainbows - 1 Hour",
+        ] {
+            let edition = upload(title, "Radiohead", 5400);
+            assert!(chapter_matches(&studio, "Weird Fishes / Arpeggi", &edition), "{title}");
+        }
+        let instrumental = upload("Radiohead - In Rainbows (Instrumental)", "Radiohead", 2560);
+        assert!(!chapter_matches(&studio, "Weird Fishes / Arpeggi", &instrumental));
     }
 
     /// A performance of the song is another recording; the word "live" in a song's own title, or a

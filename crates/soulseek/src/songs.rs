@@ -47,12 +47,13 @@ pub async fn available(svc: &Service, track: &Track) -> Result<Option<bool>> {
 
 async fn remembered(db: &Db, track: &Track) -> Result<Option<bool>> {
     let id = track.id.clone();
-    let key = lull_core::catalog::recording_key(track);
+    let length = lull_core::catalog::recording_length(track);
+    let same = lull_core::catalog::same_length_sql("recording_length", "?2");
     let row: Option<(bool, i64)> = db
         .call(move |c| {
             Ok(c.query_row(
-                "SELECT available, checked_at FROM soulseek_songs WHERE track_id = ?1 AND recording_key = ?2",
-                params![id.as_str(), key],
+                &format!("SELECT available, checked_at FROM soulseek_songs WHERE track_id = ?1 AND {same}"),
+                params![id.as_str(), length],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?)
@@ -66,13 +67,13 @@ async fn remembered(db: &Db, track: &Track) -> Result<Option<bool>> {
 /// Stores an answer, and drops answers too old to be used again.
 async fn remember(db: &Db, track: &Track, available: bool) -> Result<()> {
     let id = track.id.clone();
-    let key = lull_core::catalog::recording_key(track);
+    let length = lull_core::catalog::recording_length(track);
     db.call(move |c| {
         let now = lull_core::now();
         c.execute(
-            "INSERT INTO soulseek_songs (track_id, available, checked_at, recording_key) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(track_id) DO UPDATE SET available = excluded.available, checked_at = excluded.checked_at, recording_key = excluded.recording_key",
-            params![id.as_str(), available, now, key],
+            "INSERT INTO soulseek_songs (track_id, available, checked_at, recording_length) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(track_id) DO UPDATE SET available = excluded.available, checked_at = excluded.checked_at, recording_length = excluded.recording_length",
+            params![id.as_str(), available, now, length],
         )?;
         c.execute("DELETE FROM soulseek_songs WHERE checked_at < ?1", [now - FOUND_FOR_S])?;
         Ok(())
@@ -111,6 +112,11 @@ mod tests {
         db.migrate(&crate::MIGRATIONS)?;
         remember(&db, &creep(Some(238)), true).await?;
         assert_eq!(remembered(&db, &creep(Some(238))).await?, Some(true));
+        assert_eq!(
+            remembered(&db, &creep(Some(241))).await?,
+            Some(true),
+            "within the slack"
+        );
         assert_eq!(remembered(&db, &creep(Some(257))).await?, None);
         assert_eq!(remembered(&db, &creep(None)).await?, None);
         Ok(())

@@ -261,15 +261,18 @@ impl Sources {
         pool
     }
 
-    /// Why no copy of the track can play when the pool is empty, in the words the picker and the
-    /// player's error share: peers whose files were found but not confirmed as this recording,
-    /// or no peer at all.
+    /// Why the picker has no copy of the track when the pool is empty: peers share files of this
+    /// song (listed for it, or of its title by its artist) that none could be confirmed as this
+    /// recording, or no peer shares it at all.
     pub fn nothing_to_play(&self, track: &Track) -> &'static str {
+        let wanted = Wanted::of(track);
         let held_here = self.inner.read().is_ok_and(|m| {
+            let own = m.held.get(&track.id).is_some_and(|h| !h.sources.is_empty());
             let titled = m.titled.get(&title_key(&track.title)).into_iter().flatten();
-            std::iter::once(&track.id)
-                .chain(titled)
-                .any(|id| m.held.get(id).is_some_and(|h| !h.sources.is_empty()))
+            own || titled
+                .filter_map(|id| m.held.get(id))
+                .flat_map(|h| &h.sources)
+                .any(|s| files::song(&s.path).is_some_and(|f| wanted.artist_matches(&f.artist, &s.path)))
         });
         if held_here {
             "peers share files for this song, but none could be confirmed as this recording"
@@ -320,7 +323,13 @@ impl Sources {
             .into_iter()
             .map(|s| self.rank_for(s, cap, track.duration))
             .collect();
-        order(ranked, track.duration, rules, purpose)
+        let mut ordered = order(ranked, track.duration, rules, purpose);
+        // A copy with no length can't be told from another edit of a song whose length is known:
+        // it is offered, but after every copy whose length agrees (the sort is stable).
+        if track.duration.is_some_and(|d| d > 0) {
+            ordered.sort_by_key(|r| r.source.length.is_none_or(|l| l == 0));
+        }
+        ordered
     }
 
     /// The listener's formats, most wanted first (`LULL_PREFERRED_FORMATS`).
@@ -569,10 +578,10 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    /// A file found under another folder's id is the song only by a length that agrees; when the
-    /// song's length isn't known, names decide as they always did.
+    /// Captain: copies with no length are offered, but only after every copy whose length
+    /// agrees; one whose length disagrees is another edit and stays out.
     #[tokio::test]
-    async fn a_file_from_another_folder_needs_a_length_when_the_songs_is_known() -> lull_core::Result<()> {
+    async fn a_copy_with_no_length_is_offered_after_every_copy_whose_length_agrees() -> lull_core::Result<()> {
         let db = lull_core::db::Db::memory()?;
         db.migrate(&crate::MIGRATIONS)?;
         let sources = Sources::new(Peers::load(db).await?, vec!["flac".into()]);
@@ -596,8 +605,49 @@ pub(crate) mod tests {
             users.sort();
             users
         };
-        assert_eq!(users(&known), ["right-length"]);
+        assert_eq!(users(&known), ["no-length", "right-length"]);
         assert_eq!(users(&private_eyes(None)), ["no-length", "other-edit", "right-length"]);
+        let offered: Vec<String> = sources
+            .ordered(&known, &Rules::default(), Purpose::Stream)
+            .into_iter()
+            .map(|r| r.peer)
+            .collect();
+        assert_eq!(
+            offered,
+            ["right-length", "no-length"],
+            "the lossless file with no length goes last"
+        );
+        let unknown_song: Vec<String> = sources
+            .ordered(&private_eyes(None), &Rules::default(), Purpose::Stream)
+            .into_iter()
+            .map(|r| r.peer)
+            .collect();
+        assert_eq!(
+            unknown_song.len(),
+            3,
+            "a song of no length keeps the profile's own order"
+        );
+        Ok(())
+    }
+
+    /// Another artist's song of the same title is no file found for this one.
+    #[tokio::test]
+    async fn another_artists_song_of_the_title_is_not_a_file_found_for_this_one() -> lull_core::Result<()> {
+        let db = lull_core::db::Db::memory()?;
+        db.migrate(&crate::MIGRATIONS)?;
+        let sources = Sources::new(Peers::load(db).await?, vec!["flac".into()]);
+        let tlc = TrackId::of("TLC", "CrazySexyCool", "Creep");
+        sources.add(HashMap::from([(
+            tlc,
+            vec![listed("tlc-fan", "TLC\\CrazySexyCool\\04 - Creep.flac", Some(270))],
+        )]));
+        let mut radiohead = private_eyes(Some(238));
+        radiohead.title = "Creep".into();
+        radiohead.artist = "Radiohead".into();
+        assert_eq!(
+            sources.nothing_to_play(&radiohead),
+            "no Soulseek peer shares this song right now"
+        );
         Ok(())
     }
 

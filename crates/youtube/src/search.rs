@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use lull_core::catalog;
 use lull_core::model::Track;
 use lull_core::youtube::{FoundSong, Match};
 use lull_core::{Error, Result};
@@ -59,8 +60,8 @@ pub async fn available(svc: &Service, track: &Track, strictness: Match) -> Resul
     if let Some(m) = known {
         return Ok(m.is_some());
     }
-    let key = format!("{}|{}", track.id.as_str(), recording_key(track));
-    if let Some(found) = checked(svc, &key, strictness).await? {
+    let (key, length) = (track.id.as_str().to_owned(), catalog::recording_length(track));
+    if let Some(found) = checked(svc, &key, length, strictness).await? {
         return Ok(found);
     }
     let wanted = Wanted::of(track);
@@ -71,7 +72,7 @@ pub async fn available(svc: &Service, track: &Track, strictness: Match) -> Resul
     )
     .await?;
     let found = !matching::ranked(&wanted, &videos, strictness).is_empty();
-    remember_availability(svc, key, strictness, found).await?;
+    remember_availability(svc, key, length, strictness, found).await?;
     Ok(found)
 }
 
@@ -82,27 +83,31 @@ pub async fn available(svc: &Service, track: &Track, strictness: Match) -> Resul
 /// own key; a release that gains an upload is found when its "none" has aged a day.
 pub async fn album_available(svc: &Service, artist: &str, album: &str, strictness: Match) -> Result<bool, Problem> {
     let key = format!("album:{}|{}", loose_title(artist), loose_title(album));
-    if let Some(found) = checked(svc, &key, strictness).await? {
+    if let Some(found) = checked(svc, &key, None, strictness).await? {
         return Ok(found);
     }
     let videos = flat(svc, &format!("ytsearch{VIDEO_RESULTS}:{artist} {album}"), VIDEO_RESULTS).await?;
     let found = videos
         .iter()
         .any(|c| matching::holds_release(artist, album, c, strictness));
-    remember_availability(svc, key, strictness, found).await?;
+    remember_availability(svc, key, None, strictness, found).await?;
     Ok(found)
 }
 
 /// A fresh remembered availability answer for the key (a track id, or a release's key).
-async fn checked(svc: &Service, key: &str, strictness: Match) -> Result<Option<bool>, Problem> {
+/// A song's answer is for its length (`catalog::same_length_sql`); a release has none.
+async fn checked(svc: &Service, key: &str, length: Option<u32>, strictness: Match) -> Result<Option<bool>, Problem> {
     let (key, how) = (key.to_owned(), strictness_key(strictness));
+    let same = catalog::same_length_sql("recording_length", "?3");
     svc.ctx
         .db
         .call(move |c| {
             let row: Option<(bool, i64)> = c
                 .query_row(
-                    "SELECT available, checked_at FROM youtube_available WHERE track_id = ?1 AND strictness = ?2",
-                    params![key, how],
+                    &format!(
+                        "SELECT available, checked_at FROM youtube_available WHERE track_id = ?1 AND strictness = ?2 AND {same}"
+                    ),
+                    params![key, how, length],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
@@ -113,16 +118,24 @@ async fn checked(svc: &Service, key: &str, strictness: Match) -> Result<Option<b
         .map_err(|e| Problem::Other(e.to_string()))
 }
 
-async fn remember_availability(svc: &Service, key: String, strictness: Match, found: bool) -> Result<(), Problem> {
+async fn remember_availability(
+    svc: &Service,
+    key: String,
+    length: Option<u32>,
+    strictness: Match,
+    found: bool,
+) -> Result<(), Problem> {
     let how = strictness_key(strictness);
     svc.ctx
         .db
         .call(move |c| {
             let now = lull_core::now();
             c.execute(
-                "INSERT INTO youtube_available (track_id, strictness, available, checked_at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(track_id, strictness) DO UPDATE SET available = excluded.available, checked_at = excluded.checked_at",
-                params![key, how, found, now],
+                "INSERT INTO youtube_available (track_id, strictness, available, checked_at, recording_length)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(track_id, strictness) DO UPDATE SET available = excluded.available,
+                   checked_at = excluded.checked_at, recording_length = excluded.recording_length",
+                params![key, how, found, now, length],
             )?;
             c.execute("DELETE FROM youtube_available WHERE checked_at < ?1", [now - FOUND_FOR])?;
             Ok(())
@@ -131,27 +144,25 @@ async fn remember_availability(svc: &Service, key: String, strictness: Match, fo
         .map_err(|e| Problem::Other(e.to_string()))
 }
 
-/// What a remembered answer is for: the song's recording, not only its id (`catalog::recording_key`).
-fn recording_key(track: &Track) -> String {
-    lull_core::catalog::recording_key(track)
-}
-
 /// The remembered answer for the song under this strictness: `Some(None)` = nothing matched.
 pub async fn remembered(svc: &Service, track: &Track, strictness: Match) -> Result<Option<Option<Matched>>> {
-    let (id, how, key) = (
+    let (id, how, length) = (
         track.id.as_str().to_owned(),
         strictness_key(strictness),
-        recording_key(track),
+        catalog::recording_length(track),
     );
+    let same = catalog::same_length_sql("recording_length", "?3");
     svc.ctx
         .db
         .call(move |c| {
             type Row = (Option<String>, bool, i64, Option<u32>, Option<u32>);
             let row: Option<Row> = c
                 .query_row(
-                    "SELECT video_id, official, checked_at, section_from, section_to FROM youtube_matches
-                     WHERE track_id = ?1 AND strictness = ?2 AND recording_key = ?3",
-                    params![id, how, key],
+                    &format!(
+                        "SELECT video_id, official, checked_at, section_from, section_to FROM youtube_matches
+                         WHERE track_id = ?1 AND strictness = ?2 AND {same}"
+                    ),
+                    params![id, how, length],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()?;
@@ -171,10 +182,10 @@ pub async fn remembered(svc: &Service, track: &Track, strictness: Match) -> Resu
 }
 
 pub async fn remember(svc: &Service, track: &Track, strictness: Match, found: Option<&Matched>) -> Result<()> {
-    let (id, how, key) = (
+    let (id, how, length) = (
         track.id.as_str().to_owned(),
         strictness_key(strictness),
-        recording_key(track),
+        catalog::recording_length(track),
     );
     let (video, official) = (found.map(|m| m.video.clone()), found.is_some_and(|m| m.official));
     let section = found.and_then(|m| m.section);
@@ -183,12 +194,12 @@ pub async fn remember(svc: &Service, track: &Track, strictness: Match, found: Op
         .db
         .call(move |c| {
             c.execute(
-                "INSERT INTO youtube_matches (track_id, strictness, video_id, official, checked_at, section_from, section_to, recording_key)
+                "INSERT INTO youtube_matches (track_id, strictness, video_id, official, checked_at, section_from, section_to, recording_length)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(track_id, strictness) DO UPDATE SET video_id = excluded.video_id,
                    official = excluded.official, checked_at = excluded.checked_at,
-                   section_from = excluded.section_from, section_to = excluded.section_to, recording_key = excluded.recording_key",
-                params![id, how, video, official, lull_core::now(), from, to, key],
+                   section_from = excluded.section_from, section_to = excluded.section_to, recording_length = excluded.recording_length",
+                params![id, how, video, official, lull_core::now(), from, to, length],
             )?;
             Ok(())
         })

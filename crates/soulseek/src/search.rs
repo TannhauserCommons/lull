@@ -196,12 +196,6 @@ pub struct Started {
     pub entities: Entities,
 }
 
-/// A running resolve is shared by the same words for the same recording: another edit of a song
-/// has its own length to match, so it must not take the first one's answer.
-fn resolving_key(track: &Track) -> String {
-    format!("{}\n{}", Wanted::query(track), lull_core::catalog::recording_key(track))
-}
-
 impl Searches {
     pub fn new(slskd: Slskd, bus: Bus, db: Db, sources: Sources) -> Self {
         Searches {
@@ -456,7 +450,7 @@ impl Searches {
     /// The running search for this song's words, or a new one. It runs in its own task, so a
     /// caller that gives up (a skipped song) never leaves it half-done or registered forever.
     fn shared_search(&self, track: &Track, lane: Lane) -> watch::Receiver<Option<Ended>> {
-        let key = resolving_key(track);
+        let key = Wanted::query(track);
         let (tx, rx) = watch::channel(None);
         let priority = Priority::new(lane);
         if let Ok(mut inner) = self.inner.lock() {
@@ -490,10 +484,16 @@ impl Searches {
     async fn find_song(&self, track: &Track, text: &str, priority: &Priority) -> Result<()> {
         let wanted = Wanted::of(track);
         let mut outcome = self.search_for(track, &wanted, text, priority).await;
+        // The credit's alias comes first, then the looser words: Hall & Oates songs get both.
         if matches!(outcome, Ok(0))
-            && let Some(alternate) = Wanted::alias_query(track).or_else(|| wanted.looser_query(text))
+            && let Some(alias) = Wanted::alias_query(track)
         {
-            outcome = self.search_for(track, &wanted, &alternate, priority).await;
+            outcome = self.search_for(track, &wanted, &alias, priority).await;
+        }
+        if matches!(outcome, Ok(0))
+            && let Some(looser) = wanted.looser_query(text)
+        {
+            outcome = self.search_for(track, &wanted, &looser, priority).await;
         }
         outcome.map(drop)
     }
@@ -584,7 +584,7 @@ impl Searches {
 
     /// Whether a search that may still add sources for this song is running.
     pub fn searching_for(&self, track: &Track) -> bool {
-        let key = resolving_key(track);
+        let key = Wanted::query(track);
         self.inner.lock().is_ok_and(|i| {
             i.resolving.contains_key(&key) || i.recent.back().is_some_and(|s| s.latest_done() == Some(false))
         })

@@ -137,8 +137,8 @@ impl Wanted {
 
     /// A file a search listed for this very recording (held under its id): the id already vouches
     /// for its names, and it may report no length. A length that is there must agree, and it must
-    /// read as no other version of the song (the id drops version tags, so a live or remixed file
-    /// can share it).
+    /// read as no other version of the song: a file shares the id through a folder tag the path
+    /// reader drops, or through a search's matches, so a live or remixed file can hold it.
     pub fn matches_listed(&self, title: &str, length: Option<u32>, path: &str) -> bool {
         !self.length_disagrees(length) && !self.another_version(title, path)
     }
@@ -171,7 +171,7 @@ impl Wanted {
 
     /// The credited artist, any one of several credited ("A, B & C"), or, when the path parser
     /// got the artist wrong (a compilation, an odd share), the artist's name in the path itself.
-    fn artist_matches(&self, artist: &str, path: &str) -> bool {
+    pub fn artist_matches(&self, artist: &str, path: &str) -> bool {
         if self.artist.is_empty() {
             return true;
         }
@@ -185,15 +185,10 @@ impl Wanted {
         self.artist.chars().count() >= 4 && contains_words(&loose_artist(path), &self.artist)
     }
 
-    /// A length that is known on both sides must agree. A file without one is not the song of a
-    /// known length (it could be another edit), and any file may be the song when its length is
-    /// not known: names decide, as the search does for a song it holds no length of.
+    /// A length known on both sides must agree; a missing one says nothing here, so names
+    /// decide. Sources ranks such a copy after every copy whose length agrees.
     fn length_matches(&self, found: Option<u32>) -> bool {
-        match (self.duration, found.filter(|d| *d > 0)) {
-            (Some(want), Some(got)) => want.abs_diff(got) <= LENGTH_SLACK_S,
-            (Some(_), None) => false,
-            (None, _) => true,
-        }
+        !self.length_disagrees(found)
     }
 }
 
@@ -298,8 +293,8 @@ mod tests {
             );
         }
         assert!(
-            !w.matches(&track("Beyonce", "Don't Stop the Paper Moon", None), None, "x"),
-            "a file without a length is not the song of a known length"
+            w.matches(&track("Beyonce", "Don't Stop the Paper Moon", None), None, "x"),
+            "a file with a missing length still matches by name when a search compares it"
         );
     }
 
@@ -316,22 +311,24 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_or_zero_file_length_is_no_match_for_a_known_length_but_a_song_of_no_length_matches_by_name() {
+    fn a_missing_length_matches_by_name_and_only_a_length_that_disagrees_is_another_edit() {
         let w = Wanted::of(&track(
             "Daryl Hall & John Oates",
             "I Can't Go for That (No Can Do)",
             Some(309),
         ));
-        assert!(!w.matches_named("Hall & Oates", "I Can't Go for That (No Can Do)", None, ""));
-        assert!(!w.matches_named("Hall & Oates", "I Can't Go for That (No Can Do)", Some(0), ""));
+        let named = |w: &Wanted, length| w.matches_named("Hall & Oates", "I Can't Go for That (No Can Do)", length, "");
+        assert!(named(&w, None), "a missing length is for ranking, not for matching");
+        assert!(named(&w, Some(0)));
+        assert!(named(&w, Some(309)));
+        assert!(!named(&w, Some(228)), "another edit");
         let unknown = Wanted::of(&track(
             "Daryl Hall & John Oates",
             "I Can't Go for That (No Can Do)",
             None,
         ));
-        // Refusing here would leave every song whose length lull doesn't know with no source.
-        assert!(unknown.matches_named("Hall & Oates", "I Can't Go for That (No Can Do)", Some(309), ""));
-        assert!(unknown.matches_named("Hall & Oates", "I Can't Go for That (No Can Do)", None, ""));
+        assert!(named(&unknown, Some(309)));
+        assert!(named(&unknown, None));
     }
 
     /// A row's listed file may report no length, but one that is reported must still agree.
