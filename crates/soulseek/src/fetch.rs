@@ -905,7 +905,11 @@ impl Fetcher {
         Self::of_song(&self.live, track).into_iter().find(|f| {
             // One transfer is one recording's and one queue entry's: another recording of the id,
             // or a play that carries other evidence, is never joined.
-            if !same_recording(f, track) || !same_entry(f, evidence, play) || f.closed() {
+            if !same_recording(f, track)
+                || !same_entry(f, evidence, play)
+                || f.closed()
+                || play.is_some_and(|p| f.refused_for(p))
+            {
                 return false;
             }
             let p = f.now();
@@ -1065,7 +1069,14 @@ impl Fetcher {
             }
             other => other,
         };
-        if let Some(f) = live {
+        // An entry that said No to this fetch's copy never rejoins it: its reopen takes the next
+        // copy. When other entries share the transfer it is passed over, never cancelled for them.
+        let passed_over = |f: &Arc<Fetch>| {
+            play.as_deref().is_some_and(|p| {
+                f.refused_for(p) && f.plays().iter().any(|other| other != p)
+            })
+        };
+        if let Some(f) = live.filter(|f| !passed_over(f)) {
             let current = f.now().source.map(|s| s.source_ref());
             // A copy in a format streaming switched off (a save's, or one cached before the
             // switch) isn't joined: only the listener's own pick of it plays (`policy::allowed`).
@@ -1082,7 +1093,8 @@ impl Fetcher {
             // since: the player reopens the song after every fallback with its pick still in the
             // address, and replacing the fetch then started the stalled peer again, in a loop.
             let started_with = pick.is_some() && pick.as_ref() == f.picked_copy.get();
-            if left_out {
+            let refused = play.as_deref().is_some_and(|p| f.refused_for(p));
+            if left_out || refused {
                 self.let_go(&key, &f);
             } else if pick.is_none() || pick == current || started_with {
                 // Start fast: a preload still waiting for a peer becomes the upgrade, and
@@ -5324,7 +5336,9 @@ mod tests {
             let hub = with_youtube(&fake, Rules::default(), Arc::new(NoYoutube)).await?;
             let file = shared("peer", REMOTE, bytes.len() as u64, "mp3", Some(320), false);
             let profile = Rules::default().stream;
-            hub.sources.add(HashMap::from([(track().id, vec![file.clone()])]));
+            let other = shared("peer2", REMOTE, bytes.len() as u64, "mp3", Some(320), false);
+            hub.sources
+                .add(HashMap::from([(track().id, vec![file.clone(), other.clone()])]));
             // No selected file of their own: the entries share the ordinary copy's transfer.
             let entry = |play: &str| crate::fetch::Opening {
                 play: Some(play.into()),
@@ -5342,6 +5356,10 @@ mod tests {
             let b = crate::stream::serve(first.clone(), &headers, Some("b")).await?;
             hub.refused(&track(), &file.source_ref(), Some((&first.job_id, Some("a"))))
                 .await?;
+            // The entry that said No reopens (the player reloads it with its entry named): it is
+            // never put back on the transfer carrying the copy it refused.
+            let again = hub.stream_entry(track(), entry("a"), &profile).await?;
+            assert!(!Arc::ptr_eq(&first, &again), "a's reopen does not rejoin the refused copy's fetch");
             assert!(
                 drained(a.into_body().into_data_stream()).await.is_err(),
                 "the entry that said No has its response ended"
