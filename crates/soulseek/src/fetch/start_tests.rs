@@ -914,3 +914,105 @@ async fn copies_held_elsewhere_do_not_use_up_the_starts_asks() -> Result<()> {
     assert_eq!(h.asked(), ["free"], "no held peer was asked or charged");
     Ok(())
 }
+
+/// The pool's copy of `user`'s file, reported with no length (a peer whose answer has none).
+fn without_length(h: &Hub, user: &str) -> Result<()> {
+    let mut lengthless = h
+        .fetcher
+        .sources
+        .ordered(&track(), &h.fetcher.rules.get(), crate::rules::Purpose::Stream)
+        .into_iter()
+        .map(|r| r.source)
+        .find(|s| s.user == user)
+        .ok_or_else(|| Error::internal("the search found no copy of the peer"))?;
+    lengthless.length = None;
+    h.fetcher.sources.add(HashMap::from([(track().id, vec![lengthless])]));
+    Ok(())
+}
+
+/// Captain's rank-last choice, at the hedge: while the copy whose length agrees is still asked, a
+/// quicker peer whose copy has no length is not asked beside it, so it cannot win over it.
+#[tokio::test]
+async fn a_hedge_never_asks_a_lengthless_copy_while_a_confirmed_copy_is_asked() -> Result<()> {
+    let one = [on("Album")];
+    let h = hub(
+        Rules::default(),
+        vec![
+            peer("agrees", Behaviour::Silent, 9.0, &one),
+            peer("quick", Behaviour::Sends(FAST), 1.0, &one),
+        ],
+    )
+    .await?;
+    h.fetcher.searches.resolve(&track()).await?;
+    without_length(&h, "quick")?;
+    let (_f, at) = first_byte(&h, Duration::from_secs(4)).await?;
+    assert!(at.is_none(), "the lengthless copy sent first and won");
+    assert_eq!(
+        h.asked(),
+        ["agrees"],
+        "no lengthless copy is hedged in beside the agreeing one"
+    );
+    Ok(())
+}
+
+/// A finished copy found by the hedge is served by the full start: the song plays its bytes, the
+/// peer that was silent is the only one asked, and no peer is blamed.
+#[tokio::test]
+async fn a_start_serves_the_finished_copy_a_hedge_found_and_asks_nobody_for_it() -> Result<()> {
+    let one = [on("Album")];
+    let h = hub(
+        Rules::default(),
+        vec![
+            peer("silent", Behaviour::Silent, 9.0, &one),
+            peer("ready", Behaviour::Sends(FAST), 1.0, &one),
+        ],
+    )
+    .await?;
+    h.fetcher.searches.resolve(&track()).await?;
+    let f = h.fetcher.play(track(), None).await?;
+    // The copy finishes elsewhere only after the silent peer has been asked.
+    while h.asked().is_empty() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let copy = SourceRef {
+        user: "ready".into(),
+        path: on("Album"),
+        size: SIZE as u64,
+    };
+    let path = h.fake.root.join("finished-for-start.mp3");
+    let want = bytes_of("ready", &on("Album"));
+    std::fs::write(&path, &want).map_err(|e| Error::internal(e.to_string()))?;
+    h.fetcher
+        .cache
+        .record(crate::cache::Entry {
+            track: track().id,
+            source: copy.clone(),
+            path: path.clone(),
+            complete: true,
+            used_at: 0,
+            ranges: None,
+        })
+        .await?;
+    h.fetcher.cache.certify(&track(), &copy).await?;
+    let opened = Instant::now();
+    while !f.now().ranges.has(0) && opened.elapsed() < Duration::from_secs(12) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let at = f.now().ranges.has(0).then_some(());
+    assert!(at.is_some(), "the finished copy never played");
+    assert_eq!(
+        h.asked(),
+        ["silent"],
+        "only the silent peer was asked, never the finished copy's"
+    );
+    let p = f.now();
+    assert_eq!(p.source.map(|s| s.user).as_deref(), Some("ready"));
+    assert!(p.failed_peers.is_empty(), "no peer is blamed: {:?}", p.failed_peers);
+    assert_eq!(
+        p.path.as_deref(),
+        Some(path.as_path()),
+        "the played file is the finished copy"
+    );
+    assert_eq!(std::fs::read(&path).map_err(|e| Error::internal(e.to_string()))?, want);
+    Ok(())
+}
