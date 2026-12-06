@@ -194,7 +194,8 @@ pub fn better(
 }
 
 /// The order a later play takes cached copies in, best first: within the cap, passing the
-/// minimum, then how it sounds. A cached copy needs no speed; one in a format switched off is
+/// minimum, then one whose length agrees before one with none, then how it sounds. A cached copy
+/// needs no speed; one in a format switched off is
 /// left out before (`allowed`).
 pub fn cached_key(
     p: &StreamProfile,
@@ -203,9 +204,9 @@ pub fn cached_key(
     duration: Option<u32>,
 ) -> (bool, bool, bool, std::cmp::Reverse<u8>) {
     (
-        lengthless(copy, duration),
         !within_cap(p, copy, duration),
         !passes(p, copy, duration),
+        lengthless(copy, duration),
         std::cmp::Reverse(sound(p, preferred, copy, duration)),
     )
 }
@@ -517,7 +518,18 @@ mod tests {
             cached(&sized(copy("a", "mp3", 192))) < cached(&copy("b", "flac", 0)),
             "a cached copy without a length is taken after one whose length agrees"
         );
-        assert_eq!(cached(&copy("b", "flac", 0)).0, lengthless(&copy("b", "flac", 0), SONG),);
+        // The cap and the minimum come before the length tier: a copy over the cap goes after a
+        // copy within it, whether or not its length agrees.
+        let capped = StreamProfile {
+            max_kbps: 200,
+            ..p.clone()
+        };
+        let over_cap_agreeing = sized(copy("c", "mp3", 320));
+        assert!(
+            cached_key(&capped, &preferred, &copy("d", "mp3", 192), SONG)
+                < cached_key(&capped, &preferred, &over_cap_agreeing, SONG),
+            "a lengthless copy within the cap is taken before a length-agreeing one over it"
+        );
         assert!(
             !lengthless(&copy("b", "flac", 0), None),
             "a song of no length keeps the ordinary order"
