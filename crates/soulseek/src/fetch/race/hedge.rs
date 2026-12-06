@@ -34,6 +34,9 @@ enum Asked {
     Sent(Box<Lane>),
     /// It gave way: no byte in time, refused or dropped.
     Gave(Box<Source>, String),
+    /// The copy is not requestable now and nobody failed: it was already here, or in use. `here`
+    /// puts it back for the start's own order, which reuses a finished copy on its next turn.
+    Passed(Box<Source>, bool),
     /// Another ask won first.
     Over,
 }
@@ -93,6 +96,15 @@ impl Fetcher {
                             p.failed_peers.push(FailedPeer { peer: source.user.clone(), at: 0 });
                             p.error = Some(why);
                         });
+                        self.show_asking(f, &asking, false);
+                    }
+                    Some(Ok(Asked::Passed(source, here))) => {
+                        *asks = asks.saturating_sub(1);
+                        if here {
+                            let gone = source.source_ref();
+                            tried.retain(|t| *t != gone);
+                        }
+                        asking.retain(|s| s.user != source.user);
                         self.show_asking(f, &asking, false);
                     }
                     Some(Ok(Asked::Over)) => *asks = asks.saturating_sub(1),
@@ -168,14 +180,9 @@ impl Fetcher {
         let mut lane = match opened {
             Ok(lane) => lane,
             Err(Skipped::Peer(why)) => return Ok(Asked::Gave(Box::new(source), format!("{user}: {why}"))),
+            Err(Skipped::Busy(_)) => return Ok(Asked::Passed(Box::new(source), false)),
             Err(Skipped::Race(stop)) => return Err(stop),
-            // The start's own order reuses a finished copy on its next turn.
-            Err(Skipped::Done(..)) => {
-                return Ok(Asked::Gave(
-                    Box::new(source),
-                    format!("{user}: the copy is already here"),
-                ));
-            }
+            Err(Skipped::Done(..)) => return Ok(Asked::Passed(Box::new(source), true)),
         };
         counts.asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match self.tend(f, &mut lane, Mode::Hedge, &mut over, &mut stop).await {
