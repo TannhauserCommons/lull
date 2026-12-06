@@ -2781,10 +2781,12 @@ impl Fetcher {
         let copy = now.source.map(|s| s.source_ref());
         // The file only once the play finished: until then there is no audio to have heard whole.
         let file = now.path.zip(f.stamp.lock().ok().and_then(|s| *s));
+        let hold = file.as_ref().map(|(path, _)| self.cache.hold_file(path));
         Some(Playing {
             track: f.track.clone(),
             copy,
             file,
+            hold,
         })
     }
 
@@ -3733,6 +3735,9 @@ pub struct Playing {
     pub track: Track,
     pub copy: Option<SourceRef>,
     pub file: Option<(PathBuf, FileStamp)>,
+    /// Keeps the heard file in place until the answer about it is done: the fetch that played it
+    /// may end meanwhile, and no writer or eviction takes a file somebody holds.
+    pub hold: Option<crate::cache::FileHold>,
 }
 
 fn stamp_of(path: &std::path::Path) -> Option<FileStamp> {
@@ -4598,6 +4603,17 @@ mod tests {
                 .ok_or_else(|| Error::internal("the play is gone"))?
                 .file;
             let (path, stamp) = file.ok_or_else(|| Error::internal("a finished play has no heard file"))?;
+            // The answer's own hold keeps the file when the fetch that played it is gone.
+            let heard = hub
+                .playing(&id, &profile, heard(Some("a"), &job, first.now().attempt))
+                .ok_or_else(|| Error::internal("the play is gone"))?;
+            let before = hub.cache.holders(&path);
+            drop(heard);
+            assert_eq!(
+                hub.cache.holders(&path) + 1,
+                before,
+                "the heard answer holds the file while it is being answered"
+            );
             assert_eq!(
                 Some(stamp),
                 super::stamp_of(&path),
