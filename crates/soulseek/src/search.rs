@@ -484,16 +484,11 @@ impl Searches {
     async fn find_song(&self, track: &Track, text: &str, priority: &Priority) -> Result<()> {
         let wanted = Wanted::of(track);
         let mut outcome = self.search_for(track, &wanted, text, priority).await;
-        // The credit's alias comes first, then the looser words: Hall & Oates songs get both.
-        if matches!(outcome, Ok(0))
-            && let Some(alias) = Wanted::alias_query(track)
-        {
-            outcome = self.search_for(track, &wanted, &alias, priority).await;
-        }
-        if matches!(outcome, Ok(0))
-            && let Some(alternate) = Wanted::alias_query(track).or_else(|| wanted.looser_query(text))
-        {
-            outcome = self.search_for(track, &wanted, &alternate, priority).await;
+        for query in Wanted::follow_ups(track, &wanted, text) {
+            if !matches!(outcome, Ok(0)) {
+                break;
+            }
+            outcome = self.search_for(track, &wanted, &query, priority).await;
         }
         outcome.map(drop)
     }

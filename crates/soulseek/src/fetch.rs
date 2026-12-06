@@ -287,6 +287,9 @@ pub struct Fetch {
     /// The other entries sharing this transfer: a repeated entry with no selected file of its own
     /// joins a running bare fetch of the same recording instead of starting a second writer.
     joined: Mutex<Vec<String>>,
+    /// Entries that stopped while another entry still plays through this fetch: their token no
+    /// longer counts, and the transfer runs on for the others.
+    left: Mutex<Vec<String>>,
     /// An upgrade's bar: it fetches only a copy better than the one the player has.
     bar: Option<Bar>,
     /// What it was started for beside the player's fetch, if it was: fixed when it starts, so
@@ -352,11 +355,22 @@ impl Want {
 impl Fetch {
     /// Whether the queue entry `play` plays through this fetch.
     fn has_play(&self, play: &str) -> bool {
-        self.play.get().map(String::as_str) == Some(play)
-            || self.joined.lock().is_ok_and(|j| j.iter().any(|p| p == play))
+        (self.play.get().map(String::as_str) == Some(play)
+            || self.joined.lock().is_ok_and(|j| j.iter().any(|p| p == play)))
+            && !self.left.lock().is_ok_and(|l| l.iter().any(|p| p == play))
+    }
+
+    /// An entry stops while others still play through this fetch: only its own token goes.
+    fn leave_play(&self, play: &str) {
+        if let Ok(mut left) = self.left.lock() {
+            left.push(play.to_owned());
+        }
     }
 
     fn join_play(&self, play: &str) {
+        if let Ok(mut left) = self.left.lock() {
+            left.retain(|p| p != play);
+        }
         if !self.has_play(play)
             && let Ok(mut joined) = self.joined.lock()
         {
@@ -368,6 +382,7 @@ impl Fetch {
     fn plays(&self) -> Vec<String> {
         let mut all: Vec<String> = self.play.get().cloned().into_iter().collect();
         all.extend(self.joined.lock().map(|j| j.clone()).unwrap_or_default());
+        all.retain(|p| self.has_play(p));
         all
     }
 
@@ -652,7 +667,11 @@ impl Fetcher {
             return self.stop_streaming(track, profile);
         };
         if let Some(f) = self.by_play(&key, play) {
-            self.stop_fetch(&key, &f);
+            if f.plays().iter().any(|other| other != play) {
+                f.leave_play(play);
+            } else {
+                self.stop_fetch(&key, &f);
+            }
         }
     }
 
@@ -1862,6 +1881,7 @@ impl Fetcher {
             evidence: Mutex::new(Vec::new()),
             play: std::sync::OnceLock::new(),
             joined: Mutex::default(),
+            left: Mutex::default(),
             bar,
             beside,
             racing: AtomicBool::new(beside == Some(Beside::Racer)),
@@ -3186,7 +3206,12 @@ impl Fetcher {
             let (mut copies, skipped) = self.untried(f, tried, &rules);
             // A preload goes straight for the preset's highest band, in the order within it.
             if want(f, |w| w.prefetch_only()) {
-                copies.sort_by_key(|r| std::cmp::Reverse(policy::band(&r.source, f.track.duration)));
+                copies.sort_by_key(|r| {
+                    (
+                        policy::lengthless(&r.source, f.track.duration),
+                        std::cmp::Reverse(policy::band(&r.source, f.track.duration)),
+                    )
+                });
             }
             if copies.is_empty() && skipped.none() && tried.is_empty() && searches == 0 {
                 // One beside YouTube's lookup that ended since the fetch began is its search.
@@ -4680,6 +4705,110 @@ mod tests {
                 Err(_) => false,
             };
             assert!(!served, "another entry is never served the selected file's bytes");
+            Ok(())
+        }
+
+        /// A file a search listed with no length is an ordinary source of its song (ranked last
+        /// where another copy's length agrees): a plain play serves its bytes. After a restart the
+        /// cached file replays for its own recording and is never lent to another edit.
+        #[tokio::test]
+        async fn a_search_row_with_no_length_plays_as_an_ordinary_source_and_its_cached_bytes_stay_with_its_recording()
+        -> Result<()> {
+            let bytes: Vec<u8> = vec![7u8; 300_000];
+            let peer = Peer {
+                per_tick: 32_768,
+                overwrite: false,
+                reported: None,
+                settles: Duration::ZERO,
+            };
+            let fake = Fake::start(HashMap::from([(REMOTE.to_owned(), bytes.clone())]), peer)
+                .await
+                .map_err(|e| Error::internal(e.to_string()))?;
+            let hub = with_youtube(&fake, Rules::default(), Arc::new(NoYoutube)).await?;
+            let mut file = shared("peer", REMOTE, bytes.len() as u64, "mp3", Some(320), false);
+            file.length = None;
+            let profile = Rules::default().stream;
+            hub.sources.add(HashMap::from([(track().id, vec![file.clone()])]));
+            let f = hub.stream(track(), None, &profile).await?;
+            let (chunk, _) = first_bytes(&f).await?;
+            assert!(
+                chunk.iter().all(|b| *b == 7),
+                "the plain play serves the listed file's bytes"
+            );
+            assert_eq!(ended(&f).await?.status, Status::Done);
+            assert!(
+                fake.searches().is_empty(),
+                "the listing alone was the source: no search ran"
+            );
+
+            let served = |played: Result<Arc<Fetch>>| async move {
+                match played {
+                    Ok(f) => ended(&f).await.map(|p| p.status == Status::Done).unwrap_or(false),
+                    Err(_) => false,
+                }
+            };
+            let restarted = with_youtube(&fake, Rules::default(), Arc::new(NoYoutube)).await?;
+            assert!(
+                served(restarted.stream(track(), None, &profile).await).await,
+                "the same recording replays the cached file after a restart"
+            );
+            let mut other_edit = track();
+            other_edit.duration = other_edit.duration.map(|d| d + 60);
+            assert!(
+                !served(restarted.stream(other_edit, None, &profile).await).await,
+                "another edit under the same id is not lent the recording's bytes"
+            );
+            Ok(())
+        }
+
+        /// Two ordinary entries of one song (no selected file) both open; stopping one before either
+        /// has its bytes leaves the other served its own range.
+        #[tokio::test]
+        async fn stopping_one_of_two_ordinary_entries_leaves_the_other_served_its_range() -> Result<()> {
+            let bytes: Vec<u8> = (0..300_000usize).map(|i| (i % 251) as u8).collect();
+            let peer = Peer {
+                per_tick: 4_096,
+                overwrite: false,
+                reported: None,
+                settles: Duration::ZERO,
+            };
+            let fake = Fake::start(HashMap::from([(REMOTE.to_owned(), bytes.clone())]), peer)
+                .await
+                .map_err(|e| Error::internal(e.to_string()))?;
+            let hub = with_youtube(&fake, Rules::default(), Arc::new(NoYoutube)).await?;
+            let mut file = shared("peer", REMOTE, bytes.len() as u64, "mp3", Some(320), false);
+            file.length = None;
+            let profile = Rules::default().stream;
+            hub.sources.add(HashMap::from([(track().id, vec![file])]));
+            let entry = |play: &str| crate::fetch::Opening {
+                play: Some(play.into()),
+                ..Default::default()
+            };
+            let first = hub.stream_entry(track(), entry("a"), &profile).await?;
+            let a_range = open_range(&first, "bytes=0-199999").await?;
+            let second = hub.stream_entry(track(), entry("b"), &profile).await?;
+            let b_range = open_range(&second, "bytes=120000-").await?;
+            let key: crate::fetch::Key = (track().id, profile.clone());
+            for play in ["a", "b"] {
+                assert!(
+                    hub.checked(&key, Some(play)).is_ok_and(|f| f.is_some()),
+                    "entry {play} is open"
+                );
+            }
+            // Entry a stops while both players' requests are open and before either has its
+            // bytes: b is still served its own slice.
+            hub.stop_play(&track().id, &profile, Some("a"));
+            drop(a_range);
+            assert!(
+                hub.checked(&key, Some("b"))
+                    .is_ok_and(|f| f.is_some_and(|f| Arc::ptr_eq(&f, &second))),
+                "stopping a leaves b owning its play"
+            );
+            assert!(
+                drained(b_range).await? == bytes[120_000..],
+                "entry b is served its own slice after a stopped"
+            );
+            assert_eq!(ended(&second).await?.status, Status::Done, "b plays through");
             Ok(())
         }
 
