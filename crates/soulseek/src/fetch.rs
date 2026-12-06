@@ -278,6 +278,9 @@ pub struct Fetch {
     /// The copy the listener picked to start this fetch: asking for the song with that pick
     /// again (the player reopening it after a fallback) is this fetch, whichever peer sends now.
     picked_copy: std::sync::OnceLock<SourceRef>,
+    /// The offering job (an Ask) this fetch answers: set once when the pick opens it, so the
+    /// player's later byte requests, which still name that job in their address, stay valid.
+    answers: std::sync::OnceLock<String>,
     /// Files search results selected for this song's play: each takes part in the ordinary source
     /// order (`ordered_of`) as evidence for its recording, never ahead of it.
     evidence: Mutex<Vec<SourceRef>>,
@@ -1048,6 +1051,9 @@ impl Fetcher {
                 }
                 if let Some(pick) = &pick {
                     let _ = f.picked_copy.set(pick.clone());
+                }
+                if let Some(job) = &job {
+                    let _ = f.answers.set(job.clone());
                 }
                 want(&f, |w| w.streaming = true);
                 self.bus.publish("stream", self.player_event(&f, &f.now()));
@@ -1921,6 +1927,7 @@ impl Fetcher {
             on_youtube: AtomicBool::new(false),
             picked: AtomicBool::new(false),
             picked_copy: std::sync::OnceLock::new(),
+            answers: std::sync::OnceLock::new(),
             evidence: Mutex::new(Vec::new()),
             play: std::sync::OnceLock::new(),
             crowd: Mutex::default(),
@@ -1990,9 +1997,12 @@ impl Fetcher {
             pick,
             evidence,
             play,
-            job: _,
+            job,
         } = entry;
         let f = self.new_fetch(track, purpose, Progress::new(Status::Finding), wanted, slot, profile);
+        if let Some(job) = job {
+            let _ = f.answers.set(job);
+        }
         if let Some(play) = play {
             let _ = f.play.set(play);
         }
@@ -2717,7 +2727,7 @@ impl Fetcher {
             () = stopped(stop) => return Err(Stop::Cancelled),
         };
         if verdict == Some(false) {
-            if let Err(e) = self.drop_from_cache(&f.track, copy_ref).await {
+            if let Err(e) = self.drop_from_cache(&f.track, copy_ref, None).await {
                 tracing::warn!(error = %e, "dropping a YouTube copy that isn't the song");
             }
             return Err(Stop::Failed(NOT_THE_SONG.into()));
@@ -2803,7 +2813,7 @@ impl Fetcher {
         self.upgrade_of(&key, copy).is_some_and(|u| u.job_id == job)
             || play
                 .and_then(|p| self.by_play(&key, p))
-                .is_some_and(|f| holds(&f, copy) && f.job_id == job)
+                .is_some_and(|f| holds(&f, copy) && (f.job_id == job || f.answers.get().is_some_and(|a| a == job)))
     }
 
     /// The copy the waiting play `play` listed as a choice (Ask) that `pick` names, and whether
@@ -2854,28 +2864,26 @@ impl Fetcher {
 
     /// The listener said a copy isn't the song ("Right song? No", ADR-0016): it leaves the cache
     /// and the song's live fetch lets go of it, so the player's next opening takes the next copy.
-    pub async fn refused(&self, track: &Track, copy: &SourceRef) -> Result<()> {
-        for f in self
-            .all()
-            .iter()
-            .filter(|f| same_recording(f, track) && holds_exactly(f, copy))
-        {
+    pub async fn refused(&self, track: &Track, copy: &SourceRef, answered: Option<&str>) -> Result<()> {
+        for f in self.all().iter().filter(|f| {
+            same_recording(f, track) && holds_exactly(f, copy) && answered.is_none_or(|job| f.job_id == job)
+        }) {
             self.replace(f);
             self.forget(f);
         }
-        self.drop_from_cache(track, copy).await
+        self.drop_from_cache(track, copy, answered).await
     }
 
-    /// The cache's refusal of `copy` for `track`. The file holds of the fetches carrying exactly
-    /// this recording and copy go first (the listener said no to what they carry); a file another
-    /// song's, release's or recording's fetch holds is theirs, whatever this song's evidence
-    /// says, and stays until its last reader is done.
-    async fn drop_from_cache(&self, track: &Track, copy: &SourceRef) -> Result<()> {
-        for f in self
-            .all()
-            .iter()
-            .filter(|f| same_recording(f, track) && holds_exactly(f, copy))
-        {
+    /// The cache's refusal of `copy` for `track`, which every recording's later play honours. The
+    /// file holds of the fetches carrying exactly this recording and copy go first (the listener
+    /// said no to what they carry; with `answered`, only the attempt the listener answered: a
+    /// newer play of the same copy, started before the late No, is left to the one who hears it);
+    /// a file another song's, release's or recording's fetch holds is theirs, whatever this
+    /// song's evidence says, and stays until its last reader is done.
+    async fn drop_from_cache(&self, track: &Track, copy: &SourceRef, answered: Option<&str>) -> Result<()> {
+        for f in self.all().iter().filter(|f| {
+            same_recording(f, track) && holds_exactly(f, copy) && answered.is_none_or(|job| f.job_id == job)
+        }) {
             f.release_file();
         }
         self.cache.refuse(track, copy).await
@@ -2903,7 +2911,7 @@ impl Fetcher {
             tracing::info!(track = %track.id, peer = copy.user, path = copy.path, "a Soulseek copy isn't the song by its sound");
             this.sources.mark_wrong(track, &copy);
             f.release_file();
-            if let Err(e) = this.drop_from_cache(track, &copy).await {
+            if let Err(e) = this.drop_from_cache(track, &copy, None).await {
                 tracing::warn!(error = %e, "dropping a Soulseek copy that isn't the song");
             }
             if let Some(live) = this.played_beside(&f) {
@@ -5022,6 +5030,55 @@ mod tests {
             Ok(())
         }
 
+        /// A late "Right song? No" is the listener's answer about the attempt they heard: the copy
+        /// is refused for the recording, but another entry's newer play of the same copy goes on.
+        #[tokio::test]
+        async fn a_late_no_stops_only_the_attempt_it_answers() -> Result<()> {
+            let bytes: Vec<u8> = (0..300_000usize).map(|i| (i % 251) as u8).collect();
+            let peer = Peer {
+                per_tick: 4_096,
+                overwrite: false,
+                reported: None,
+                settles: Duration::ZERO,
+            };
+            let fake = Fake::start(HashMap::from([(REMOTE.to_owned(), bytes.clone())]), peer)
+                .await
+                .map_err(|e| Error::internal(e.to_string()))?;
+            let hub = with_youtube(&fake, Rules::default(), Arc::new(NoYoutube)).await?;
+            let file = shared("peer", REMOTE, bytes.len() as u64, "mp3", Some(320), false);
+            let profile = Rules::default().stream;
+            hub.sources.add(HashMap::from([(track().id, vec![file.clone()])]));
+            hub.sources.mark_exact(&track(), &file.source_ref());
+            let entry = |play: &str| crate::fetch::Opening {
+                evidence: Some(file.source_ref()),
+                play: Some(play.into()),
+                ..Default::default()
+            };
+            let first = hub.stream_entry(track(), entry("a"), &profile).await?;
+            let _a_range = open_range(&first, "bytes=0-199999").await?;
+            let second = hub.stream_entry(track(), entry("b"), &profile).await?;
+            let key: crate::fetch::Key = (track().id, profile.clone());
+            for f in [&first, &second] {
+                let mut rx = f.progress();
+                tokio::time::timeout(Duration::from_secs(10), rx.wait_for(|p| p.source.is_some()))
+                    .await
+                    .map_err(|_| Error::internal("a play never got its copy"))?
+                    .map_err(|e| Error::internal(e.to_string()))?;
+            }
+            hub.refused(&track(), &file.source_ref(), Some(&first.job_id)).await?;
+            assert!(
+                hub.checked(&key, Some("a")).is_err() || hub.checked(&key, Some("a")).is_ok_and(|f| f.is_none()),
+                "the answered attempt is let go"
+            );
+            assert!(
+                hub.checked(&key, Some("b"))
+                    .is_ok_and(|f| f.is_some_and(|f| Arc::ptr_eq(&f, &second))),
+                "the newer play of the same copy was not the one answered: it keeps its fetch"
+            );
+            assert_eq!(ended(&second).await?.status, Status::Done, "and it plays through");
+            Ok(())
+        }
+
         /// Downloads slowly and counts them: one YouTube copy has one writer however many queue
         /// entries select it.
         struct Counting(Arc<std::sync::atomic::AtomicUsize>);
@@ -5421,7 +5478,7 @@ mod tests {
             // The single's fetch has left the maps; its open response is the last reader.
             let held = open_range(&first, "bytes=0-").await?;
             hub.forget(&first);
-            hub.refused(&album, &file.source_ref()).await?;
+            hub.refused(&album, &file.source_ref(), None).await?;
             assert!(on_disk.exists(), "the refusal removed a file another release reads");
             assert_eq!(drained(held).await?, bytes, "the reader got the whole file");
 
@@ -5441,7 +5498,7 @@ mod tests {
             .await
             .map_err(|_| Error::internal("a handle on the single's fetch outlived its last reader"))?;
             hub.cache.certify(&album, &file.source_ref()).await?;
-            hub.refused(&album, &file.source_ref()).await?;
+            hub.refused(&album, &file.source_ref(), None).await?;
             assert!(!on_disk.exists(), "nothing holds the file any more");
             Ok(())
         }
@@ -6781,6 +6838,33 @@ mod tests {
                     .offered(&track().id, &profile, "entry-a", Some(&f.job_id), &choice)
                     .is_some()
             );
+            // The answer is accepted once, against the waiting job. The fetch it opens keeps that
+            // job valid, so the player's later byte requests (a seek), which still carry it in
+            // their address, are the same answer and not a 409.
+            let (copy, _) = fetcher
+                .offered(&track().id, &profile, "entry-a", Some(&f.job_id), &choice)
+                .ok_or_else(|| Error::internal("the choice is not offered"))?;
+            let answer = || crate::fetch::Opening {
+                pick: Some(copy.clone()),
+                play: Some("entry-a".into()),
+                job: Some(f.job_id.clone()),
+                ..crate::fetch::Opening::default()
+            };
+            let answered = fetcher.stream_entry(track(), answer(), &profile).await?;
+            let mut rx = answered.progress();
+            tokio::time::timeout(Duration::from_secs(10), rx.wait_for(|p| p.source.is_some()))
+                .await
+                .map_err(|_| Error::internal("the answered copy never started"))?
+                .map_err(|e| Error::internal(e.to_string()))?;
+            assert!(
+                fetcher.offer_open(&track().id, &profile, Some("entry-a"), &copy, &f.job_id),
+                "the answered fetch still answers the asking job"
+            );
+            let seek = fetcher.stream_entry(track(), answer(), &profile).await?;
+            assert!(
+                Arc::ptr_eq(&answered, &seek),
+                "a later request joins the answered fetch"
+            );
             Ok(())
         }
 
@@ -7260,7 +7344,7 @@ mod tests {
             assert_eq!(super::super::stream_event(&f, &p)["unverified"], true);
             // "No": the copy leaves, and the song's next opening takes the next upload.
             let first = upload("firstupload");
-            fetcher.refused(&track(), &first).await?;
+            fetcher.refused(&track(), &first, None).await?;
             let next = ended(&fetcher.play(track(), None).await?).await?;
             let playing = next.source.map(|s| s.source_ref().path).unwrap_or_default();
             assert!(playing.contains("otherupload"), "{playing}");

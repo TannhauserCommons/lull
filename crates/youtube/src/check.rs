@@ -445,14 +445,26 @@ async fn library_ref(svc: &Service, track: &Track) -> Option<Kept> {
     if size == 0 || size > MAX_STAGED_BYTES {
         return None;
     }
-    // A kept print is of the saved file the row named when it was made: another size is another
-    // file's, and a song with no saved row has no reference at all.
-    let key = format!("library:{}:{size}", stamp(track));
+    // A kept print is of the saved file the library named when it was made: its item (the entity
+    // tag and last modification the library sends for the folder file or the Jellyfin item) and
+    // its size. A size alone can carry a print across a replaced file, so a library that sends no
+    // validator has no reference: the file cannot be told from another.
+    let first = item_of(
+        &library
+            .stream(&track.id, Some(axum::http::HeaderValue::from_static("bytes=0-0")))
+            .await
+            .ok()?,
+    );
+    let key = format!("library:{}:{size}:{}", stamp(track), first.identity()?);
     if let Some(items) = kept_print(svc, &key).await {
         return Some(kept("library", track.id.as_str(), &key, &items));
     }
     let resp = library.stream(&track.id, None).await.ok()?;
     let item = item_of(&resp);
+    // The file read is the item named first.
+    if item.identity() != first.identity() {
+        return None;
+    }
     let dir = svc.dir.join("check");
     tokio::fs::create_dir_all(&dir).await.ok()?;
     // One file per read: two checks of the same song never write or remove each other's bytes.
@@ -477,7 +489,8 @@ async fn library_ref(svc: &Service, track: &Track) -> Option<Kept> {
         .stream(&track.id, Some(axum::http::HeaderValue::from_static("bytes=0-0")))
         .await
         .ok()?;
-    let steady = item.agrees(&item_of(&probe)) && saved_recording(&library, track).await.is_some_and(|now| now == row);
+    let steady = item_of(&probe).identity() == first.identity()
+        && saved_recording(&library, track).await.is_some_and(|now| now == row);
     if !steady {
         return None;
     }
@@ -509,6 +522,18 @@ struct Item {
 }
 
 impl Item {
+    /// What names the item: the validators the library sent, `None` when it sent none.
+    fn identity(&self) -> Option<String> {
+        match (&self.etag, &self.modified) {
+            (None, None) => None,
+            (etag, modified) => Some(format!(
+                "{}|{}",
+                etag.as_deref().unwrap_or_default(),
+                modified.as_deref().unwrap_or_default()
+            )),
+        }
+    }
+
     /// Whether two responses can be of one file: every validator both sent is equal.
     fn agrees(&self, other: &Item) -> bool {
         let same = |a: &Option<String>, b: &Option<String>| a.is_none() || b.is_none() || a == b;
@@ -1623,15 +1648,73 @@ pub(crate) mod tests {
         svc.use_library(Arc::new(Shelf(vec![saved_as(&song, &bytes, Some(size))])));
         assert!(library_ref(&svc, &song).await.is_some());
         assert!(
-            kept_print(&svc, &format!("library:{}:{size}", stamp(&song)))
+            kept_print(&svc, &format!("library:{}:{size}:\"v1\"|", stamp(&song)))
                 .await
                 .is_some()
         );
         assert!(
-            kept_print(&svc, &format!("library:{}:{}", stamp(&song), size + 1))
+            kept_print(&svc, &format!("library:{}:{}:\"v1\"|", stamp(&song), size + 1))
                 .await
                 .is_none(),
             "another size of the saved file has no kept print"
+        );
+        let _ = std::fs::remove_dir_all(&data);
+        Ok(())
+    }
+
+    /// A saved file is named by what the library says it is (its entity tag and modification time),
+    /// not by its size: a replacement of the same size is another file with its own print, and a
+    /// library that names no item gives no reference at all.
+    #[tokio::test]
+    async fn a_library_print_is_tied_to_the_item_not_its_size() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        struct Tagged(Shelf, std::sync::Mutex<Option<&'static str>>);
+        #[async_trait::async_trait]
+        impl Library for Tagged {
+            async fn search(&self, q: &str, n: usize) -> lull_core::Result<Vec<Track>> {
+                self.0.search(q, n).await
+            }
+            async fn saved(&self, ids: &[TrackId]) -> lull_core::Result<Vec<Track>> {
+                self.0.saved(ids).await
+            }
+            async fn stream(
+                &self,
+                id: &TrackId,
+                _: Option<axum::http::HeaderValue>,
+            ) -> lull_core::Result<axum::response::Response> {
+                let bytes = self.0.0.iter().find(|(row, _)| row.id == *id).map(|(_, b)| b.clone());
+                let tag = *self.1.lock().map_err(|_| lull_core::Error::internal("poisoned"))?;
+                Ok(served(
+                    bytes.ok_or_else(|| lull_core::Error::NotFound("not saved".into()))?,
+                    tag,
+                ))
+            }
+        }
+        let (svc, data) = service("item-identity").await?;
+        std::fs::create_dir_all(&data)?;
+        let file = data.join("saved.wav");
+        tone(&file)?;
+        let bytes = std::fs::read(&file)?;
+        let song = song();
+        let library = Arc::new(Tagged(
+            Shelf(vec![saved_as(&song, &bytes, Some(bytes.len() as u64))]),
+            std::sync::Mutex::new(None),
+        ));
+        svc.use_library(library.clone());
+        assert!(
+            library_ref(&svc, &song).await.is_none(),
+            "a library that names no item says nothing about which file this is"
+        );
+        *library.1.lock().map_err(|_| "poisoned")? = Some("\"v1\"");
+        let first = library_ref(&svc, &song)
+            .await
+            .ok_or("the named item is the reference")?;
+        *library.1.lock().map_err(|_| "poisoned")? = Some("\"v2\"");
+        let second = library_ref(&svc, &song)
+            .await
+            .ok_or("the replacement is its own reference")?;
+        assert_ne!(
+            first.key, second.key,
+            "a same-size replacement does not inherit the print"
         );
         let _ = std::fs::remove_dir_all(&data);
         Ok(())
@@ -1699,8 +1782,8 @@ pub(crate) mod tests {
         );
         assert_eq!(
             library.1.load(std::sync::atomic::Ordering::Relaxed),
-            1,
-            "and no second read follows it"
+            2,
+            "the item probe and the short read are all of it: no further read follows"
         );
         assert!(scratch_files(&svc).is_empty(), "left behind: {:?}", scratch_files(&svc));
         let _ = std::fs::remove_dir_all(&data);
@@ -1785,7 +1868,7 @@ pub(crate) mod tests {
             use futures_util::StreamExt;
             let call = self.2.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             match &self.1 {
-                Odd::Retagged(_) if call > 0 => {
+                Odd::Retagged(_) if call > 1 => {
                     let (_, bytes) = self
                         .0
                         .0
@@ -1801,7 +1884,7 @@ pub(crate) mod tests {
                         .ok_or_else(|| lull_core::Error::NotFound("none".into()))?;
                     Ok(served(bytes.clone(), None))
                 }
-                Odd::Stall if call == 0 => {
+                Odd::Stall if call == 1 => {
                     let first = futures_util::stream::once(async { Ok::<_, std::io::Error>(vec![0u8; 4096]) });
                     let body = axum::body::Body::from_stream(first.chain(futures_util::stream::pending()));
                     let mut response = axum::response::IntoResponse::into_response(body);
@@ -1826,7 +1909,7 @@ pub(crate) mod tests {
         }
         async fn saved(&self, ids: &[TrackId]) -> lull_core::Result<Vec<Track>> {
             let mut rows = self.0.saved(ids).await?;
-            if self.1.load(std::sync::atomic::Ordering::Relaxed) >= 2 {
+            if self.1.load(std::sync::atomic::Ordering::Relaxed) >= 3 {
                 for file in rows.iter_mut().filter_map(|row| row.file.as_mut()) {
                     file.size_bytes = file.size_bytes.map(|n| n + 1);
                 }
@@ -1879,8 +1962,8 @@ pub(crate) mod tests {
     }
 
     /// The read and the probe after it must not disagree on the item: a file rewritten between them
-    /// (a new entity tag) is no reference; a library that sends no validator (a proxy of a media
-    /// server) still gives one, on the strength of the row read before and after.
+    /// (a new entity tag) is no reference, and neither is a library that sends no validator: the
+    /// file cannot be told from a replacement of its size.
     #[tokio::test]
     async fn the_library_read_and_its_probe_must_not_disagree_on_the_item()
     -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -1908,8 +1991,8 @@ pub(crate) mod tests {
             let reference = library_ref(&svc, &song).await;
             assert_eq!(
                 reference.is_some(),
-                name != "retagged",
-                "{name}: only a library that changes its tag between the reads gives no reference"
+                name == "steady",
+                "{name}: a library that changes its tag between the reads, or names no item, gives no reference"
             );
             assert!(scratch_files(&svc).is_empty(), "left behind: {:?}", scratch_files(&svc));
             let _ = std::fs::remove_dir_all(&data);
