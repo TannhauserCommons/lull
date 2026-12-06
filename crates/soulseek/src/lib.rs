@@ -155,8 +155,8 @@ pub struct Service {
     /// The last fresh login lull asked for because the server was silent: when (to space them out)
     /// and its unix time.
     relogged: Mutex<Option<(std::time::Instant, i64)>>,
-    /// Songs being saved: pinned in the cache until their save ends.
-    saving: Mutex<HashMap<TrackId, Pin>>,
+    /// Songs being saved: pinned in the cache, with the file each named held, until their save ends.
+    saving: Mutex<HashMap<TrackId, (Pin, cache::FileHold)>>,
     /// The songs devices asked to preload (`PUT /api/stream/prefetch`).
     prefetch: prefetch::Lists,
     /// Album availability is checked one album at a time.
@@ -309,9 +309,9 @@ impl lull_core::seams::Copies for Service {
 impl Transfers for Service {
     async fn complete(&self, track: &TrackId, source: &SourceRef) -> Result<PathBuf> {
         let t = self.track(track).await?;
-        let path = self.fetcher.complete(t, source.clone()).await?;
+        let (path, hold) = self.fetcher.complete(t, source.clone()).await?;
         if let Ok(mut saving) = self.saving.lock() {
-            saving.insert(track.clone(), self.cache.pin(track));
+            saving.insert(track.clone(), (self.cache.pin(track), hold));
         }
         Ok(path)
     }
@@ -541,7 +541,7 @@ async fn housekeeping(svc: Arc<Service>) {
     }
 }
 
-/// A save holds its song in the cache until the save ends, however it ends.
+/// A save holds its song and the file it named in the cache until the save ends, however it ends.
 async fn release_saves(svc: Arc<Service>) {
     let mut events = svc.ctx.bus.subscribe();
     loop {
