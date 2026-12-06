@@ -94,11 +94,20 @@ impl Hub {
 }
 
 async fn hub(rules: Rules, answers: Vec<Answer>) -> Result<Hub> {
+    hub_serving(rules, answers, &[]).await
+}
+
+/// A hub whose slskd stand-in also serves `(peer, path)` files that no search answers for, so a
+/// peer listed later can be reached and contact with it shows in `asked`.
+async fn hub_serving(rules: Rules, answers: Vec<Answer>, also: &[(&str, String)]) -> Result<Hub> {
     let mut files = HashMap::new();
     for a in &answers {
         for (path, _) in &a.files {
             files.insert(format!("{}|{path}", a.user), bytes_of(&a.user, path));
         }
+    }
+    for (user, path) in also {
+        files.insert(format!("{user}|{path}"), bytes_of(user, path));
     }
     let unused = Peer {
         per_tick: FAST,
@@ -965,12 +974,13 @@ async fn a_hedge_never_asks_a_lengthless_copy_while_a_confirmed_copy_is_asked() 
 #[tokio::test]
 async fn a_start_serves_the_finished_copy_a_hedge_found_and_asks_nobody_for_it() -> Result<()> {
     let one = [on("Album")];
-    let h = hub(
+    let h = hub_serving(
         Rules::default(),
         vec![
             peer("silent", Behaviour::Silent, 9.0, &one),
             peer("ready", Behaviour::Sends(FAST), 1.0, &one),
         ],
+        &[("late", on("Album"))],
     )
     .await?;
     h.fetcher.searches.resolve(&track()).await?;
@@ -999,7 +1009,19 @@ async fn a_start_serves_the_finished_copy_a_hedge_found_and_asks_nobody_for_it()
         })
         .await?;
     h.fetcher.cache.certify(&track(), &copy).await?;
-    // A better-ranked peer listed while the hedge waits must not postpone the ready copy.
+    let opened = Instant::now();
+    while f.now().source.as_ref().map(|s| s.user.as_str()) != Some("ready")
+        && opened.elapsed() < Duration::from_secs(12)
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        f.now().source.map(|s| s.user).as_deref(),
+        Some("ready"),
+        "the finished copy was never selected"
+    );
+    // A better-ranked peer listed after selection is servable, so any contact with it would show
+    // in `asked`; the selected copy must play without it.
     let mut late = h
         .fetcher
         .sources
@@ -1024,11 +1046,7 @@ async fn a_start_serves_the_finished_copy_a_hedge_found_and_asks_nobody_for_it()
     );
     let p = f.now();
     assert_eq!(p.source.map(|s| s.user).as_deref(), Some("ready"));
-    assert!(
-        p.failed_peers.iter().all(|f| f.peer == "late"),
-        "only the unservable late listing may be blamed: {:?}",
-        p.failed_peers
-    );
+    assert!(p.failed_peers.is_empty(), "no peer is blamed: {:?}", p.failed_peers);
     assert_eq!(
         p.path.as_deref(),
         Some(path.as_path()),
