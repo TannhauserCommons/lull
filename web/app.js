@@ -2251,7 +2251,8 @@
   /* a Soulseek transfer nobody will listen to any more is cancelled (DELETE /api/stream/{id}) */
   function letGo(e) {
     if (!e || e === cur || e === nxt || !e.soulseek || e.complete) return;
-    if ((cur && cur.trackId === e.trackId) || (nxt && nxt.trackId === e.trackId)) return;
+    /* the hub stops only this entry's own play when the request names it; one that can't name it must not stop the song for another entry */
+    if (!playOf(e) && ((cur && cur.trackId === e.trackId) || (nxt && nxt.trackId === e.trackId))) return;
     M.api('/api/stream/' + encodeURIComponent(e.trackId) + '?play=' + encodeURIComponent(playOf(e) || ''), { method: 'DELETE' }).catch(function () {});
   }
   function playRefused(err) {
