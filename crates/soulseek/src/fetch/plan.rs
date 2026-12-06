@@ -45,6 +45,7 @@ impl Fetcher {
     /// band first, a round each, one copy per peer (its best), not a peer lull cancelled too often today.
     pub(super) fn rounds(&self, f: &Fetch, bar: &Bar) -> Vec<Round> {
         let mut peers: HashSet<String> = HashSet::new();
+        let duration = f.track.duration;
         self.bands(f, bar)
             .into_iter()
             .map(|(band, copies)| {
@@ -55,7 +56,7 @@ impl Fetcher {
                     .into_iter()
                     .filter(|r| peers.insert(r.peer.clone()) && self.lanes.polite(&r.peer))
                     .collect();
-                asked.sort_by(lane_order);
+                asked.sort_by(|a, b| lane_order(a, b, duration));
                 Round {
                     band,
                     candidates: asked.into_iter().map(|r| r.source).collect(),
@@ -200,10 +201,35 @@ impl Report {
 
 /// The order lanes ask peers in: a free slot and no queue first, then the speed lull measured, then
 /// what the peer reports, which only breaks ties (ADR-0015); a peer that stalled before goes last.
-fn lane_order(a: &Ranked, b: &Ranked) -> std::cmp::Ordering {
+/// Who is asked first within a band: copies whose length agrees before a copy with none (the
+/// ranking's own tier, which lane readiness never reverses), then the peers likeliest to send.
+fn lane_order(a: &Ranked, b: &Ranked, duration: Option<u32>) -> std::cmp::Ordering {
     let measured = |r: &Ranked| if r.speed_measured { r.speed } else { 0.0 };
-    (a.stalled_before, !a.source.starts_promptly())
-        .cmp(&(b.stalled_before, !b.source.starts_promptly()))
+    let lengthless = |r: &Ranked| policy::lengthless(&r.source, duration);
+    lengthless(a)
+        .cmp(&lengthless(b))
+        .then((a.stalled_before, !a.source.starts_promptly()).cmp(&(b.stalled_before, !b.source.starts_promptly())))
         .then(measured(b).total_cmp(&measured(a)))
         .then(b.source.upload_speed.cmp(&a.source.upload_speed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A copy with no length is asked after a copy whose length agrees, though its peer is the
+    /// faster and promptly serving one: the better-copy race keeps the ranking's length tier.
+    #[test]
+    fn a_lengthless_copy_is_asked_after_one_whose_length_agrees_however_ready_its_peer() {
+        let mut confirmed = crate::sources::tests::ranked_copy("slow", "mp3", 320);
+        confirmed.source.length = Some(200);
+        confirmed.speed = 0.1;
+        let mut lengthless = crate::sources::tests::ranked_copy("fast", "mp3", 320);
+        lengthless.source.length = None;
+        lengthless.speed = 9.0;
+        lengthless.speed_measured = true;
+        let mut asked = vec![lengthless, confirmed];
+        asked.sort_by(|a, b| lane_order(a, b, Some(200)));
+        assert_eq!(asked[0].peer, "slow", "the length-confirmed copy is asked first");
+    }
 }

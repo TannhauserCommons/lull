@@ -124,6 +124,11 @@ pub const MIGRATIONS: Migrations = Migrations {
         ALTER TABLE soulseek_songs ADD COLUMN recording_length INTEGER;
         DELETE FROM soulseek_songs;
     "#,
+        r#"
+        -- Whether the file's own listing reported a length that agreed with the recording when it
+        -- was accepted: a cold cache (no listing after a restart) keeps that tier for the copy.
+        ALTER TABLE soulseek_match_evidence ADD COLUMN length_agrees INTEGER NOT NULL DEFAULT 0;
+    "#,
     ],
 };
 

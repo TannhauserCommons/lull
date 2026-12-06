@@ -200,7 +200,43 @@ impl Cache {
     pub async fn certify(&self, track: &Track, source: &SourceRef) -> Result<()> {
         let track = track.clone();
         let source = source.clone();
-        self.db.call(move |conn| certify_source(conn, &track, &source)).await
+        self.db
+            .call(move |conn| certify_source(conn, &track, &source, false))
+            .await
+    }
+
+    /// The same for a copy a listing reported: it also remembers whether the listing's length
+    /// agreed with the recording, which no later read of the file can tell.
+    pub async fn certify_listed(&self, track: &Track, listed: &crate::sources::Source) -> Result<()> {
+        let agrees = !crate::policy::lengthless(listed, track.duration);
+        let track = track.clone();
+        let source = listed.source_ref();
+        self.db
+            .call(move |conn| certify_source(conn, &track, &source, agrees))
+            .await
+    }
+
+    /// Whether the listing that vouched for this copy for this recording reported a length that
+    /// agreed with it.
+    pub async fn length_agreed(&self, track: &Track, source: &SourceRef) -> Result<bool> {
+        let track = track.clone();
+        let source = source.clone();
+        self.db
+            .call(move |conn| {
+                Ok(conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM soulseek_match_evidence WHERE track_id = ?1 AND user = ?2
+                     AND remote_path = ?3 AND size = ?4 AND recording = ?5 AND length_agrees = 1)",
+                    params![
+                        track.id.as_str(),
+                        source.user,
+                        source.path,
+                        source.size as i64,
+                        lull_core::catalog::recording_key(&track)
+                    ],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
     }
 
     /// A source's earlier acceptance applies only while the track's recording facts are unchanged.
@@ -530,16 +566,24 @@ impl Cache {
     }
 }
 
-pub(crate) fn certify_source(conn: &rusqlite::Connection, track: &Track, source: &SourceRef) -> Result<()> {
+pub(crate) fn certify_source(
+    conn: &rusqlite::Connection,
+    track: &Track,
+    source: &SourceRef,
+    length_agrees: bool,
+) -> Result<()> {
+    // A later acceptance never takes back what an earlier one knew of the length.
     conn.execute(
-        "INSERT OR REPLACE INTO soulseek_match_evidence
-         (track_id, user, remote_path, size, recording) VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO soulseek_match_evidence
+         (track_id, user, remote_path, size, recording, length_agrees) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT DO UPDATE SET length_agrees = MAX(length_agrees, excluded.length_agrees)",
         params![
             track.id.as_str(),
             source.user,
             source.path,
             source.size as i64,
-            lull_core::catalog::recording_key(track)
+            lull_core::catalog::recording_key(track),
+            length_agrees
         ],
     )?;
     Ok(())
@@ -981,6 +1025,50 @@ mod tests {
         }
     }
 
+    /// What a listing said of the length when it vouched for a copy stays with the acceptance, for a
+    /// cache with no listing after a restart: a copy listed with an agreeing length is remembered
+    /// as one, a copy listed with none is not, and a later plain acceptance takes nothing back.
+    #[tokio::test]
+    async fn a_certified_copy_remembers_whether_its_listing_length_agreed() -> Result<()> {
+        let db = Db::memory()?;
+        db.migrate(&crate::MIGRATIONS)?;
+        let cache = Cache::new(db, Status::new(lull_core::events::Bus::new()), std::env::temp_dir(), 0);
+        let album = recording(Some(298));
+        let listed = |peer: &str, length: Option<u32>| crate::sources::Source {
+            user: peer.into(),
+            path: "The xx\\Coexist\\02 - Shelter.flac".into(),
+            size: 30 * MB,
+            ext: "flac".into(),
+            facts: lull_core::model::FileFacts {
+                format: "FLAC".into(),
+                codec: "FLAC".into(),
+                lossless: true,
+                khz: Some(44.1),
+                bits: Some(16),
+                kbps: None,
+                size_bytes: Some(30 * MB),
+            },
+            upload_speed: 0,
+            free_slot: true,
+            queue: 0,
+            length,
+        };
+        let (agrees, silent) = (listed("agrees", Some(298)), listed("silent", None));
+        cache.certify_listed(&album, &agrees).await?;
+        cache.certify_listed(&album, &silent).await?;
+        assert!(cache.length_agreed(&album, &agrees.source_ref()).await?);
+        assert!(
+            !cache.length_agreed(&album, &silent.source_ref()).await?,
+            "no length, no agreement"
+        );
+        cache.certify(&album, &agrees.source_ref()).await?;
+        assert!(
+            cache.length_agreed(&album, &agrees.source_ref()).await?,
+            "a plain acceptance later does not take the length back"
+        );
+        Ok(())
+    }
+
     /// Two files may be offered for one id; accepting one is not accepting the other, and a
     /// different length of the same id (the drum edit) never inherits the acceptance.
     #[tokio::test]
@@ -996,7 +1084,7 @@ mod tests {
         let (first, second) = (file("first"), file("second"));
         db.call({
             let (album, first) = (album.clone(), first.clone());
-            move |c| certify_source(c, &album, &first)
+            move |c| certify_source(c, &album, &first, false)
         })
         .await?;
         let asked = |track: Track, source: SourceRef| {

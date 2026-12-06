@@ -533,12 +533,6 @@ impl Item {
             )),
         }
     }
-
-    /// Whether two responses can be of one file: every validator both sent is equal.
-    fn agrees(&self, other: &Item) -> bool {
-        let same = |a: &Option<String>, b: &Option<String>| a.is_none() || b.is_none() || a == b;
-        same(&self.etag, &other.etag) && same(&self.modified, &other.modified)
-    }
 }
 
 fn item_of(resp: &axum::response::Response) -> Item {

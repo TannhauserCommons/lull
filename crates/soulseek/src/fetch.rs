@@ -1489,12 +1489,12 @@ impl Fetcher {
         for entry in entries {
             // The listing vouches for the bytes only when it describes this very file: the same
             // peer and path with another size is another file that reused the name.
-            if self
+            if let Some(listed) = self
                 .sources
                 .get(track, &entry.source)
-                .is_some_and(|s| s.size == entry.source.size)
+                .filter(|s| s.size == entry.source.size)
             {
-                self.cache.certify(track, &entry.source).await?;
+                self.cache.certify_listed(track, &listed).await?;
             }
             if self.cache.certified(track, &entry.source).await? {
                 validated.push(entry);
@@ -1502,10 +1502,23 @@ impl Fetcher {
         }
         entries = validated;
         entries.retain(|e| rules.youtube.mode != Mode::Off || !youtube::is_youtube(&e.source));
+        // A copy no listing describes now (a restart) keeps the length tier its accepting listing
+        // gave it: with only its name to go by it would read as one with no length.
+        let mut agreed = std::collections::HashSet::new();
+        for e in &entries {
+            if self.cache.length_agreed(track, &e.source).await? {
+                agreed.insert(e.source.clone());
+            }
+        }
         let known = |e: &Entry| {
-            self.sources
-                .get(track, &e.source)
-                .or_else(|| bare_source(&e.source, duration))
+            self.sources.get(track, &e.source).or_else(|| {
+                bare_source(&e.source, duration).map(|mut s| {
+                    if agreed.contains(&e.source) {
+                        s.length = duration;
+                    }
+                    s
+                })
+            })
         };
         if purpose == Purpose::Stream {
             entries.retain(|e| known(e).is_none_or(|s| policy::allowed(&rules.stream, &s)));
@@ -2770,7 +2783,7 @@ impl Fetcher {
     /// and the player took the refusal for a copy it couldn't play.
     pub async fn picked(&self, track: &Track, wanted: &SourceRef) -> Result<Option<SourceRef>> {
         if let Some(s) = self.sources.get(track, wanted) {
-            self.cache.certify(track, &s.source_ref()).await?;
+            self.cache.certify_listed(track, &s).await?;
             return Ok(Some(s.source_ref()));
         }
         for entry in self.cache.complete(&track.id).await? {
@@ -3123,7 +3136,7 @@ impl Fetcher {
         let source = next.source_ref();
         if !youtube::is_youtube(&source) && self.sources.get(&f.track, &source).is_some() {
             self.cache
-                .certify(&f.track, &source)
+                .certify_listed(&f.track, next)
                 .await
                 .map_err(|e| Stop::Failed(reason(&e)))?;
         }
@@ -3228,7 +3241,7 @@ impl Fetcher {
                 .filter(|s| pick.size == 0 || s.size == pick.size);
             if let Some(source) = independently_matched.as_ref() {
                 self.cache
-                    .certify(&f.track, &source.source_ref())
+                    .certify_listed(&f.track, source)
                     .await
                     .map_err(|e| Stop::Failed(reason(&e)))?;
                 return Ok(source.clone());
