@@ -3216,11 +3216,13 @@ impl Fetcher {
                     }
                     // Found finished while a peer was silent: served as it is, not left to a fresh
                     // ranking that a newly listed peer could win.
-                    race::Hedged::Finished(copy) => {
-                        if let Some(path) = self.finished_copy(f, &copy).await? {
-                            return Ok(path);
-                        }
-                        continue;
+                    // The very file the hedge found, held since: never looked up again after the
+                    // hedge let go of its claim.
+                    race::Hedged::Finished(found) => {
+                        let (copy, path, hold) = *found;
+                        self.publish_finished(f, &copy, &path);
+                        drop(hold);
+                        return Ok(path);
                     }
                     race::Hedged::Gave => continue,
                 }
@@ -3330,7 +3332,7 @@ impl Fetcher {
     ///
     /// A cache that can't be read is an error, never "nothing finished": the caller would go on to
     /// write the very file the cache could not be asked about.
-    async fn finished_entry(&self, f: &Fetch, next: &Source) -> Result<Option<PathBuf>, Stop> {
+    async fn finished_entry(&self, f: &Fetch, next: &Source) -> Result<Option<(PathBuf, FileHold)>, Stop> {
         let source = next.source_ref();
         let read = |e: Error| Stop::Failed(reason(&e));
         let certified = self.cache.certified(&f.track, &source).await.map_err(read)?;
@@ -3352,15 +3354,26 @@ impl Fetcher {
             None
         }
         .filter(|entry| entry.source == source);
-        Ok(found.map(|entry| entry.path))
+        let Some(entry) = found else {
+            return Ok(None);
+        };
+        // Held from here until the fetch has published it (and holds it itself): eviction or
+        // another fetch's writer cannot take the file in between. The hold comes first and the
+        // cache is asked again after, so a file retired before the hold is no copy.
+        let hold = self.cache.hold_file(&entry.path);
+        let still = self.cache.finished_file(&source).await.map_err(read)?;
+        Ok(still
+            .filter(|now| now.path == entry.path && entry.path.exists())
+            .map(|now| (now.path, hold)))
     }
 
     /// `finished_entry`, shown as this fetch's own attempt: the copy is selected.
     async fn finished_copy(&self, f: &Fetch, next: &Source) -> Result<Option<PathBuf>, Stop> {
-        let Some(path) = self.finished_entry(f, next).await? else {
+        let Some((path, hold)) = self.finished_entry(f, next).await? else {
             return Ok(None);
         };
         self.publish_finished(f, next, &path);
+        drop(hold);
         Ok(Some(path))
     }
 

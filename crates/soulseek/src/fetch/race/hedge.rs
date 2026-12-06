@@ -4,6 +4,7 @@
 //! cancelled at once (a sending one counts against its peer's day, `lanes.rs`), and the winner's
 //! running leg goes to `Fetcher::legs`, as the race's does. Each ask keeps the first-byte timeout.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
@@ -15,6 +16,7 @@ use tokio::sync::watch;
 use super::super::lanes::{Claim, Priority};
 use super::super::{FailedPeer, Fetch, Fetcher, MAX_ATTEMPTS, Status, Stop, stopped};
 use super::{Counts, Lane, LaneEnd, Mode, Skipped, Winner};
+use crate::cache::FileHold;
 use crate::policy;
 use crate::sources::Source;
 
@@ -33,8 +35,9 @@ type Requests = watch::Sender<(usize, Option<tokio::time::Instant>)>;
 pub(in super::super) enum Hedged {
     /// A copy sent its first byte.
     Won(Box<Winner>),
-    /// A copy matching vouched for lay finished in the cache: the start serves it, asking nobody.
-    Finished(Box<Source>),
+    /// A copy matching vouched for lay finished in the cache: the start serves that file, held
+    /// since the hedge found it, asking nobody.
+    Finished(Box<(Source, PathBuf, FileHold)>),
     /// Every ask gave way.
     Gave,
 }
@@ -45,9 +48,10 @@ enum Asked {
     Sent(Box<Lane>),
     /// It gave way: no byte in time, refused or dropped.
     Gave(Box<Source>, String),
-    /// The copy is not requestable now and nobody failed: it was already here, or in use. `here`
-    /// ends the hedge as `Hedged::Finished`, which the start serves directly.
-    Passed(Box<Source>, bool),
+    /// The copy is in use by another fetch and nobody failed: it is passed over.
+    Passed(Box<Source>),
+    /// The copy lay finished in the cache: this ends the hedge as `Hedged::Finished`.
+    Here(Box<(Source, PathBuf, FileHold)>),
     /// Another ask won first.
     Over,
 }
@@ -88,7 +92,7 @@ impl Fetcher {
         let mut error: Option<Stop> = None;
         // A finished copy turned up: it is handed back as `Hedged::Finished` and served as it is, so
         // no further ask is made and the asks still waiting are let go.
-        let mut ready: Option<Source> = None;
+        let mut ready: Option<(Source, PathBuf, FileHold)> = None;
         loop {
             let (settled, latest) = *requested.borrow_and_update();
             // Every ask sent has its request made (or refused) before the next is considered.
@@ -113,14 +117,17 @@ impl Fetcher {
                         });
                         self.show_asking(f, &asking, false);
                     }
-                    Some(Ok(Asked::Passed(source, here))) => {
+                    Some(Ok(Asked::Passed(source))) => {
                         *asks = asks.saturating_sub(1);
-                        if here {
-                            ready.get_or_insert(*source.clone());
-                            over.send_replace(true);
-                        }
                         asking.retain(|s| s.user != source.user);
                         self.show_asking(f, &asking, false);
+                    }
+                    Some(Ok(Asked::Here(found))) => {
+                        *asks = asks.saturating_sub(1);
+                        asking.retain(|s| s.user != found.0.user);
+                        self.show_asking(f, &asking, false);
+                        ready.get_or_insert(*found);
+                        over.send_replace(true);
                     }
                     Some(Ok(Asked::Over)) => *asks = asks.saturating_sub(1),
                     Some(Err(stop)) => {
@@ -162,7 +169,7 @@ impl Fetcher {
                 Err(e)
             }
             (None, Some(lane)) => Ok(Hedged::Won(Box::new(lane.winner()))),
-            (None, None) => Ok(ready.map_or(Hedged::Gave, |copy| Hedged::Finished(Box::new(copy)))),
+            (None, None) => Ok(ready.map_or(Hedged::Gave, |found| Hedged::Finished(Box::new(found)))),
         }
     }
 
@@ -195,9 +202,9 @@ impl Fetcher {
         let mut lane = match opened {
             Ok(lane) => lane,
             Err(Skipped::Peer(why)) => return Ok(Asked::Gave(Box::new(source), format!("{user}: {why}"))),
-            Err(Skipped::Busy(_)) => return Ok(Asked::Passed(Box::new(source), false)),
+            Err(Skipped::Busy(_)) => return Ok(Asked::Passed(Box::new(source))),
             Err(Skipped::Race(stop)) => return Err(stop),
-            Err(Skipped::Done(..)) => return Ok(Asked::Passed(Box::new(source), true)),
+            Err(Skipped::Done(copy, path, hold)) => return Ok(Asked::Here(Box::new((*copy, path, hold)))),
         };
         counts.asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match self.tend(f, &mut lane, Mode::Hedge, &mut over, &mut stop).await {
