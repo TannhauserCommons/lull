@@ -31,6 +31,7 @@ use crate::slskd::{Phase, Transfer};
 use crate::sources::Source;
 
 mod hedge;
+pub(super) use hedge::Hedged;
 
 /// Lanes a round runs at once.
 pub(super) const LANES_PER_ROUND: usize = 3;

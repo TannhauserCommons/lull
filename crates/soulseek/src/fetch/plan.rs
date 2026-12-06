@@ -207,35 +207,20 @@ fn band_rounds(
 ) -> Vec<Round> {
     let (lengthless, confirmed): (Vec<Ranked>, Vec<Ranked>) =
         asked.into_iter().partition(|r| policy::lengthless(&r.source, duration));
+    let (later, first): (Vec<Source>, Vec<Source>) = cached.into_iter().partition(|s| policy::lengthless(s, duration));
     let candidates = |copies: Vec<Ranked>| copies.into_iter().map(|r| r.source).collect::<Vec<_>>();
-    match (confirmed.is_empty(), lengthless.is_empty()) {
-        (false, false) => {
-            let (later, first): (Vec<Source>, Vec<Source>) =
-                cached.into_iter().partition(|s| policy::lengthless(s, duration));
-            vec![
-                Round {
-                    band,
-                    candidates: candidates(confirmed),
-                    cached: first,
-                },
-                Round {
-                    band,
-                    candidates: candidates(lengthless),
-                    cached: later,
-                },
-            ]
-        }
-        (_, true) => vec![Round {
+    // A tier with finished copies but no peer to ask still gets its round: its finished copy is
+    // judged after the confirmed tier's lanes, never before them.
+    let tiers = [(candidates(confirmed), first), (candidates(lengthless), later)];
+    tiers
+        .into_iter()
+        .filter(|(candidates, cached)| !candidates.is_empty() || !cached.is_empty())
+        .map(|(candidates, cached)| Round {
             band,
-            candidates: candidates(confirmed),
+            candidates,
             cached,
-        }],
-        (true, false) => vec![Round {
-            band,
-            candidates: candidates(lengthless),
-            cached,
-        }],
-    }
+        })
+        .collect()
 }
 
 /// The order lanes ask peers in: a free slot and no queue first, then the speed lull measured, then
@@ -297,5 +282,20 @@ mod tests {
             .map(|r| r.cached.iter().map(|c| c.user.as_str()).collect())
             .collect();
         assert_eq!(cached_users, [vec!["slow"], vec!["fast"]]);
+    }
+
+    /// A finished copy with no length whose peer is not asked (a second copy of a peer already
+    /// entered) is judged in the lengthless round, after the confirmed lane's round.
+    #[test]
+    fn a_finished_lengthless_copy_without_a_lane_waits_for_the_confirmed_round() {
+        let mut confirmed = crate::sources::tests::ranked_copy("slow", "mp3", 320);
+        confirmed.source.length = Some(200);
+        let mut finished = crate::sources::tests::ranked_copy("slow", "mp3", 320);
+        finished.source.path = "Music\\A\\B\\other.mp3".into();
+        finished.source.length = None;
+        let cached = vec![confirmed.source.clone(), finished.source.clone()];
+        let rounds = band_rounds(lull_core::quality::Band::HighLossy, vec![confirmed], cached, Some(200));
+        let shape: Vec<(usize, usize)> = rounds.iter().map(|r| (r.candidates.len(), r.cached.len())).collect();
+        assert_eq!(shape, [(1, 1), (0, 1)]);
     }
 }

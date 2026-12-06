@@ -29,6 +29,16 @@ const IN_FLIGHT: usize = 3;
 /// room and opening the file come first).
 type Requests = watch::Sender<(usize, Option<tokio::time::Instant>)>;
 
+/// How a hedged start ended.
+pub(in super::super) enum Hedged {
+    /// A copy sent its first byte.
+    Won(Box<Winner>),
+    /// A copy matching vouched for lay finished in the cache: the start serves it, asking nobody.
+    Finished(Box<Source>),
+    /// Every ask gave way.
+    Gave,
+}
+
 /// How one ask ended.
 enum Asked {
     /// Its first byte came.
@@ -55,7 +65,7 @@ impl Fetcher {
         tried: &mut Vec<SourceRef>,
         asks: &mut usize,
         stop: &mut watch::Receiver<bool>,
-    ) -> Result<Option<Winner>, Stop> {
+    ) -> Result<Hedged, Stop> {
         let began = Instant::now();
         let counts = Counts::default();
         let (over, _) = watch::channel(false);
@@ -78,13 +88,13 @@ impl Fetcher {
         let mut error: Option<Stop> = None;
         // A finished copy turned up: the start's own order takes it on its next turn, so no further
         // ask is made and the asks still waiting are let go.
-        let mut ready = false;
+        let mut ready: Option<Source> = None;
         loop {
             let (settled, latest) = *requested.borrow_and_update();
             // Every ask sent has its request made (or refused) before the next is considered.
             let hedge_at = latest.filter(|_| settled == dispatched).map(|at| at + HEDGE_AFTER);
             let may_hedge =
-                won.is_none() && error.is_none() && !ready && flying.len() < IN_FLIGHT && *asks < MAX_ATTEMPTS;
+                won.is_none() && error.is_none() && ready.is_none() && flying.len() < IN_FLIGHT && *asks < MAX_ATTEMPTS;
             tokio::select! {
                 done = flying.next() => match done {
                     None => break,
@@ -106,9 +116,7 @@ impl Fetcher {
                     Some(Ok(Asked::Passed(source, here))) => {
                         *asks = asks.saturating_sub(1);
                         if here {
-                            let gone = source.source_ref();
-                            tried.retain(|t| *t != gone);
-                            ready = true;
+                            ready.get_or_insert(*source.clone());
                             over.send_replace(true);
                         }
                         asking.retain(|s| s.user != source.user);
@@ -153,8 +161,8 @@ impl Fetcher {
                 }
                 Err(e)
             }
-            (None, Some(lane)) => Ok(Some(lane.winner())),
-            (None, None) => Ok(None),
+            (None, Some(lane)) => Ok(Hedged::Won(Box::new(lane.winner()))),
+            (None, None) => Ok(ready.map_or(Hedged::Gave, |copy| Hedged::Finished(Box::new(copy)))),
         }
     }
 
