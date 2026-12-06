@@ -325,9 +325,10 @@ impl Sources {
             .collect();
         let mut ordered = order(ranked, track.duration, rules, purpose);
         // A copy with no length can't be told from another edit of a song whose length is known:
-        // it is offered, but after every copy whose length agrees (the sort is stable).
+        // it is offered, but after every copy whose length agrees. Copies in a switched-off format
+        // stay behind both (the sort is stable, and `left_out` comes first).
         if track.duration.is_some_and(|d| d > 0) {
-            ordered.sort_by_key(|r| r.source.length.is_none_or(|l| l == 0));
+            ordered.sort_by_key(|r| (r.left_out, r.source.length.is_none_or(|l| l == 0)));
         }
         ordered
     }
@@ -592,11 +593,13 @@ pub(crate) mod tests {
             "I Can't Go for That (No Can Do)",
         );
         let dir = "Daryl Hall & John Oates\\Greatest Hits\\05 - I Can't Go for That (No Can Do)";
+        let mut right_length = listed("right-length", &format!("{dir}.mp3"), Some(309));
+        right_length.ext = "mp3".into();
         sources.add(HashMap::from([(
             compilation,
             vec![
                 listed("no-length", &format!("{dir}.flac"), None),
-                listed("right-length", &format!("{dir}.mp3"), Some(309)),
+                right_length,
                 listed("other-edit", &format!("{dir}.ogg"), Some(228)),
             ],
         )]));
@@ -626,6 +629,18 @@ pub(crate) mod tests {
             unknown_song.len(),
             3,
             "a song of no length keeps the profile's own order"
+        );
+        let mut flac_only = Rules::default();
+        flac_only.stream.minimum.formats = vec!["flac".into()];
+        let switched_off: Vec<String> = sources
+            .ordered(&known, &flac_only, Purpose::Stream)
+            .into_iter()
+            .map(|r| r.peer)
+            .collect();
+        assert_eq!(
+            switched_off,
+            ["no-length", "right-length"],
+            "a copy in a switched-off format goes last, behind one with no length"
         );
         Ok(())
     }

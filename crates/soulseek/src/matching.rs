@@ -3,12 +3,11 @@
 //! and live tags dropped), a file named as another version refused (`lull_core::versions`), a little spelling slack, and the length when both sides report one
 //! (ADR-0008, docs/context/soulseek.md#matching).
 
+use lull_core::catalog::LENGTH_SLACK_S;
 use lull_core::ids::{loose_artist, loose_title};
 use lull_core::model::Track;
 use lull_core::versions;
 
-/// Lengths further apart than this are different recordings (an edit, an extended take).
-const LENGTH_SLACK_S: u32 = 6;
 /// One spelling slip allowed per this many letters ("Hoppipola", "Hoppípolla").
 const LETTERS_PER_SLIP: usize = 8;
 /// Words that make another recording when only one side has them; a slip allowance must never
