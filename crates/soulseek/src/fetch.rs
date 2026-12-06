@@ -135,6 +135,9 @@ fn offered_as(u: &Fetch, job: Option<&str>) -> bool {
     job.is_none_or(|job| u.job_id == job)
 }
 
+/// The most times one stop follows its entry to another fetch.
+const MOVES: usize = 8;
+
 /// How long a named copy waits for another transfer's claim on its file, and how often it asks.
 const CLAIM_WAIT: Duration = Duration::from_secs(30);
 
@@ -446,25 +449,51 @@ impl Fetch {
         Release::Last
     }
 
-    /// The entries playing through `from` play through this fetch now: it took `from`'s place (a
-    /// hand-over, an adoption), and an entry that joined `from` still owns its stop and its bytes.
-    fn inherit_entries(&self, from: &Fetch) {
-        let mut entries = from.plays().into_iter();
-        if self.play.get().is_none()
-            && let Some(owner) = entries.next()
-        {
-            let _ = self.play.set(owner);
+    /// Entries of `from` play through this fetch now: it took `from`'s place (a hand-over, an
+    /// adoption), and an entry that joined `from` still owns its stop and its bytes. With `only`,
+    /// that entry alone moves while others still play `from` (a choice is one entry's); `from`
+    /// then keeps the rest. Answers whether `from` still has entries.
+    ///
+    /// Both memberships change under both locks, so an entry is always in exactly one of the two
+    /// and the last entry's close is decided with the move: a stop never finds an entry neither
+    /// fetch counts, and `from` takes no entry once it has none.
+    fn take_entries(&self, from: &Fetch, only: Option<&str>) -> bool {
+        // Locked in address order, so two moves in opposite directions cannot wait on each other.
+        let (first, second) = if std::ptr::from_ref(from) < std::ptr::from_ref(self) {
+            (&from.crowd, &self.crowd)
+        } else {
+            (&self.crowd, &from.crowd)
+        };
+        let (Ok(a), Ok(b)) = (first.lock(), second.lock()) else {
+            return false;
+        };
+        let (mut from_crowd, mut to_crowd) = if std::ptr::from_ref(from) < std::ptr::from_ref(self) {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let owner = from.play.get().map(String::as_str);
+        let entries = from_crowd.entries(owner);
+        let moving: Vec<String> = match only.filter(|p| entries.iter().any(|e| e != p)) {
+            Some(p) => vec![p.to_owned()],
+            None => entries.clone(),
+        };
+        for entry in &moving {
+            if self.play.get().is_none() {
+                let _ = self.play.set(entry.clone());
+            } else if !to_crowd.counts(self.play.get().map(String::as_str), entry) {
+                to_crowd.left.retain(|p| p != entry);
+                to_crowd.joined.push(entry.clone());
+            }
+            if from_crowd.counts(owner, entry) {
+                from_crowd.left.push(entry.clone());
+            }
         }
-        for entry in entries {
-            self.join_play(&entry);
+        let remaining = entries.iter().any(|e| !moving.contains(e));
+        if !remaining && !moving.is_empty() {
+            from_crowd.closed = true;
         }
-    }
-
-    /// One entry plays through this fetch: it owns it when it has no owner yet.
-    fn take_entry(&self, play: &str) {
-        if self.play.set(play.to_owned()).is_err() {
-            self.join_play(play);
-        }
+        remaining
     }
 
     /// Every entry playing through this fetch.
@@ -755,10 +784,19 @@ impl Fetcher {
         let Some(play) = play.filter(|p| !p.is_empty()) else {
             return self.stop_streaming(track, profile);
         };
-        if let Some(f) = self.by_play(&key, play)
-            && matches!(f.release_play(play), Release::Last)
-        {
-            self.stop_fetch(&key, &f);
+        // An entry's transfer can change hands between the lookup and the release (an adoption or
+        // a hand-over moves its membership): the release then finds it absent and looks again,
+        // so the stop reaches the fetch that carries the entry now. Each retry follows a move
+        // that happened, and an entry moves a handful of times, never without end.
+        for _ in 0..MOVES {
+            let Some(f) = self.by_play(&key, play) else {
+                return;
+            };
+            match f.release_play(play) {
+                Release::Last => return self.stop_fetch(&key, &f),
+                Release::Left => return,
+                Release::Absent => {}
+            }
         }
     }
 
@@ -1386,11 +1424,12 @@ impl Fetcher {
             upgrades.retain(|_, other| !Arc::ptr_eq(other, &u));
             let old = live.insert(key, u.clone());
             // A choice is one entry's: entries still playing the old copy keep it (it moves to the
-            // side list for them), and only the choosing entry follows to the better one.
-            let others = old.as_ref().is_some_and(|o| {
-                play.filter(|p| !p.is_empty())
-                    .is_some_and(|p| o.plays().iter().any(|e| e != p))
-            });
+            // side list for them), and only the choosing entry follows to the better one. The
+            // entries move before the lock is let go, so a Stop never finds neither fetch its own.
+            let others = old
+                .as_ref()
+                .filter(|o| !Arc::ptr_eq(o, &u))
+                .is_some_and(|o| u.take_entries(o, play.filter(|p| !p.is_empty())));
             if let Some(old) = old.as_ref().filter(|_| !others) {
                 for other in live.values_mut().filter(|other| Arc::ptr_eq(other, old)) {
                     *other = u.clone();
@@ -1405,15 +1444,6 @@ impl Fetcher {
         u.raced.store(true, Ordering::Relaxed);
         want(&u, |w| w.streaming = true);
         let old = old.filter(|o| !Arc::ptr_eq(o, &u));
-        if let Some(old) = &old {
-            match play.filter(|p| !p.is_empty()) {
-                Some(p) if others => {
-                    u.take_entry(p);
-                    old.release_play(p);
-                }
-                _ => u.inherit_entries(old),
-            }
-        }
         // The player follows this job from now on: its events name the one it replaces, which
         // the player was following, so none of them is taken for another fetch's.
         if let Some(old) = &old {
@@ -2517,7 +2547,7 @@ impl Fetcher {
     /// so the player follows it. `f` ends (`why`, for Activity).
     fn hand_over(&self, f: &Fetch, u: &Arc<Fetch>, why: &str) {
         // The entries move before `u` is published, so a Stop never finds neither fetch its own.
-        u.inherit_entries(f);
+        u.take_entries(f, None);
         if let (Ok(mut live), Ok(mut upgrades)) = (self.live.lock(), self.upgrades.lock()) {
             upgrades.retain(|_, other| !Arc::ptr_eq(other, u));
             for l in live.values_mut().filter(|l| std::ptr::eq(Arc::as_ptr(l), f)) {
