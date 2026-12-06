@@ -626,7 +626,7 @@ impl Fetcher {
         self.live(key).filter(|f| f.has_play(play)).or_else(|| {
             let side = self.side.lock().ok()?;
             side.iter()
-                .find(|f| self::key(f) == *key && f.has_play(play) && !f.now().ended())
+                .find(|f| self::key(f) == *key && f.has_play(play) && (!f.now().ended() || f.waited_on()))
                 .cloned()
         })
     }
@@ -789,11 +789,14 @@ impl Fetcher {
 
     /// Every fetch in both maps.
     fn all(&self) -> Vec<Arc<Fetch>> {
-        [&self.live, &self.upgrades]
+        let mut all: Vec<Arc<Fetch>> = [&self.live, &self.upgrades]
             .iter()
             .filter_map(|m| m.lock().ok().map(|m| m.values().cloned().collect::<Vec<_>>()))
             .flatten()
-            .collect()
+            .collect();
+        // Fetches beside the player's (a displaced entry's, a save's) are as running as any.
+        all.extend(self.side.lock().map(|s| s.clone()).unwrap_or_default());
+        all
     }
 
     fn forget(&self, f: &Arc<Fetch>) {
@@ -801,6 +804,9 @@ impl Fetcher {
             if let Ok(mut m) = map.lock() {
                 m.retain(|_, other| !Arc::ptr_eq(other, f));
             }
+        }
+        if let Ok(mut side) = self.side.lock() {
+            side.retain(|other| !Arc::ptr_eq(other, f));
         }
     }
 
@@ -890,7 +896,7 @@ impl Fetcher {
             // entry still reading the fetch keeps it, beside the new one (`side`); only an
             // unread one is let go.
             Some(f) if !same_recording(&f, &track) || !same_entry(&f, evidence.as_ref(), play.as_deref()) => {
-                if f.waited_on() && f.play.get().is_some() && same_recording(&f, &track) {
+                if f.waited_on() && f.play.get().is_some() {
                     self.displace(&key, &f);
                 } else {
                     self.let_go(&key, &f);
@@ -1021,7 +1027,7 @@ impl Fetcher {
             live.retain(|k, other| k != key || !Arc::ptr_eq(other, f));
         }
         if let Ok(mut side) = self.side.lock() {
-            side.retain(|other| !other.now().ended());
+            side.retain(|other| !other.now().ended() || other.waited_on());
             side.push(f.clone());
         }
     }
@@ -1207,7 +1213,7 @@ impl Fetcher {
         let key: Key = (track.clone(), profile.clone());
         let base = self.checked(&key, play)?;
         base.clone()
-            .filter(|f| holds(f, copy))
+            .filter(|f| holds(f, copy) && offered_as(f, job))
             .or_else(|| {
                 self.upgrade_of(&key, copy)
                     .filter(|u| base.as_ref().is_none_or(|b| beside_of(u, b)))
@@ -1807,7 +1813,15 @@ impl Fetcher {
             Slot::Live => &self.live,
             Slot::Upgrade => &self.upgrades,
         };
-        if let Ok(mut m) = map.lock() {
+        // A save that finds the player's offer in the upgrade slot runs beside it: replacing the
+        // offer would withdraw a copy the player was lined up to switch to.
+        let offered = slot == Slot::Upgrade && purpose == Purpose::Save && running(map, &key(&f)).is_some();
+        if offered {
+            if let Ok(mut side) = self.side.lock() {
+                side.retain(|other| !other.now().ended() || other.waited_on());
+                side.push(f.clone());
+            }
+        } else if let Ok(mut m) = map.lock() {
             m.insert(key(&f), f.clone());
         }
         f
@@ -2727,7 +2741,7 @@ impl Fetcher {
         self.upgrade_of(&key, copy).is_some_and(|u| u.job_id == job)
             || play
                 .and_then(|p| self.by_play(&key, p))
-                .is_some_and(|f| holds(&f, copy))
+                .is_some_and(|f| holds(&f, copy) && f.job_id == job)
     }
 
     /// The copy the waiting play `play` listed as a choice (Ask) that `pick` names, and whether
@@ -2777,11 +2791,9 @@ impl Fetcher {
     /// The listener said a copy isn't the song ("Right song? No", ADR-0016): it leaves the cache
     /// and the song's live fetch lets go of it, so the player's next opening takes the next copy.
     pub async fn refused(&self, track: &Track, copy: &SourceRef) -> Result<()> {
-        let side = self.side.lock().map(|s| s.clone()).unwrap_or_default();
         for f in self
             .all()
             .iter()
-            .chain(&side)
             .filter(|f| same_recording(f, track) && holds_exactly(f, copy))
         {
             self.replace(f);
@@ -2795,11 +2807,9 @@ impl Fetcher {
     /// song's, release's or recording's fetch holds is theirs, whatever this song's evidence
     /// says, and stays until its last reader is done.
     async fn drop_from_cache(&self, track: &Track, copy: &SourceRef) -> Result<()> {
-        let side = self.side.lock().map(|s| s.clone()).unwrap_or_default();
         for f in self
             .all()
             .iter()
-            .chain(&side)
             .filter(|f| same_recording(f, track) && holds_exactly(f, copy))
         {
             f.release_file();
@@ -2998,6 +3008,13 @@ impl Fetcher {
             drop(claim);
             match got {
                 Ok(path) => return Ok(path),
+                // A save's named copy is the only copy it may keep: when that one can't be had,
+                // the save fails rather than fetching a substitute.
+                Err(Ok(
+                    Skip::Busy(reason) | Skip::Stalled(reason) | Skip::Unavailable(reason) | Skip::Slow(reason),
+                )) if f.purpose == Purpose::Save && pick.is_some() => {
+                    return Err(Stop::Failed(reason));
+                }
                 Err(Ok(Skip::Busy(reason))) => {
                     tracing::info!(peer = %next.user, reason, "a copy another entry is playing is passed over");
                 }
@@ -3131,7 +3148,12 @@ impl Fetcher {
         stop: &mut watch::Receiver<bool>,
     ) -> Result<Source, Stop> {
         if let Some(pick) = pick.filter(|p| !tried.contains(p)) {
-            let independently_matched = self.sources.get(&f.track, pick);
+            // A named size is part of the copy: a listing of another size at that path is another
+            // upload's.
+            let independently_matched = self
+                .sources
+                .get(&f.track, pick)
+                .filter(|s| pick.size == 0 || s.size == pick.size);
             if let Some(source) = independently_matched.as_ref() {
                 self.cache
                     .certify(&f.track, &source.source_ref())
