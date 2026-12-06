@@ -88,11 +88,12 @@ fn seconds(s: &str) -> Option<f64> {
 
 /// The entry that is the song: its title the song's, once a track number is dropped ("01.
 /// The Flowers Smell Like You"), and its length within `slack_s` of the song's. `None` when no
-/// entry, or more than one, names it so.
-pub fn song_in(list: &[Chapter], wanted: &Wanted, slack_s: u32) -> Option<(u32, u32)> {
+/// entry, or more than one, names it so. `parent` is the upload the list is of: its performance
+/// context (studio or live) decides for every chapter.
+pub fn song_in(list: &[Chapter], wanted: &Wanted, slack_s: u32, parent: &matching::Candidate) -> Option<(u32, u32)> {
     let mut hits = list.iter().filter(|c| {
         let length = (c.end_time - c.start_time).round() as u32;
-        matching::title_matches(wanted, &numbered_off(&c.title)) && wanted.length_agrees(length, slack_s)
+        matching::chapter_matches(wanted, &numbered_off(&c.title), parent) && wanted.length_agrees(length, slack_s)
     });
     let hit = hits.next()?;
     if hits.next().is_some() {
@@ -239,7 +240,11 @@ mod tests {
     use super::*;
 
     fn song(title: &str, duration: u32) -> Wanted {
-        Wanted::of(&Track {
+        Wanted::of(&track_of(title, duration))
+    }
+
+    fn track_of(title: &str, duration: u32) -> Track {
+        Track {
             id: TrackId("t".into()),
             title: title.into(),
             artist_id: ArtistId("a".into()),
@@ -253,7 +258,7 @@ mod tests {
             tags: vec![],
             saved: false,
             file: None,
-        })
+        }
     }
 
     /// Mabisyo's "What Are We?" as one upload (2026-11-05): its chapters, and the same track list
@@ -278,21 +283,68 @@ mod tests {
         01. The Flowers Smell Like You 00:00\n02. Don't Look At Me Like That 04:54\n03. I Can't Lie To You 10:10\n\
         Instagram: https://example.invalid/me\n";
 
+    /// The upload a track list belongs to, as `search::candidate` reads it.
+    fn upload(title: &str, live: bool) -> matching::Candidate {
+        matching::Candidate {
+            title: title.into(),
+            live,
+            ..matching::Candidate::default()
+        }
+    }
+
+    fn album() -> matching::Candidate {
+        upload("Mabisyo - What Are We?", false)
+    }
+
+    /// A live album's chapters are bare song titles: the parent upload says it is a performance,
+    /// so they are the live album's songs and never the studio song of the same name.
+    #[test]
+    fn a_live_albums_chapters_belong_to_a_live_song_and_not_a_studio_one() {
+        let list = track_list(&chapters(), "", 2431.0);
+        let live = upload("Mabisyo - What Are We? (Live at the Basement)", false);
+        let studio_song = song("The Flowers Smell Like You", 293);
+        assert_eq!(song_in(&list, &studio_song, 5, &live), None);
+        let live_album_song = Wanted::of(&Track {
+            album: "What Are We? (Live at the Basement)".into(),
+            ..track_of("The Flowers Smell Like You", 293)
+        });
+        assert_eq!(song_in(&list, &live_album_song, 5, &live), Some((0, 294_000)));
+        assert_eq!(song_in(&list, &live_album_song, 5, &album()), None);
+        let streamed = upload("Mabisyo - What Are We?", true);
+        assert_eq!(song_in(&list, &studio_song, 5, &streamed), None);
+    }
+
+    /// Other version words of the parent upload (an instrumental or acoustic album) carry to its
+    /// chapters too, not only a live tag.
+    #[test]
+    fn an_instrumental_albums_chapters_are_not_the_vocal_song() {
+        let list = track_list(&chapters(), "", 2431.0);
+        let instrumental = upload("Mabisyo - What Are We? (Instrumental Album)", false);
+        assert_eq!(
+            song_in(&list, &song("The Flowers Smell Like You", 293), 5, &instrumental),
+            None
+        );
+        assert!(song_in(&list, &song("The Flowers Smell Like You", 293), 5, &album()).is_some());
+    }
+
     #[test]
     fn a_song_is_found_in_the_albums_chapters_at_its_length() {
         let list = track_list(&chapters(), "", 2431.0);
         assert_eq!(
-            song_in(&list, &song("The Flowers Smell Like You", 293), 5),
+            song_in(&list, &song("The Flowers Smell Like You", 293), 5, &album()),
             Some((0, 294_000))
         );
         assert_eq!(
-            song_in(&list, &song("I Can't Lie To You", 330), 5),
+            song_in(&list, &song("I Can't Lie To You", 330), 5, &album()),
             Some((610_000, 942_000))
         );
         // The length must agree, as for any upload.
-        assert_eq!(song_in(&list, &song("The Flowers Smell Like You", 240), 5), None);
+        assert_eq!(
+            song_in(&list, &song("The Flowers Smell Like You", 240), 5, &album()),
+            None
+        );
         // A song the album doesn't list: no copy.
-        assert_eq!(song_in(&list, &song("Another Song", 294), 5), None);
+        assert_eq!(song_in(&list, &song("Another Song", 294), 5, &album()), None);
     }
 
     #[test]
@@ -302,7 +354,7 @@ mod tests {
         assert_eq!(list[1].title, "02. Don't Look At Me Like That");
         assert_eq!((list[1].start_time, list[1].end_time), (294.0, 610.0));
         assert_eq!(
-            song_in(&list, &song("Don't Look At Me Like That", 316), 5),
+            song_in(&list, &song("Don't Look At Me Like That", 316), 5, &album()),
             Some((294_000, 610_000))
         );
         // No track list at all: no copy.

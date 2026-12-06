@@ -118,6 +118,18 @@ pub fn loose_title(s: &str) -> String {
     loosen(&drop_version_tags(s))
 }
 
+/// Confirmed whole-credit aliases, not individual credited artists. MusicBrainz lists both
+/// credits for the same artist: https://musicbrainz.org/artist/debabff3-2559-46e5-862d-ef2a906d7010/aliases
+pub fn artist_aliases(artist: &str) -> &'static [&'static str] {
+    const HALL_AND_OATES: &[&str] = &["Hall & Oates", "Daryl Hall & John Oates"];
+    let credit = normalize(artist);
+    if HALL_AND_OATES.iter().any(|name| normalize(name) == credit) {
+        HALL_AND_OATES
+    } else {
+        &[]
+    }
+}
+
 /// `loose_title` for artists: featured artists dropped, and a leading "the".
 pub fn loose_artist(s: &str) -> String {
     let n = loosen(&drop_version_tags(s));
@@ -223,6 +235,22 @@ fn hash(parts: &[&str]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirmed_whole_credit_aliases_do_not_expand_individual_artists() {
+        // MusicBrainz's artist alias list identifies both credits as the same duo.
+        assert_eq!(
+            artist_aliases("Hall & Oates"),
+            &["Hall & Oates", "Daryl Hall & John Oates"]
+        );
+        assert_eq!(
+            artist_aliases("Daryl Hall & John Oates"),
+            artist_aliases("Hall & Oates")
+        );
+        assert!(artist_aliases("Daryl Hall").is_empty());
+        assert!(artist_aliases("Hall & Oates Tribute").is_empty());
+        assert!(artist_aliases("Hall & Oates feat. Guest").is_empty());
+    }
 
     #[test]
     fn same_song_same_id_across_sources() {

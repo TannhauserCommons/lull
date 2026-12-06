@@ -1,6 +1,6 @@
 //! Is this Soulseek file the song that was asked for? Artist and title are compared loosely,
 //! with the normalization catalog merging uses (`ids::loose_*`: feat., version, remaster, edit
-//! and live tags dropped), a file named as another version refused (`lull_core::versions`), a little spelling slack, and the length when the file reports one
+//! and live tags dropped), a file named as another version refused (`lull_core::versions`), a little spelling slack, and the length when both sides report one
 //! (ADR-0008, docs/context/soulseek.md#matching).
 
 use lull_core::ids::{loose_artist, loose_title};
@@ -32,7 +32,10 @@ const OTHER_RECORDING: &[&str] = &[
 /// What is asked for: a catalog track, a queue item.
 pub struct Wanted {
     artist: String,
+    aliases: Vec<String>,
     title: String,
+    raw_title: String,
+    album: String,
     /// The song's own artist, title and album words, so a live album's songs and "Live Forever"
     /// may have live files (`versions`).
     words: Vec<String>,
@@ -43,7 +46,13 @@ impl Wanted {
     pub fn of(track: &Track) -> Self {
         Wanted {
             artist: loose_artist(&track.artist),
+            aliases: lull_core::ids::artist_aliases(&track.artist)
+                .iter()
+                .map(|a| loose_artist(a))
+                .collect(),
             title: loose_title(&track.title),
+            raw_title: track.title.clone(),
+            album: track.album.clone(),
             words: versions::song_words(&[&track.artist, &track.title, &track.album]),
             duration: track.duration.filter(|d| *d > 0),
         }
@@ -53,7 +62,13 @@ impl Wanted {
     pub fn album(artist: &str, title: &str) -> Self {
         Wanted {
             artist: loose_artist(artist),
+            aliases: lull_core::ids::artist_aliases(artist)
+                .iter()
+                .map(|a| loose_artist(a))
+                .collect(),
             title: loose_title(title),
+            raw_title: title.to_owned(),
+            album: String::new(),
             words: Vec::new(),
             duration: None,
         }
@@ -83,6 +98,21 @@ impl Wanted {
         )
     }
 
+    /// The alternate whole-credit spelling, when a confirmed alias exists.
+    pub fn alias_query(track: &Track) -> Option<String> {
+        let credit = loose_artist(&track.artist);
+        lull_core::ids::artist_aliases(&track.artist)
+            .iter()
+            .find(|name| loose_artist(name) != credit)
+            .map(|name| {
+                format!(
+                    "{} {}",
+                    lull_core::ids::normalize_artist(name),
+                    lull_core::ids::normalize(&track.title)
+                )
+            })
+    }
+
     /// The looser second search, for when the first finds nothing: the title without its tags
     /// and the artist's longest word (peers spell names differently: "Beyonce", "Sigur Ros").
     pub fn looser_query(&self, first: &str) -> Option<String> {
@@ -102,10 +132,34 @@ impl Wanted {
 
     /// `matches`, for a file its path names as `artist` and `title`.
     pub fn matches_named(&self, artist: &str, title: &str, length: Option<u32>, path: &str) -> bool {
+        self.matches_exact(artist, title, path) && self.length_matches(length)
+    }
+
+    /// A file a search listed for this very recording (held under its id): the id already vouches
+    /// for its names, and it may report no length. A length that is there must agree, and it must
+    /// read as no other version of the song (the id drops version tags, so a live or remixed file
+    /// can share it).
+    pub fn matches_listed(&self, title: &str, length: Option<u32>, path: &str) -> bool {
+        !self.length_disagrees(length) && !self.another_version(title, path)
+    }
+
+    /// Whether a reported length is known on both sides and apart: another edit.
+    pub fn length_disagrees(&self, length: Option<u32>) -> bool {
+        matches!(
+            (self.duration, length.filter(|value| *value > 0)),
+            (Some(wanted), Some(found)) if wanted.abs_diff(found) > LENGTH_SLACK_S
+        )
+    }
+
+    fn matches_exact(&self, artist: &str, title: &str, path: &str) -> bool {
         self.title_matches(&loose_title(title))
             && self.artist_matches(artist, path)
-            && self.length_matches(length)
-            && !versions::is_another_version(title, false, &self.words)
+            && !self.another_version(title, path)
+    }
+
+    fn another_version(&self, title: &str, path: &str) -> bool {
+        versions::is_another_version(title, false, &self.words)
+            || versions::live_mismatch_in(&[title, without_extension(path)], false, &self.raw_title, &self.album)
     }
 
     fn title_matches(&self, title: &str) -> bool {
@@ -122,7 +176,7 @@ impl Wanted {
             return true;
         }
         let whole = loose_artist(artist);
-        if whole == self.artist || close(&whole, &self.artist) {
+        if whole == self.artist || self.aliases.contains(&whole) || close(&whole, &self.artist) {
             return true;
         }
         if credits(artist).any(|a| a == self.artist) {
@@ -131,11 +185,24 @@ impl Wanted {
         self.artist.chars().count() >= 4 && contains_words(&loose_artist(path), &self.artist)
     }
 
+    /// A length that is known on both sides must agree. A file without one is not the song of a
+    /// known length (it could be another edit), and any file may be the song when its length is
+    /// not known: names decide, as the search does for a song it holds no length of.
     fn length_matches(&self, found: Option<u32>) -> bool {
         match (self.duration, found.filter(|d| *d > 0)) {
             (Some(want), Some(got)) => want.abs_diff(got) <= LENGTH_SLACK_S,
-            _ => true,
+            (Some(_), None) => false,
+            (None, _) => true,
         }
+    }
+}
+
+/// A file's path without its audio extension: "Song Live at Wembley.flac" names the venue
+/// Wembley, not "wembley flac", and "Live in the Moment.flac" is still the song's own title.
+fn without_extension(path: &str) -> &str {
+    match path.rsplit_once('.') {
+        Some((stem, ext)) if (1..=5).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric()) => stem,
+        _ => path,
     }
 }
 
@@ -231,9 +298,55 @@ mod tests {
             );
         }
         assert!(
-            w.matches(&track("Beyonce", "Don't Stop the Paper Moon", None), None, "x"),
-            "no length: names decide"
+            !w.matches(&track("Beyonce", "Don't Stop the Paper Moon", None), None, "x"),
+            "a file without a length is not the song of a known length"
         );
+    }
+
+    #[test]
+    fn confirmed_duo_alias_matches_and_supplies_one_bounded_query() {
+        let track = track("Daryl Hall & John Oates", "I Can't Go for That (No Can Do)", Some(309));
+        let wanted = Wanted::of(&track);
+        assert!(wanted.matches_named("Hall & Oates", "I Can't Go for That (No Can Do)", Some(309), ""));
+        assert!(!wanted.matches_named("Daryl Hall", "I Can't Go for That (No Can Do)", Some(309), ""));
+        assert_eq!(
+            Wanted::alias_query(&track).as_deref(),
+            Some("hall oates i can t go for that no can do")
+        );
+    }
+
+    #[test]
+    fn a_missing_or_zero_file_length_is_no_match_for_a_known_length_but_a_song_of_no_length_matches_by_name() {
+        let w = Wanted::of(&track(
+            "Daryl Hall & John Oates",
+            "I Can't Go for That (No Can Do)",
+            Some(309),
+        ));
+        assert!(!w.matches_named("Hall & Oates", "I Can't Go for That (No Can Do)", None, ""));
+        assert!(!w.matches_named("Hall & Oates", "I Can't Go for That (No Can Do)", Some(0), ""));
+        let unknown = Wanted::of(&track(
+            "Daryl Hall & John Oates",
+            "I Can't Go for That (No Can Do)",
+            None,
+        ));
+        // Refusing here would leave every song whose length lull doesn't know with no source.
+        assert!(unknown.matches_named("Hall & Oates", "I Can't Go for That (No Can Do)", Some(309), ""));
+        assert!(unknown.matches_named("Hall & Oates", "I Can't Go for That (No Can Do)", None, ""));
+    }
+
+    /// A row's listed file may report no length, but one that is reported must still agree.
+    #[test]
+    fn a_listed_file_may_lack_a_length_but_not_disagree() {
+        let w = Wanted::of(&track(
+            "Daryl Hall & John Oates",
+            "I Can't Go for That (No Can Do)",
+            Some(309),
+        ));
+        let named = |length| w.matches_listed("I Can't Go for That (No Can Do)", length, "");
+        assert!(named(None));
+        assert!(named(Some(0)));
+        assert!(named(Some(307)));
+        assert!(!named(Some(228)), "another edit");
     }
 
     #[test]
@@ -293,6 +406,38 @@ mod tests {
             let w = Wanted::of(&with_album(track(artist, title, Some(190)), album));
             assert!(w.matches(&track(artist, title, None), Some(190), "x"), "{title}");
         }
+    }
+
+    /// The audio extension is not part of what a path says: a literal "Live" title stays a title
+    /// and a venue is the place named, never "<place> flac".
+    #[test]
+    fn a_files_extension_is_not_read_as_a_live_marker_or_a_venue() {
+        let moment = Wanted::of(&track("Ride", "Live in the Moment", Some(200)));
+        assert!(moment.matches_named(
+            "Ride",
+            "Live in the Moment",
+            Some(200),
+            "Ride - Live in the Moment.flac"
+        ));
+        let wembley = Wanted::of(&with_album(
+            track("Queen", "Tie Your Mother Down", Some(230)),
+            "Live at Wembley",
+        ));
+        assert!(wembley.matches_named(
+            "Queen",
+            "Tie Your Mother Down",
+            Some(230),
+            "Queen/Live at Wembley/Tie Your Mother Down.flac"
+        ));
+        assert!(
+            !wembley.matches_named(
+                "Queen",
+                "Tie Your Mother Down",
+                Some(230),
+                "Queen/Live at Hammersmith/Tie Your Mother Down.flac"
+            ),
+            "another venue is another performance"
+        );
     }
 
     #[test]

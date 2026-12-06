@@ -135,6 +135,11 @@ pub const MIGRATIONS: Migrations = Migrations {
     ],
 };
 
+/// Facts that must stay the same before remembered recording evidence may be reused.
+pub fn recording_key(track: &Track) -> String {
+    serde_json::json!([track.artist, track.title, track.album, track.duration]).to_string()
+}
+
 /// A miss is looked up again after this long (seconds): the catalog gains songs.
 pub const RESOLVE_AGAIN_S: i64 = 86_400;
 

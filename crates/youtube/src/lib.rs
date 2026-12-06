@@ -105,6 +105,12 @@ pub const MIGRATIONS: Migrations = Migrations {
         ALTER TABLE youtube_matches ADD COLUMN section_from INTEGER;
         ALTER TABLE youtube_matches ADD COLUMN section_to INTEGER;
     "#,
+        r#"
+        -- A remembered match is for one recording (catalog::recording_key): another length under
+        -- the same id is matched again. Rows without a key are never read; they are a cache.
+        ALTER TABLE youtube_matches ADD COLUMN recording_key TEXT;
+        DELETE FROM youtube_matches;
+    "#,
     ],
 };
 

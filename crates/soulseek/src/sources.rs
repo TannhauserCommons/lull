@@ -176,6 +176,13 @@ struct Held {
     seen: Instant,
 }
 
+/// Whether a file held under the song's own id can be this recording: its reported length, when
+/// it has one, agrees, and its names read as no other version.
+fn is_this_recording(wanted: &Wanted, s: &Source) -> bool {
+    let title = files::song(&s.path).map(|f| f.title).unwrap_or_default();
+    wanted.matches_listed(&title, s.length, &s.path)
+}
+
 /// A title as `matching` compares titles, spacing aside.
 fn title_key(title: &str) -> String {
     loose_title(title).split(' ').collect()
@@ -228,9 +235,12 @@ impl Sources {
         };
         let wrong = map.wrong.get(&track.id);
         let is_wrong = |s: &Source| wrong.is_some_and(|w| w.contains(&(s.user.clone(), s.path.clone())));
-        let mut pool: Vec<Source> = map.held.get(&track.id).map(|h| h.sources.clone()).unwrap_or_default();
-        pool.retain(|s| !is_wrong(s));
         let wanted = Wanted::of(track);
+        // A file held under the song's own id is the item a search listed for it: it may report no
+        // length, but another edit sharing the id (a length that disagrees, a live or remixed
+        // file) is not it.
+        let mut pool: Vec<Source> = map.held.get(&track.id).map(|h| h.sources.clone()).unwrap_or_default();
+        pool.retain(|s| !is_wrong(s) && is_this_recording(&wanted, s));
         // In one order, so ties in the profile's order don't shuffle between asks.
         let mut ids: Vec<&TrackId> = map
             .titled
@@ -249,6 +259,23 @@ impl Sources {
             }
         }
         pool
+    }
+
+    /// Why no copy of the track can play when the pool is empty, in the words the picker and the
+    /// player's error share: peers whose files were found but not confirmed as this recording,
+    /// or no peer at all.
+    pub fn nothing_to_play(&self, track: &Track) -> &'static str {
+        let held_here = self.inner.read().is_ok_and(|m| {
+            let titled = m.titled.get(&title_key(&track.title)).into_iter().flatten();
+            std::iter::once(&track.id)
+                .chain(titled)
+                .any(|id| m.held.get(id).is_some_and(|h| !h.sources.is_empty()))
+        });
+        if held_here {
+            "peers share files for this song, but none could be confirmed as this recording"
+        } else {
+            "no Soulseek peer shares this song right now"
+        }
     }
 
     /// A search for the song itself has run lately (`resolve`), not only searches that came
@@ -485,6 +512,118 @@ pub(crate) mod tests {
 
     fn users(ranked: &[Ranked]) -> Vec<&str> {
         ranked.iter().map(|r| r.peer.as_str()).collect()
+    }
+
+    /// A peer's file as the search listed it for a song: its path and the length it reported.
+    fn listed(user: &str, path: &str, length: Option<u32>) -> Source {
+        let mut source = copy(user, "flac", 0, 1.0, true, 0).source;
+        source.path = path.into();
+        source.length = length;
+        source
+    }
+
+    fn private_eyes(duration: Option<u32>) -> Track {
+        use lull_core::ids::{AlbumId, ArtistId};
+        Track {
+            id: TrackId::of(
+                "Daryl Hall & John Oates",
+                "Private Eyes",
+                "I Can't Go for That (No Can Do)",
+            ),
+            title: "I Can't Go for That (No Can Do)".into(),
+            artist_id: ArtistId::of("Daryl Hall & John Oates"),
+            artist: "Daryl Hall & John Oates".into(),
+            album_id: AlbumId::of("Daryl Hall & John Oates", "Private Eyes"),
+            album: "Private Eyes".into(),
+            year: Some(1981),
+            no: Some(3),
+            disc: None,
+            duration,
+            tags: Vec::new(),
+            saved: false,
+            file: None,
+        }
+    }
+
+    /// The captain's rule: a gate must not cost a real source. A file the search listed under the
+    /// song's own id stays a source without a reported length; what leaves is the file of another
+    /// edit that shares the id (a length that disagrees, a live or remixed take).
+    #[tokio::test]
+    async fn files_under_the_songs_own_id_keep_their_place_unless_they_are_another_edit() -> lull_core::Result<()> {
+        let db = lull_core::db::Db::memory()?;
+        db.migrate(&crate::MIGRATIONS)?;
+        let sources = Sources::new(Peers::load(db).await?, vec!["flac".into()]);
+        let track = private_eyes(Some(309));
+        let dir = "Daryl Hall & John Oates\\Private Eyes\\03 - I Can't Go for That (No Can Do)";
+        let files = vec![
+            listed("no-length", &format!("{dir}.flac"), None),
+            listed("zero-length", &format!("{dir} .flac"), Some(0)),
+            listed("same-length", &format!("{dir}.mp3"), Some(308)),
+            listed("radio-edit", &format!("{dir}.ogg"), Some(228)),
+            listed("live", &format!("{dir} (Live at the Troubadour).flac"), Some(309)),
+        ];
+        sources.add(HashMap::from([(track.id.clone(), files)]));
+        let mut offered: Vec<String> = sources.pool(&track).into_iter().map(|s| s.user).collect();
+        offered.sort();
+        assert_eq!(offered, ["no-length", "same-length", "zero-length"]);
+        Ok(())
+    }
+
+    /// A file found under another folder's id is the song only by a length that agrees; when the
+    /// song's length isn't known, names decide as they always did.
+    #[tokio::test]
+    async fn a_file_from_another_folder_needs_a_length_when_the_songs_is_known() -> lull_core::Result<()> {
+        let db = lull_core::db::Db::memory()?;
+        db.migrate(&crate::MIGRATIONS)?;
+        let sources = Sources::new(Peers::load(db).await?, vec!["flac".into()]);
+        let known = private_eyes(Some(309));
+        let compilation = TrackId::of(
+            "Daryl Hall & John Oates",
+            "Greatest Hits",
+            "I Can't Go for That (No Can Do)",
+        );
+        let dir = "Daryl Hall & John Oates\\Greatest Hits\\05 - I Can't Go for That (No Can Do)";
+        sources.add(HashMap::from([(
+            compilation,
+            vec![
+                listed("no-length", &format!("{dir}.flac"), None),
+                listed("right-length", &format!("{dir}.mp3"), Some(309)),
+                listed("other-edit", &format!("{dir}.ogg"), Some(228)),
+            ],
+        )]));
+        let users = |track: &Track| {
+            let mut users: Vec<String> = sources.pool(track).into_iter().map(|s| s.user).collect();
+            users.sort();
+            users
+        };
+        assert_eq!(users(&known), ["right-length"]);
+        assert_eq!(users(&private_eyes(None)), ["no-length", "other-edit", "right-length"]);
+        Ok(())
+    }
+
+    /// Files that were found but refused are said apart from no peer sharing the song at all.
+    #[tokio::test]
+    async fn nothing_to_play_tells_refused_files_apart_from_no_peer() -> lull_core::Result<()> {
+        let db = lull_core::db::Db::memory()?;
+        db.migrate(&crate::MIGRATIONS)?;
+        let sources = Sources::new(Peers::load(db).await?, vec!["flac".into()]);
+        let track = private_eyes(Some(309));
+        assert_eq!(
+            sources.nothing_to_play(&track),
+            "no Soulseek peer shares this song right now"
+        );
+        let path =
+            "Daryl Hall & John Oates\\Private Eyes\\03 - I Can't Go for That (No Can Do) (Live at the Troubadour).flac";
+        sources.add(HashMap::from([(
+            track.id.clone(),
+            vec![listed("live", path, Some(309))],
+        )]));
+        assert!(sources.pool(&track).is_empty());
+        assert_eq!(
+            sources.nothing_to_play(&track),
+            "peers share files for this song, but none could be confirmed as this recording"
+        );
+        Ok(())
     }
 
     #[test]

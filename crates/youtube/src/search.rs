@@ -59,7 +59,7 @@ pub async fn available(svc: &Service, track: &Track, strictness: Match) -> Resul
     if let Some(m) = known {
         return Ok(m.is_some());
     }
-    let key = track.id.as_str().to_owned();
+    let key = format!("{}|{}", track.id.as_str(), recording_key(track));
     if let Some(found) = checked(svc, &key, strictness).await? {
         return Ok(found);
     }
@@ -131,9 +131,18 @@ async fn remember_availability(svc: &Service, key: String, strictness: Match, fo
         .map_err(|e| Problem::Other(e.to_string()))
 }
 
+/// What a remembered answer is for: the song's recording, not only its id (`catalog::recording_key`).
+fn recording_key(track: &Track) -> String {
+    lull_core::catalog::recording_key(track)
+}
+
 /// The remembered answer for the song under this strictness: `Some(None)` = nothing matched.
 pub async fn remembered(svc: &Service, track: &Track, strictness: Match) -> Result<Option<Option<Matched>>> {
-    let (id, how) = (track.id.as_str().to_owned(), strictness_key(strictness));
+    let (id, how, key) = (
+        track.id.as_str().to_owned(),
+        strictness_key(strictness),
+        recording_key(track),
+    );
     svc.ctx
         .db
         .call(move |c| {
@@ -141,8 +150,8 @@ pub async fn remembered(svc: &Service, track: &Track, strictness: Match) -> Resu
             let row: Option<Row> = c
                 .query_row(
                     "SELECT video_id, official, checked_at, section_from, section_to FROM youtube_matches
-                     WHERE track_id = ?1 AND strictness = ?2",
-                    params![id, how],
+                     WHERE track_id = ?1 AND strictness = ?2 AND recording_key = ?3",
+                    params![id, how, key],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()?;
@@ -162,7 +171,11 @@ pub async fn remembered(svc: &Service, track: &Track, strictness: Match) -> Resu
 }
 
 pub async fn remember(svc: &Service, track: &Track, strictness: Match, found: Option<&Matched>) -> Result<()> {
-    let (id, how) = (track.id.as_str().to_owned(), strictness_key(strictness));
+    let (id, how, key) = (
+        track.id.as_str().to_owned(),
+        strictness_key(strictness),
+        recording_key(track),
+    );
     let (video, official) = (found.map(|m| m.video.clone()), found.is_some_and(|m| m.official));
     let section = found.and_then(|m| m.section);
     let (from, to) = (section.map(|s| s.0), section.map(|s| s.1));
@@ -170,12 +183,12 @@ pub async fn remember(svc: &Service, track: &Track, strictness: Match, found: Op
         .db
         .call(move |c| {
             c.execute(
-                "INSERT INTO youtube_matches (track_id, strictness, video_id, official, checked_at, section_from, section_to)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                "INSERT INTO youtube_matches (track_id, strictness, video_id, official, checked_at, section_from, section_to, recording_key)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(track_id, strictness) DO UPDATE SET video_id = excluded.video_id,
                    official = excluded.official, checked_at = excluded.checked_at,
-                   section_from = excluded.section_from, section_to = excluded.section_to",
-                params![id, how, video, official, lull_core::now(), from, to],
+                   section_from = excluded.section_from, section_to = excluded.section_to, recording_key = excluded.recording_key",
+                params![id, how, video, official, lull_core::now(), from, to, key],
             )?;
             Ok(())
         })
@@ -253,7 +266,7 @@ async fn album(svc: &Service, track: &Track, wanted: &Wanted, strictness: Match)
             info.description.as_deref().unwrap_or_default(),
             info.duration.unwrap_or_default(),
         );
-        if let Some(section) = cut::song_in(&list, wanted, matching::slack_s(strictness)) {
+        if let Some(section) = cut::song_in(&list, wanted, matching::slack_s(strictness), &upload) {
             return Ok(Some(Matched {
                 official: upload.official(wanted),
                 video: info.id,

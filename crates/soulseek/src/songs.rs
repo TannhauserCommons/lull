@@ -7,7 +7,6 @@
 
 use lull_core::Result;
 use lull_core::db::Db;
-use lull_core::ids::TrackId;
 use lull_core::model::Track;
 use rusqlite::{OptionalExtension, params};
 
@@ -20,14 +19,14 @@ pub async fn available(svc: &Service, track: &Track) -> Result<Option<bool>> {
     if svc.searches.knows(track) {
         return Ok(Some(true));
     }
-    if let Some(known) = remembered(&svc.ctx.db, &track.id).await? {
+    if let Some(known) = remembered(&svc.ctx.db, track).await? {
         return Ok(Some(known));
     }
     if !svc.online() {
         return Ok(None);
     }
     let _one = svc.song_checks.lock().await;
-    if let Some(known) = remembered(&svc.ctx.db, &track.id).await? {
+    if let Some(known) = remembered(&svc.ctx.db, track).await? {
         return Ok(Some(known));
     }
     if !svc.online() {
@@ -41,18 +40,19 @@ pub async fn available(svc: &Service, track: &Track) -> Result<Option<bool>> {
         }
     };
     if let Some(shared) = shared {
-        remember(&svc.ctx.db, track.id.clone(), shared).await?;
+        remember(&svc.ctx.db, track, shared).await?;
     }
     Ok(shared)
 }
 
-async fn remembered(db: &Db, id: &TrackId) -> Result<Option<bool>> {
-    let id = id.clone();
+async fn remembered(db: &Db, track: &Track) -> Result<Option<bool>> {
+    let id = track.id.clone();
+    let key = lull_core::catalog::recording_key(track);
     let row: Option<(bool, i64)> = db
         .call(move |c| {
             Ok(c.query_row(
-                "SELECT available, checked_at FROM soulseek_songs WHERE track_id = ?1",
-                [id.as_str()],
+                "SELECT available, checked_at FROM soulseek_songs WHERE track_id = ?1 AND recording_key = ?2",
+                params![id.as_str(), key],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?)
@@ -64,16 +64,55 @@ async fn remembered(db: &Db, id: &TrackId) -> Result<Option<bool>> {
 }
 
 /// Stores an answer, and drops answers too old to be used again.
-async fn remember(db: &Db, id: TrackId, available: bool) -> Result<()> {
+async fn remember(db: &Db, track: &Track, available: bool) -> Result<()> {
+    let id = track.id.clone();
+    let key = lull_core::catalog::recording_key(track);
     db.call(move |c| {
         let now = lull_core::now();
         c.execute(
-            "INSERT INTO soulseek_songs (track_id, available, checked_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT(track_id) DO UPDATE SET available = excluded.available, checked_at = excluded.checked_at",
-            params![id.as_str(), available, now],
+            "INSERT INTO soulseek_songs (track_id, available, checked_at, recording_key) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(track_id) DO UPDATE SET available = excluded.available, checked_at = excluded.checked_at, recording_key = excluded.recording_key",
+            params![id.as_str(), available, now, key],
         )?;
         c.execute("DELETE FROM soulseek_songs WHERE checked_at < ?1", [now - FOUND_FOR_S])?;
         Ok(())
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lull_core::ids::{AlbumId, ArtistId, TrackId};
+
+    fn creep(duration: Option<u32>) -> Track {
+        Track {
+            id: TrackId("t-creep".into()),
+            title: "Creep".into(),
+            artist_id: ArtistId("ar-radiohead".into()),
+            artist: "Radiohead".into(),
+            album_id: AlbumId("al-pablo-honey".into()),
+            album: "Pablo Honey".into(),
+            year: None,
+            no: None,
+            disc: None,
+            duration,
+            tags: Vec::new(),
+            saved: false,
+            file: None,
+        }
+    }
+
+    /// An availability answer was given for one length of a song; another length under the same
+    /// id (the radio edit) is asked again instead of inheriting it.
+    #[tokio::test]
+    async fn a_remembered_answer_is_for_the_length_it_was_given_for() -> Result<()> {
+        let db = Db::memory()?;
+        db.migrate(&crate::MIGRATIONS)?;
+        remember(&db, &creep(Some(238)), true).await?;
+        assert_eq!(remembered(&db, &creep(Some(238))).await?, Some(true));
+        assert_eq!(remembered(&db, &creep(Some(257))).await?, None);
+        assert_eq!(remembered(&db, &creep(None)).await?, None);
+        Ok(())
+    }
 }

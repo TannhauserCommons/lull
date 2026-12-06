@@ -118,6 +118,12 @@ pub const MIGRATIONS: Migrations = Migrations {
             checked_at  INTEGER NOT NULL          -- unix seconds
         );
     "#,
+        r#"
+        -- An answer is for one recording (catalog::recording_key): another length under the same
+        -- id is asked again. Answers are a cache, so the old ones are dropped.
+        ALTER TABLE soulseek_songs ADD COLUMN recording_key TEXT;
+        DELETE FROM soulseek_songs;
+    "#,
     ],
 };
 
