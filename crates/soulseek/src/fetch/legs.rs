@@ -205,7 +205,7 @@ impl Fetcher {
                     .map_err(failed)?;
                 let copy = match self.open_copy(f, source).await {
                     Ok(copy) => copy,
-                    Err(OpenError::Busy(why)) => return Err(Ok(Skip::Unavailable(why))),
+                    Err(OpenError::Busy(why)) => return Err(Ok(Skip::Busy(why))),
                     Err(OpenError::Failed(e)) => return Err(failed(e)),
                 };
                 (copy, None, None)

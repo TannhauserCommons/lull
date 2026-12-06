@@ -121,18 +121,18 @@ impl Cache {
 
     /// Unlinks `path` unless a fetch holds it. The hold check and the unlink happen under one
     /// hold of the files' lock, so no fetch can take the file between them. Answers whether it
-    /// is gone (or was); an unlink that fails is an error.
-    fn unlink_unless_held(&self, path: &Path) -> Result<bool> {
+    /// is gone (or was), and whether this call freed the bytes; an unlink that fails is an error.
+    fn unlink_unless_held(&self, path: &Path) -> Result<Unlinked> {
         let files = self
             .files
             .lock()
             .map_err(|_| Error::internal("the cache's file holds are poisoned"))?;
         if files.contains_key(path) {
-            return Ok(false);
+            return Ok(Unlinked::Held);
         }
         match std::fs::remove_file(path) {
-            Ok(()) => Ok(true),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            Ok(()) => Ok(Unlinked::Freed),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Unlinked::Missing),
             Err(err) => Err(Error::internal(format!("evict {}: {err}", path.display()))),
         }
     }
@@ -239,7 +239,7 @@ impl Cache {
 
     /// The finished file of this user's path, whichever song or release it was last recorded
     /// for, when matching vouched for that recording: the one physical file a second release's
-    /// play of the same upload shares.
+    /// play of the same upload shares. Only a file that is on disk.
     pub async fn finished_file(&self, source: &SourceRef) -> Result<Option<Entry>> {
         let (user, path) = (source.user.clone(), source.path.clone());
         self.db
@@ -251,7 +251,8 @@ impl Cache {
                                    AND e.remote_path = soulseek_files.remote_path AND e.size = soulseek_files.size)"
                 ))?;
                 let rows = stmt.query_map(params![user, path], row)?;
-                Ok(rows.collect::<Result<Vec<_>, _>>()?.pop())
+                let rows = rows.collect::<Result<Vec<_>, _>>()?;
+                Ok(rows.into_iter().rev().find(|e| e.path.is_file()))
             })
             .await
     }
@@ -308,23 +309,22 @@ impl Cache {
         let entries = self.on_disk().await?;
         let pinned = self.pinned();
         let free = disk_free(&self.root);
-        let plan = plan(&entries, &pinned, self.cap, incoming, free);
-        // Only the bytes that were actually freed count: a file a reader holds stays.
-        let mut freed = 0;
-        let mut removed = 0;
-        for victim in &plan.evict {
-            if self.remove(victim).await? {
-                freed += entries
-                    .iter()
-                    .find(|(e, _)| e.path == victim.path)
-                    .map_or(0, |(_, bytes)| *bytes);
+        // Oldest first, until the file fits or nothing evictable is left: a victim a reader holds
+        // stays and the next one is tried, and only bytes this call freed count.
+        let used_before: u64 = entries.iter().map(|(_, bytes)| bytes).sum();
+        let (mut freed, mut removed) = (0, 0);
+        for (victim, bytes) in evictable(&entries, &pinned) {
+            if fits(used_before - freed, free.saturating_add(freed), self.cap, incoming) {
+                break;
+            }
+            if self.remove(victim).await? == Unlinked::Freed {
+                freed += bytes;
                 removed += 1;
             }
         }
         if removed > 0 {
             tracing::info!(files = removed, "stream cache evicted least recently used audio");
         }
-        let used_before: u64 = entries.iter().map(|(_, bytes)| bytes).sum();
         let disk_short = free.saturating_add(freed) < incoming.saturating_add(DISK_MARGIN);
         self.report_usage(used_before - freed, held(&entries, &pinned), disk_short);
         if disk_short {
@@ -354,11 +354,13 @@ impl Cache {
                 cleared.kept_bytes += bytes;
                 continue;
             }
-            if self.remove(&e).await? {
-                cleared.freed_bytes += bytes;
-                cleared.files += 1;
-            } else {
-                cleared.kept_bytes += bytes;
+            match self.remove(&e).await? {
+                Unlinked::Freed => {
+                    cleared.freed_bytes += bytes;
+                    cleared.files += 1;
+                }
+                Unlinked::Missing => {}
+                Unlinked::Held => cleared.kept_bytes += bytes,
             }
         }
         tracing::info!(
@@ -407,12 +409,12 @@ impl Cache {
 
     /// Evicts one file and its row, unless a fetch holds the file (it stays for a later pass).
     /// Answers whether the file was actually freed.
-    async fn remove(&self, e: &Entry) -> Result<bool> {
-        if !self.unlink_unless_held(&e.path)? {
-            return Ok(false);
+    async fn remove(&self, e: &Entry) -> Result<Unlinked> {
+        let unlinked = self.unlink_unless_held(&e.path)?;
+        if unlinked != Unlinked::Held {
+            self.retire(e).await?;
         }
-        self.retire(e).await?;
-        Ok(true)
+        Ok(unlinked)
     }
 
     /// Deletes the row and the evidence of exactly this file once its bytes are gone: a newer
@@ -497,7 +499,7 @@ impl Cache {
                 .pins
                 .lock()
                 .map_err(|_| Error::internal("the cache's pins are poisoned"))?;
-            if pins.contains_key(&e.track) || !self.unlink_unless_held(&e.path)? {
+            if pins.contains_key(&e.track) || self.unlink_unless_held(&e.path)? == Unlinked::Held {
                 return Ok(());
             }
         }
@@ -631,6 +633,7 @@ fn disk_free(root: &Path) -> u64 {
 }
 
 #[derive(Debug, PartialEq)]
+#[cfg(test)]
 struct Plan {
     evict: Vec<Entry>,
     used_after: u64,
@@ -640,20 +643,17 @@ struct Plan {
 
 /// Chooses what to evict: least recently used first, never a pinned track, until
 /// `used + incoming` fits the cap and the disk keeps `DISK_MARGIN` free.
+#[cfg(test)]
 fn plan(entries: &[(Entry, u64)], pinned: &[TrackId], cap: u64, incoming: u64, free: u64) -> Plan {
     let mut used: u64 = entries.iter().map(|(_, b)| b).sum();
     let mut free = free;
-    let mut candidates: Vec<&(Entry, u64)> = entries.iter().filter(|(e, _)| !pinned.contains(&e.track)).collect();
-    candidates.sort_by_key(|(e, _)| e.used_at);
-    let fits =
-        |used: u64, free: u64| used.saturating_add(incoming) <= cap && free >= incoming.saturating_add(DISK_MARGIN);
     let mut evict = Vec::new();
-    for (e, bytes) in candidates {
-        if fits(used, free) {
+    for (e, bytes) in evictable(entries, pinned) {
+        if fits(used, free, cap, incoming) {
             break;
         }
         used -= bytes;
-        free = free.saturating_add(*bytes);
+        free = free.saturating_add(bytes);
         evict.push(e.clone());
     }
     Plan {
@@ -661,6 +661,33 @@ fn plan(entries: &[(Entry, u64)], pinned: &[TrackId], cap: u64, incoming: u64, f
         used_after: used,
         disk_short: free < incoming.saturating_add(DISK_MARGIN),
     }
+}
+
+/// The files that may be evicted, least recently used first: never a pinned track's.
+fn evictable<'a>(entries: &'a [(Entry, u64)], pinned: &[TrackId]) -> Vec<(&'a Entry, u64)> {
+    let mut found: Vec<(&Entry, u64)> = entries
+        .iter()
+        .filter(|(e, _)| !pinned.contains(&e.track))
+        .map(|(e, bytes)| (e, *bytes))
+        .collect();
+    found.sort_by_key(|(e, _)| e.used_at);
+    found
+}
+
+/// Whether `incoming` bytes fit under the cap with the disk keeping its margin.
+fn fits(used: u64, free: u64, cap: u64, incoming: u64) -> bool {
+    used.saturating_add(incoming) <= cap && free >= incoming.saturating_add(DISK_MARGIN)
+}
+
+/// What an unlink did to a file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unlinked {
+    /// A fetch still holds it: it stays.
+    Held,
+    /// This call removed it.
+    Freed,
+    /// It was already gone.
+    Missing,
 }
 
 #[cfg(test)]
@@ -899,6 +926,20 @@ mod tests {
         let cleared = fx.cache.clear().await?;
         assert_eq!(cleared.freed_bytes, 30, "freed once the reader is done");
         assert!(!held.exists());
+        Ok(())
+    }
+
+    /// Eviction goes on oldest-first past a victim a reader holds, so an eligible file still
+    /// makes the room the plan had counted on the held one for.
+    #[tokio::test]
+    async fn eviction_tries_the_next_victim_when_the_oldest_is_held() -> Result<()> {
+        let fx = Fixture::new("next-victim", 40)?;
+        let held = fx.file(1, 30).await?;
+        let free = fx.file(2, 20).await?;
+        let _reader = fx.cache.hold_file(&held);
+        fx.cache.make_room(20).await?;
+        assert!(held.exists(), "the held oldest file stays");
+        assert!(!free.exists(), "the next oldest is evicted to make the room");
         Ok(())
     }
 
