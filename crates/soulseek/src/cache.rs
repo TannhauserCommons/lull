@@ -219,10 +219,17 @@ impl Cache {
     /// Files finished before match evidence existed keep playing: each complete file with no
     /// evidence of its own is accepted for its track's recording as the catalog knows it, the
     /// acceptance main made when it fetched them. The length tier stays unconfirmed, so such a
-    /// copy ranks after any whose listing agreed. Returns how many files were carried over.
+    /// copy ranks after any whose listing agreed. Runs once, at the upgrade (a marker row ends it):
+    /// a later refusal deletes a copy's evidence, and a file it leaves on disk must stay refused.
+    /// Returns how many files were carried over.
     pub async fn carry_over_legacy(&self) -> Result<usize> {
         self.db
             .call(|conn| {
+                if conn.query_row("SELECT EXISTS(SELECT 1 FROM soulseek_legacy_carried)", [], |r| {
+                    r.get::<_, bool>(0)
+                })? {
+                    return Ok(0);
+                }
                 let mut stmt = conn.prepare(
                     "SELECT track_id, user, remote_path, size FROM soulseek_files f WHERE complete = 1
                      AND NOT EXISTS (SELECT 1 FROM soulseek_match_evidence e WHERE e.track_id = f.track_id
@@ -252,6 +259,7 @@ impl Cache {
                     certify_source(conn, &track, &source, false)?;
                     carried += 1;
                 }
+                conn.execute("INSERT INTO soulseek_legacy_carried (done) VALUES (1)", [])?;
                 Ok(carried)
             })
             .await
@@ -995,6 +1003,17 @@ mod tests {
             "its length tier stays unconfirmed"
         );
         assert_eq!(fx.cache.carry_over_legacy().await?, 0, "a second run adds nothing");
+        // A file the listener said No to keeps its row when it is held or cannot be unlinked; the
+        // next start must not accept it again.
+        fx.cache
+            .db
+            .call(|c| Ok(c.execute("DELETE FROM soulseek_match_evidence", [])?))
+            .await?;
+        assert_eq!(fx.cache.carry_over_legacy().await?, 0);
+        assert!(
+            !fx.cache.certified(&track, &file).await?,
+            "a refused file stays refused after a restart"
+        );
         Ok(())
     }
 
