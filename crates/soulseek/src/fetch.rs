@@ -290,6 +290,9 @@ pub struct Fetch {
     /// The entries sharing this transfer beyond its owner, and which have stopped: one lock, so
     /// that the last entry's stop and another entry's join cannot both succeed.
     crowd: Mutex<Crowd>,
+    /// Entries whose listener said No to this transfer's copy while others kept playing it: their
+    /// open responses end, the others' go on.
+    refused_by: Mutex<Vec<String>>,
     /// An upgrade's bar: it fetches only a copy better than the one the player has.
     bar: Option<Bar>,
     /// What it was started for beside the player's fetch, if it was: fixed when it starts, so
@@ -389,6 +392,18 @@ impl Fetch {
         self.crowd
             .lock()
             .is_ok_and(|c| c.counts(self.play.get().map(String::as_str), play))
+    }
+
+    /// The entry's open responses end: it said No to the copy this transfer carries.
+    fn refuse_for(&self, play: &str) {
+        if let Ok(mut all) = self.refused_by.lock() {
+            all.push(play.to_owned());
+        }
+    }
+
+    /// Whether `play` said No to this transfer's copy, so its responses must not go on.
+    pub(crate) fn refused_for(&self, play: &str) -> bool {
+        self.refused_by.lock().is_ok_and(|all| all.iter().any(|p| p == play))
     }
 
     /// Whether the last entry stopped: the fetch is ending and takes no more entries.
@@ -2008,6 +2023,7 @@ impl Fetcher {
             evidence: Mutex::new(Vec::new()),
             play: std::sync::OnceLock::new(),
             crowd: Mutex::default(),
+            refused_by: Mutex::default(),
             bar,
             beside,
             racing: AtomicBool::new(beside == Some(Beside::Racer)),
@@ -2954,6 +2970,7 @@ impl Fetcher {
                 && f.plays().iter().any(|other| other != heard)
             {
                 f.release_play(heard);
+                f.refuse_for(heard);
                 continue;
             }
             self.replace(f);
@@ -5201,6 +5218,52 @@ mod tests {
             Ok(())
         }
 
+        /// A late "Right song? No" from one of two entries sharing a transfer ends that entry's open
+        /// response (it said this isn't the song) and leaves the other entry's response to the end.
+        #[tokio::test]
+        async fn a_late_no_ends_only_the_response_of_the_entry_that_said_it() -> Result<()> {
+            let bytes: Vec<u8> = (0..300_000usize).map(|i| (i % 251) as u8).collect();
+            let peer = Peer {
+                per_tick: 4_096,
+                overwrite: false,
+                reported: None,
+                settles: Duration::ZERO,
+            };
+            let fake = Fake::start(HashMap::from([(REMOTE.to_owned(), bytes.clone())]), peer)
+                .await
+                .map_err(|e| Error::internal(e.to_string()))?;
+            let hub = with_youtube(&fake, Rules::default(), Arc::new(NoYoutube)).await?;
+            let file = shared("peer", REMOTE, bytes.len() as u64, "mp3", Some(320), false);
+            let profile = Rules::default().stream;
+            hub.sources.add(HashMap::from([(track().id, vec![file.clone()])]));
+            // No selected file of their own: the entries share the ordinary copy's transfer.
+            let entry = |play: &str| crate::fetch::Opening {
+                play: Some(play.into()),
+                ..Default::default()
+            };
+            let first = hub.stream_entry(track(), entry("a"), &profile).await?;
+            let second = hub.stream_entry(track(), entry("b"), &profile).await?;
+            assert!(Arc::ptr_eq(&first, &second), "no reader yet: b joins a's transfer");
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert(
+                axum::http::header::RANGE,
+                axum::http::HeaderValue::from_static("bytes=0-"),
+            );
+            let a = crate::stream::serve(first.clone(), &headers, Some("a")).await?;
+            let b = crate::stream::serve(first.clone(), &headers, Some("b")).await?;
+            hub.refused(&track(), &file.source_ref(), Some((&first.job_id, Some("a"))))
+                .await?;
+            assert!(
+                drained(a.into_body().into_data_stream()).await.is_err(),
+                "the entry that said No has its response ended"
+            );
+            assert!(
+                drained(b.into_body().into_data_stream()).await? == bytes,
+                "the other entry's response goes on to the whole file"
+            );
+            Ok(())
+        }
+
         /// Downloads slowly and counts them: one YouTube copy has one writer however many queue
         /// entries select it.
         struct Counting(Arc<std::sync::atomic::AtomicUsize>);
@@ -6171,7 +6234,7 @@ mod tests {
                 axum::http::header::RANGE,
                 range.parse().map_err(|_| Error::internal("a bad range"))?,
             );
-            let response = crate::stream::serve(f.clone(), &headers).await?;
+            let response = crate::stream::serve(f.clone(), &headers, None).await?;
             Ok(response.into_body().into_data_stream())
         }
 
@@ -6191,7 +6254,7 @@ mod tests {
         async fn first_bytes(f: &Arc<Fetch>) -> Result<(Vec<u8>, Duration)> {
             use futures_util::StreamExt;
             let t0 = std::time::Instant::now();
-            let response = crate::stream::serve(f.clone(), &axum::http::HeaderMap::new()).await?;
+            let response = crate::stream::serve(f.clone(), &axum::http::HeaderMap::new(), None).await?;
             let mut body = response.into_body().into_data_stream();
             let chunk = tokio::time::timeout(Duration::from_secs(30), body.next())
                 .await
@@ -7603,7 +7666,7 @@ mod tests {
             let f = fetcher.play(track(), Some(pick)).await?;
             // The player's request from the start, read while the transfer runs, finishes and
             // the file moves under it.
-            let resp = crate::stream::serve(f.clone(), &axum::http::HeaderMap::new()).await?;
+            let resp = crate::stream::serve(f.clone(), &axum::http::HeaderMap::new(), None).await?;
             let body = tokio::time::timeout(
                 Duration::from_secs(30),
                 axum::body::to_bytes(resp.into_body(), usize::MAX),

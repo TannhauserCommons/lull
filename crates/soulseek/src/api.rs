@@ -244,6 +244,7 @@ async fn stream(
         },
     };
     let play = pick.play.clone();
+    let entry = pick.play.clone();
     let job = pick.job.clone();
     let opening = match (evidence, pick.peer, pick.path, pick.result.unwrap_or(false)) {
         (evidence, _, _, true) | (evidence, None, None, false) => crate::fetch::Opening {
@@ -306,7 +307,7 @@ async fn stream(
         _ => return Err(Error::BadRequest("peer and path go together".into())),
     };
     let fetch = svc.fetcher.stream_entry(track, opening, &profile).await?;
-    crate::stream::serve(fetch, &headers).await
+    crate::stream::serve(fetch, &headers, entry.as_deref()).await
 }
 
 #[derive(Deserialize)]
@@ -346,7 +347,7 @@ async fn copy(
     let fetch = svc
         .fetcher
         .copy(&id, &profile, &copy.source_ref(), play.as_deref(), job.as_deref())?;
-    crate::stream::serve(fetch, &headers).await
+    crate::stream::serve(fetch, &headers, play.as_deref()).await
 }
 
 /// The player switched to the better copy on its way: it becomes the song's stream, and the
