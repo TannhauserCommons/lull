@@ -25,9 +25,9 @@ use lull_core::quality::Band;
 use tokio::sync::watch;
 
 use super::lanes::{Claim, Permit, Priority};
-use crate::cache::FileHold;
 use super::legs::{Copy, Leg, OpenError, Started, Watch, watch_leg};
 use super::{Fetch, Fetcher, OUTRUN, POLL, SLOW_AFTER, Stop, reason, stopped};
+use crate::cache::FileHold;
 use crate::slskd::{Phase, Transfer};
 use crate::sources::Source;
 

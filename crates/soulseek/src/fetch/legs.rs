@@ -295,7 +295,12 @@ impl Fetcher {
         // step under the cache's lock: a reader cannot take the file between the check and the
         // byte that changes.
         let admitted = self.cache.write_unless_held(&path, own, || {
-            let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&path)?;
             if ranges.total() == 0 {
                 file.set_len(0)?;
             }
