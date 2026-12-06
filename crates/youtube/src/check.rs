@@ -866,7 +866,7 @@ pub fn acoustid_says(answer: &Value, track: &Track) -> Verdict {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use lull_core::ids::{AlbumId, ArtistId, TrackId};
     use serde_json::json;
 
@@ -969,7 +969,9 @@ mod tests {
 
     /// The youtube service on an in-memory database and its own data folder (nothing reaches
     /// YouTube until asked).
-    async fn service(name: &str) -> std::result::Result<(Arc<Service>, PathBuf), Box<dyn std::error::Error>> {
+    pub(crate) async fn service(
+        name: &str,
+    ) -> std::result::Result<(Arc<Service>, PathBuf), Box<dyn std::error::Error>> {
         let data = std::env::temp_dir().join(format!("lull-check-{name}-{}", std::process::id()));
         let mut vars: std::collections::BTreeMap<String, String> =
             [("LULL_SLSKD_URL", "http://slskd"), ("LULL_SLSKD_API_KEY", "k")]
