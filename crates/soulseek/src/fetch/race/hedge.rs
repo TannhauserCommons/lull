@@ -86,8 +86,8 @@ impl Fetcher {
         ));
         let mut won: Option<Box<Lane>> = None;
         let mut error: Option<Stop> = None;
-        // A finished copy turned up: the start's own order takes it on its next turn, so no further
-        // ask is made and the asks still waiting are let go.
+        // A finished copy turned up: it is handed back as `Hedged::Finished` and served as it is, so
+        // no further ask is made and the asks still waiting are let go.
         let mut ready: Option<Source> = None;
         loop {
             let (settled, latest) = *requested.borrow_and_update();

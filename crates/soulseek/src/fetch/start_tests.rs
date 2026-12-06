@@ -1035,5 +1035,25 @@ async fn a_start_serves_the_finished_copy_a_hedge_found_and_asks_nobody_for_it()
         "the played file is the finished copy"
     );
     assert_eq!(std::fs::read(&path).map_err(|e| Error::internal(e.to_string()))?, want);
+    // What the player receives for a real Range is the finished copy's own bytes.
+    use futures_util::StreamExt;
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::RANGE,
+        axum::http::HeaderValue::from_static("bytes=100-299"),
+    );
+    let response = crate::stream::serve(f.clone(), &headers).await?;
+    let mut body = response.into_body().into_data_stream();
+    let mut got = Vec::new();
+    while got.len() < 200 {
+        let chunk = tokio::time::timeout(Duration::from_secs(10), body.next())
+            .await
+            .map_err(|_| Error::internal("the Range body never arrived"))?
+            .ok_or_else(|| Error::internal("the Range body ended early"))?
+            .map_err(|e| Error::internal(e.to_string()))?;
+        got.extend_from_slice(&chunk);
+    }
+    assert_eq!(got[..200], want[100..300], "the player got the finished copy's bytes");
+    assert_eq!(h.asked(), ["silent"], "reading the range asked no one else");
     Ok(())
 }
