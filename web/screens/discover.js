@@ -1202,7 +1202,7 @@
   function openPicker(trackId, o) {
     var t = M.track(trackId); if (!t) return null;
     var forSave = !!(o && o.forSave), choose = !!(o && o.choose);
-    var pk = picker = { trackId: trackId, forSave: forSave, choose: choose, play: (o && o.play) || null, uid: (o && o.uid) || null, job: (o && o.job) || null, sources: null, youtube: null, done: false, error: null, sort: 'score', stop: null, closed: false };
+    var pk = picker = { trackId: trackId, forSave: forSave, choose: choose, uid: o && o.uid, job: o && o.job, sources: null, youtube: null, done: false, error: null, sort: 'score', stop: null, closed: false };
     var sheet;
     function repaint() {
       if (pk.closed) return;
@@ -1226,10 +1226,10 @@
     return sheet;
   }
   App.hooks.sourcePicker = function (trackId, o) { openPicker(trackId, o); };
+  function stale() { App.toast('That song is no longer waiting for a pick', { group: 'source' }); }
   App.action('disc-choose-skip', function () {
     var pk = picker;
-    if (pk && pk.uid && !P.skipEntry(pk.uid, pk.job)) App.toast('That song is no longer waiting for a pick', { group: 'source' });
-    else if (!pk || !pk.uid) P.next();
+    if (!pk || !pk.uid) P.next(); else if (!P.answerAsk(pk.uid, pk.job)) stale();
   });
   App.action('disc-src-sort', function (el) {
     var pk = picker; if (!pk || pk.closed) return;
@@ -1245,10 +1245,7 @@
       App.toast('Retrying the save from ' + s.peer + ', ' + fmt(s.format).label, { confirms: true, group: 'source', icon: 'soulseek' });
       return;
     }
-    if (P.useSource(pk.trackId, pk.job ? Object.assign(sourceFor(s), { job: pk.job }) : sourceFor(s), pk.uid) === false) {
-      App.toast('That song is no longer waiting for a pick', { group: 'source' });
-      return;
-    }
+    if (P.useSource(pk.trackId, pk.job ? Object.assign(sourceFor(s), { job: pk.job }) : sourceFor(s), pk.uid) === false) return stale();
     /* a YouTube copy's format already names YouTube ("YouTube · Opus 160") */
     var label = s.peer === 'YouTube' ? String(s.format).replace(/^YouTube · /, '') : fmt(s.format).label;
     App.toast((note ? 'Trying ' + s.peer + ' again, ' : 'Playing from ' + s.peer + ', ') + label, { confirms: true, group: 'source', icon: s.peer === 'YouTube' ? 'globe' : 'soulseek' });
@@ -1267,7 +1264,7 @@
     var id = el.getAttribute('data-id'), pk = picker && picker.trackId === id ? picker : null;
     if (!pk || !pk.sources || !pk.sources.length) {
       if (pk && pk.forSave) App.saves.retry(id);
-      else if (pk && pk.uid) { if (!P.restartEntry(pk.uid, pk.job)) App.toast('That song is no longer waiting for a pick', { group: 'source' }); }
+      else if (pk && pk.uid) { if (!P.answerAsk(pk.uid, pk.job, true)) stale(); }
       else P.playTrack(id);
       return;
     }
