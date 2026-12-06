@@ -446,9 +446,9 @@ async fn library_ref(svc: &Service, track: &Track) -> Option<Kept> {
         return None;
     }
     // A kept print is of the saved file the library named when it was made: its item (the entity
-    // tag and last modification the library sends for the folder file or the Jellyfin item) and
-    // its size. A size alone can carry a print across a replaced file, so a library that sends no
-    // validator has no reference: the file cannot be told from another.
+    // tag and last modification the library sends for the Jellyfin item) and its size. A size or
+    // one validator alone can carry a print across a replaced file, so a library that does not
+    // send both has no reference: the file cannot be told from another.
     let first = item_of(
         &library
             .stream(&track.id, Some(axum::http::HeaderValue::from_static("bytes=0-0")))
@@ -522,13 +522,11 @@ struct Item {
 }
 
 impl Item {
-    /// What names the item: its entity tag, with the modification time when sent. A modification
-    /// time alone can coincide for two files of one size, so a library that sends no entity tag
-    /// names no item and gives no reference.
+    /// What names the item: its entity tag and its modification time together. Either alone can
+    /// stay the same across a same-size replacement (a tag derived from the item's id, a time two
+    /// files share), so a library that sends only one names no item and gives no reference.
     fn identity(&self) -> Option<String> {
-        self.etag
-            .as_ref()
-            .map(|etag| format!("{etag}|{}", self.modified.as_deref().unwrap_or_default()))
+        Some(format!("{}|{}", self.etag.as_ref()?, self.modified.as_ref()?))
     }
 }
 
@@ -1541,11 +1539,22 @@ pub(crate) mod tests {
         }
     }
 
-    /// A library's answer for a file: its bytes and, as a real library sends it, the file's entity tag.
+    /// The modification time the test library sends with every file.
+    const MODIFIED: &str = "Tue, 01 Dec 2026 10:00:00 GMT";
+
+    /// A library's answer for a file: its bytes and, as a real library sends them, the file's
+    /// entity tag and modification time.
     fn served(bytes: Vec<u8>, etag: Option<&str>) -> axum::response::Response {
+        served_at(bytes, etag, Some(MODIFIED))
+    }
+
+    fn served_at(bytes: Vec<u8>, etag: Option<&str>, modified: Option<&str>) -> axum::response::Response {
         let mut response = axum::response::IntoResponse::into_response(bytes);
         if let Some(tag) = etag.and_then(|t| axum::http::HeaderValue::from_str(t).ok()) {
             response.headers_mut().insert(axum::http::header::ETAG, tag);
+        }
+        if let Some(at) = modified.and_then(|t| axum::http::HeaderValue::from_str(t).ok()) {
+            response.headers_mut().insert(axum::http::header::LAST_MODIFIED, at);
         }
         response
     }
@@ -1639,14 +1648,17 @@ pub(crate) mod tests {
         svc.use_library(Arc::new(Shelf(vec![saved_as(&song, &bytes, Some(size))])));
         assert!(library_ref(&svc, &song).await.is_some());
         assert!(
-            kept_print(&svc, &format!("library:{}:{size}:\"v1\"|", stamp(&song)))
+            kept_print(&svc, &format!("library:{}:{size}:\"v1\"|{MODIFIED}", stamp(&song)))
                 .await
                 .is_some()
         );
         assert!(
-            kept_print(&svc, &format!("library:{}:{}:\"v1\"|", stamp(&song), size + 1))
-                .await
-                .is_none(),
+            kept_print(
+                &svc,
+                &format!("library:{}:{}:\"v1\"|{MODIFIED}", stamp(&song), size + 1)
+            )
+            .await
+            .is_none(),
             "another size of the saved file has no kept print"
         );
         let _ = std::fs::remove_dir_all(&data);
@@ -1658,7 +1670,7 @@ pub(crate) mod tests {
     /// library that names no item gives no reference at all.
     #[tokio::test]
     async fn a_library_print_is_tied_to_the_item_not_its_size() -> std::result::Result<(), Box<dyn std::error::Error>> {
-        struct Tagged(Shelf, std::sync::Mutex<Option<&'static str>>);
+        struct Tagged(Shelf, std::sync::Mutex<(Option<&'static str>, Option<&'static str>)>);
         #[async_trait::async_trait]
         impl Library for Tagged {
             async fn search(&self, q: &str, n: usize) -> lull_core::Result<Vec<Track>> {
@@ -1673,10 +1685,11 @@ pub(crate) mod tests {
                 _: Option<axum::http::HeaderValue>,
             ) -> lull_core::Result<axum::response::Response> {
                 let bytes = self.0.0.iter().find(|(row, _)| row.id == *id).map(|(_, b)| b.clone());
-                let tag = *self.1.lock().map_err(|_| lull_core::Error::internal("poisoned"))?;
-                Ok(served(
+                let (tag, modified) = *self.1.lock().map_err(|_| lull_core::Error::internal("poisoned"))?;
+                Ok(served_at(
                     bytes.ok_or_else(|| lull_core::Error::NotFound("not saved".into()))?,
                     tag,
+                    modified,
                 ))
             }
         }
@@ -1688,18 +1701,26 @@ pub(crate) mod tests {
         let song = song();
         let library = Arc::new(Tagged(
             Shelf(vec![saved_as(&song, &bytes, Some(bytes.len() as u64))]),
-            std::sync::Mutex::new(None),
+            std::sync::Mutex::new((None, None)),
         ));
         svc.use_library(library.clone());
         assert!(
             library_ref(&svc, &song).await.is_none(),
             "a library that names no item says nothing about which file this is"
         );
-        *library.1.lock().map_err(|_| "poisoned")? = Some("\"v1\"");
+        // One validator alone, whichever, names no item: a same-size replacement can keep it.
+        for only in [(Some("\"v1\""), None), (None, Some(MODIFIED))] {
+            *library.1.lock().map_err(|_| "poisoned")? = only;
+            assert!(
+                library_ref(&svc, &song).await.is_none(),
+                "a library that sends only one of the entity tag and modification time names no item"
+            );
+        }
+        *library.1.lock().map_err(|_| "poisoned")? = (Some("\"v1\""), Some(MODIFIED));
         let first = library_ref(&svc, &song)
             .await
             .ok_or("the named item is the reference")?;
-        *library.1.lock().map_err(|_| "poisoned")? = Some("\"v2\"");
+        *library.1.lock().map_err(|_| "poisoned")? = (Some("\"v2\""), Some(MODIFIED));
         let second = library_ref(&svc, &song)
             .await
             .ok_or("the replacement is its own reference")?;
@@ -1707,30 +1728,31 @@ pub(crate) mod tests {
             first.key, second.key,
             "a same-size replacement does not inherit the print"
         );
+        *library.1.lock().map_err(|_| "poisoned")? = (Some("\"v1\""), Some("Wed, 02 Dec 2026 10:00:00 GMT"));
+        let third = library_ref(&svc, &song)
+            .await
+            .ok_or("a rewritten file under the same tag is its own reference")?;
+        assert_ne!(
+            first.key, third.key,
+            "a same-size, same-tag file written later does not inherit the print"
+        );
         let _ = std::fs::remove_dir_all(&data);
         Ok(())
     }
 
-    /// A modification time alone names no item: two files of one size can share it, so the library's
-    /// answer without an entity tag gives no reference, and a tag names the item with or without it.
+    /// Neither validator alone names an item: a tag can outlive a same-size replacement and a
+    /// modification time can be shared by two files, so only both together do.
     #[test]
-    fn a_modification_time_alone_names_no_library_item() {
+    fn only_a_tag_and_a_modification_time_together_name_a_library_item() {
         let at = Some("Tue, 01 Dec 2026 10:00:00 GMT".to_owned());
-        let stamped = Item {
-            etag: None,
-            modified: at.clone(),
+        let tag = Some("\"v1\"".to_owned());
+        let item = |etag: &Option<String>, modified: &Option<String>| Item {
+            etag: etag.clone(),
+            modified: modified.clone(),
         };
-        assert_eq!(stamped.identity(), None);
-        let tagged = Item {
-            etag: Some("\"v1\"".into()),
-            modified: None,
-        };
-        let both = Item {
-            etag: Some("\"v1\"".into()),
-            modified: at,
-        };
-        assert!(tagged.identity().is_some());
-        assert_ne!(tagged.identity(), both.identity());
+        assert_eq!(item(&None, &at).identity(), None);
+        assert_eq!(item(&tag, &None).identity(), None);
+        assert!(item(&tag, &at).identity().is_some());
     }
 
     /// Staging is bounded and a short first read ends the check at once: a row naming more bytes
@@ -1904,6 +1926,10 @@ pub(crate) mod tests {
                     response
                         .headers_mut()
                         .insert(axum::http::header::ETAG, axum::http::HeaderValue::from_static("\"v1\""));
+                    response.headers_mut().insert(
+                        axum::http::header::LAST_MODIFIED,
+                        axum::http::HeaderValue::from_static(MODIFIED),
+                    );
                     Ok(response)
                 }
                 _ => self.0.stream(id, range).await,
