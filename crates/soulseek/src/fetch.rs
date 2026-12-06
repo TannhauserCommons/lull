@@ -1584,7 +1584,9 @@ impl Fetcher {
                 best_first(entries, |e| {
                     let meets = known(e).is_some_and(|s| s.meets(rules.minimum(purpose), duration));
                     let at = ordered.iter().position(|r| r.source.is(&e.source));
-                    (!meets, at.unwrap_or(usize::MAX))
+                    // Copies no listing describes tie on place: the length tier their accepting
+                    // listing gave them settles it, as rank-last does for automatic picks.
+                    (!meets, at.unwrap_or(usize::MAX), !agreed.contains(&e.source))
                 })
             }
         };
