@@ -74,6 +74,8 @@ export default defineConfig({
     { name: 'source-details', testMatch: 'source-details.spec.mjs', fullyParallel: true, use: { viewport: { width: 1440, height: 900 } } },
     // a switch to a better copy shows on every surface at once, and the next song's offer survives a gapless hand-over
     { name: 'better-copy', testMatch: 'better-copy.spec.mjs', fullyParallel: true, use: { viewport: { width: 1440, height: 900 } } },
+    // a restored queue entry streams with its saved pick under a new play id
+    { name: 'restored-pick', testMatch: 'restored-pick.spec.mjs', use: { viewport: { width: 1440, height: 900 } } },
     // a kept seek is over once the song has played up to it
     { name: 'kept-seek', testMatch: 'kept-seek.spec.mjs', use: { viewport: { width: 1440, height: 900 } } },
     // seeking holds through the better-copy race, the losers' cancels and the switch (ADR-0018, S3-S9)
