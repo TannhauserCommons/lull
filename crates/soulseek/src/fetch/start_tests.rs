@@ -374,3 +374,260 @@ async fn a_seek_is_judged_on_the_bytes_that_came_not_on_slskds_early_average() -
     assert_eq!(seek_to_the_middle(&h, "fast").await?, Some(1), "asked {:?}", h.asked());
     Ok(())
 }
+
+/// A fetch of the song that runs nothing: only what a hedged start's asks act on.
+fn lone_fetch(h: &Hub) -> Arc<Fetch> {
+    h.fetcher.new_fetch(
+        track(),
+        crate::rules::Purpose::Stream,
+        super::Progress::new(super::Status::Finding),
+        super::Want::default(),
+        super::Slot::Live,
+        &h.fetcher.rules.get().stream,
+    )
+}
+
+/// The hedged start's one ask, against `user`'s copy of the song, as the start's order passes it.
+async fn hedged_ask(h: &Hub, f: &Fetch, source: &super::Source) -> Result<(bool, Vec<SourceRef>)> {
+    let claim = h
+        .fetcher
+        .lanes
+        .claim(&source.user, &source.path)
+        .ok_or_else(|| Error::internal("claimed already"))?;
+    let mut tried = vec![source.source_ref()];
+    let mut asks = 1;
+    let (_stop_tx, mut stop) = tokio::sync::watch::channel(false);
+    let won = h
+        .fetcher
+        .hedge(f, source.clone(), claim, &mut tried, &mut asks, &mut stop)
+        .await
+        .map_err(|_| Error::internal("the hedge stopped"))?;
+    Ok((won.is_some(), tried))
+}
+
+/// Hedging: a copy another transfer finished before the ask could open it is the song's already.
+/// The ask fails no peer and the copy goes back for the start's own order, which serves it.
+#[tokio::test]
+async fn a_hedged_ask_that_meets_a_finished_copy_blames_no_peer_and_puts_it_back() -> Result<()> {
+    let h = hub(
+        Rules::default(),
+        vec![peer("ready", Behaviour::Silent, 1.0, &[on("Album")])],
+    )
+    .await?;
+    let f = lone_fetch(&h);
+    let copy = SourceRef {
+        user: "ready".into(),
+        path: on("Album"),
+        size: SIZE as u64,
+    };
+    let source = super::bare_source(&copy, Some(200)).ok_or_else(|| Error::internal("not audio"))?;
+    let path = h.fake.root.join("finished.mp3");
+    std::fs::write(&path, bytes_of("ready", &on("Album"))).map_err(|e| Error::internal(e.to_string()))?;
+    h.fetcher
+        .cache
+        .record(crate::cache::Entry {
+            track: f.track.id.clone(),
+            source: copy.clone(),
+            path,
+            complete: true,
+            used_at: 0,
+            ranges: None,
+        })
+        .await?;
+    h.fetcher.cache.certify(&f.track, &copy).await?;
+
+    let (won, tried) = hedged_ask(&h, &f, &source).await?;
+    assert!(!won, "a finished copy is not a lane that sent");
+    assert!(h.asked().is_empty(), "no request went to the peer: {:?}", h.asked());
+    assert!(
+        f.now().failed_peers.is_empty(),
+        "no peer failed: {:?}",
+        f.now().failed_peers
+    );
+    assert!(
+        tried.is_empty(),
+        "the copy is back for the start's own order: {tried:?}"
+    );
+    Ok(())
+}
+
+/// Hedging: a file another entry is playing is passed over, and its peer is not blamed.
+#[tokio::test]
+async fn a_hedged_ask_that_meets_a_busy_file_blames_no_peer() -> Result<()> {
+    let h = hub(
+        Rules::default(),
+        vec![peer("busy", Behaviour::Silent, 1.0, &[on("Album")])],
+    )
+    .await?;
+    let f = lone_fetch(&h);
+    let copy = SourceRef {
+        user: "busy".into(),
+        path: on("Album"),
+        size: SIZE as u64,
+    };
+    let source = super::bare_source(&copy, Some(200)).ok_or_else(|| Error::internal("not audio"))?;
+    let path = h.fetcher.cache.copy_file(&copy).await?;
+    let _reader = h.fetcher.cache.hold_file(&path);
+
+    let (won, tried) = hedged_ask(&h, &f, &source).await?;
+    assert!(!won);
+    assert!(h.asked().is_empty(), "no request went to the peer: {:?}", h.asked());
+    let p = f.now();
+    assert!(p.failed_peers.is_empty(), "no peer failed: {:?}", p.failed_peers);
+    assert!(p.error.is_none(), "and no error is shown: {:?}", p.error);
+    assert_eq!(tried, [copy], "a busy copy is not asked again by this start");
+    Ok(())
+}
+
+/// Saving a named copy (peer, path and size): when that copy can't be had, the save fails. It
+/// doesn't ask another peer for a substitute and then reject it.
+#[tokio::test]
+async fn a_save_whose_named_copy_drops_asks_no_other_peer() -> Result<()> {
+    let one = [on("Album")];
+    let h = hub(
+        Rules::default(),
+        vec![
+            peer("named", Behaviour::Drops(FAST, 300_000), 9.0, &one),
+            peer("other", Behaviour::Sends(FAST), 1.0, &one),
+        ],
+    )
+    .await?;
+    h.fetcher.searches.resolve(&track()).await?;
+    let named = h
+        .fetcher
+        .sources
+        .ordered(&track(), &h.fetcher.rules.get(), crate::rules::Purpose::Stream)
+        .into_iter()
+        .find(|r| r.source.user == "named")
+        .ok_or_else(|| Error::internal("the named peer's copy is unknown"))?
+        .source
+        .source_ref();
+    let saved = tokio::time::timeout(Duration::from_secs(40), h.fetcher.complete(track(), named)).await;
+    assert!(matches!(saved, Ok(Err(_))), "the save fails: {saved:?}");
+    assert_eq!(h.asked(), ["named"], "nobody else was asked");
+    Ok(())
+}
+
+fn playing_copy(h: &Hub, f: &Fetch, user: &str) -> Result<SourceRef> {
+    let copy = SourceRef {
+        user: user.into(),
+        path: on("Album"),
+        size: SIZE as u64,
+    };
+    let source = super::bare_source(&copy, Some(200)).ok_or_else(|| Error::internal("not audio"))?;
+    h.fetcher.update(f, |p| p.source = Some(source));
+    Ok(copy)
+}
+
+/// A copy request names the job that offered it: the playing copy answers only its own job's
+/// request, so a stale offer for the same file reads nothing of it (an adopted copy's later
+/// reopens carry its own job).
+#[tokio::test]
+async fn a_copy_request_for_the_playing_source_must_name_the_playing_job() -> Result<()> {
+    let h = hub(Rules::default(), vec![]).await?;
+    let f = lone_fetch(&h);
+    let copy = playing_copy(&h, &f, "peer")?;
+    let (id, profile) = (f.track.id.clone(), f.profile.clone());
+    assert!(h.fetcher.copy(&id, &profile, &copy, None, Some("job-stale")).is_err());
+    assert!(h.fetcher.copy(&id, &profile, &copy, None, Some(&f.job_id)).is_ok());
+    assert!(
+        h.fetcher.copy(&id, &profile, &copy, None, None).is_ok(),
+        "a caller with no offer"
+    );
+    assert!(!h.fetcher.offer_open(&id, &profile, Some("a"), &copy, "job-stale"));
+    Ok(())
+}
+
+/// A save finds the player's better copy in the upgrade slot: it runs beside it and leaves the
+/// offer where it is.
+#[tokio::test]
+async fn a_save_does_not_take_the_players_better_copy_slot() -> Result<()> {
+    let h = hub(Rules::default(), vec![]).await?;
+    let live = lone_fetch(&h);
+    let offer = h.fetcher.new_fetch(
+        track(),
+        crate::rules::Purpose::Stream,
+        super::Progress::new(super::Status::Finding),
+        super::Want::default(),
+        super::Slot::Upgrade,
+        &live.profile,
+    );
+    let key = super::key(&live);
+    let save = h.fetcher.start_save(
+        track(),
+        SourceRef {
+            user: "peer".into(),
+            path: on("Album"),
+            size: SIZE as u64,
+        },
+    );
+    let kept = h
+        .fetcher
+        .upgrade(&key)
+        .ok_or_else(|| Error::internal("the offer is gone"))?;
+    assert!(Arc::ptr_eq(&kept, &offer), "the save replaced the player's offer");
+    assert!(
+        h.fetcher.all().iter().any(|f| Arc::ptr_eq(f, &save)),
+        "and the save is still a running job"
+    );
+    h.fetcher.cancel_fetch(&save);
+    Ok(())
+}
+
+/// Another entry's opening takes the song's slot while an earlier entry still waits for a byte of
+/// a different recording of the same id: that entry's fetch runs on beside, as for the same
+/// recording; a finished one an entry still reads is found by its play; forgetting clears it.
+#[tokio::test]
+async fn an_entry_still_reading_keeps_its_fetch_whatever_recording_displaces_it() -> Result<()> {
+    let h = hub(
+        Rules::default(),
+        vec![peer("p", Behaviour::Silent, 1.0, &[on("Album")])],
+    )
+    .await?;
+    let profile = h.fetcher.rules.get().stream;
+    let first = h
+        .fetcher
+        .stream_entry(
+            track(),
+            super::Opening {
+                play: Some("a".into()),
+                ..super::Opening::default()
+            },
+            &profile,
+        )
+        .await?;
+    first.readers.store(1, std::sync::atomic::Ordering::Relaxed);
+    let mut other = track();
+    other.duration = Some(305);
+    let second = h
+        .fetcher
+        .stream_entry(
+            other,
+            super::Opening {
+                play: Some("b".into()),
+                ..super::Opening::default()
+            },
+            &profile,
+        )
+        .await?;
+    assert!(!Arc::ptr_eq(&first, &second));
+    let key = super::key(&first);
+    assert!(
+        !first.now().ended(),
+        "the first entry's fetch was cancelled: {:?}",
+        first.now().status
+    );
+    let found = h
+        .fetcher
+        .by_play(&key, "a")
+        .ok_or_else(|| Error::internal("entry a lost its fetch"))?;
+    assert!(Arc::ptr_eq(&found, &first));
+    h.fetcher.forget(&first);
+    assert!(
+        h.fetcher.by_play(&key, "a").is_none(),
+        "forget clears the side list too"
+    );
+    h.fetcher.cancel_fetch(&second);
+    h.fetcher.cancel_fetch(&first);
+    Ok(())
+}

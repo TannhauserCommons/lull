@@ -417,7 +417,8 @@ impl Cache {
         Ok(unlinked)
     }
 
-    /// Deletes the row and the evidence of exactly this file once its bytes are gone: a newer
+    /// Deletes the row and the evidence of exactly this file once its bytes are gone (none at its
+    /// path now): a newer
     /// row for the same user and path with another size or file is another write's and stays.
     async fn retire(&self, e: &Entry) -> Result<()> {
         let (user, path, size, local) = (
@@ -428,6 +429,11 @@ impl Cache {
         );
         self.db
             .call(move |c| {
+                // The unlink came first, so a file at the path now is a write that began after it:
+                // its row and evidence are that write's to keep.
+                if std::path::Path::new(&local).exists() {
+                    return Ok(());
+                }
                 let gone = c.execute(
                     "DELETE FROM soulseek_files
                      WHERE user = ?1 AND remote_path = ?2 AND size = ?3 AND local_path = ?4",
@@ -1194,6 +1200,70 @@ mod tests {
         let _ = tokio::fs::remove_dir_all(&dir).await;
         Ok(())
     }
+    /// A file is unlinked and its row retired in two steps: a write that put the file back in
+    /// between keeps its row and evidence, and the row of a file that stays gone is removed.
+    #[tokio::test]
+    async fn retiring_a_row_leaves_the_row_of_a_write_that_replaced_the_file() -> Result<()> {
+        let db = Db::memory()?;
+        db.migrate(&crate::MIGRATIONS)?;
+        let album = recording(Some(298));
+        let dir = std::env::temp_dir().join(format!("lull-retire-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| Error::internal(e.to_string()))?;
+        let on_disk = dir.join("shelter.flac");
+        let file = SourceRef {
+            user: "peer".into(),
+            path: "The xx\\Coexist\\02 - Shelter.flac".into(),
+            size: 4096,
+        };
+        let cache = Cache::new(
+            db.clone(),
+            Status::new(lull_core::events::Bus::new()),
+            dir.clone(),
+            u64::MAX / 2,
+        );
+        db.call({
+            let (file, local, id) = (
+                file.clone(),
+                on_disk.to_string_lossy().into_owned(),
+                album.id.as_str().to_owned(),
+            );
+            move |c| {
+                c.execute(
+                    "INSERT INTO soulseek_files (track_id, user, remote_path, size, local_path, complete, used_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 1, 0)",
+                    params![id, file.user, file.path, file.size as i64, local],
+                )?;
+                Ok(())
+            }
+        })
+        .await?;
+        cache.certify(&album, &file).await?;
+        let entry = cache
+            .entries_for(&album.id)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| Error::internal("no row"))?;
+
+        std::fs::write(&on_disk, [1u8; 64]).map_err(|e| Error::internal(e.to_string()))?;
+        cache.retire(&entry).await?;
+        assert!(
+            cache.certified(&album, &file).await?,
+            "a file is there again: its row stays"
+        );
+        assert_eq!(cache.entries_for(&album.id).await?.len(), 1);
+
+        std::fs::remove_file(&on_disk).map_err(|e| Error::internal(e.to_string()))?;
+        cache.retire(&entry).await?;
+        assert!(
+            !cache.certified(&album, &file).await?,
+            "the file stayed gone: evidence goes"
+        );
+        assert!(cache.entries_for(&album.id).await?.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
     /// LUL2-49 round 14: writers (evictions and refusals unlink; a finished transfer writes the file
     /// again) racing readers. A reader that holds a file it found on disk finds it there to the end of
     /// its hold: the hold check and the unlink are one step under the files' lock.
