@@ -112,6 +112,15 @@ impl Wanted {
             })
     }
 
+    /// The searches to try, in order, while each finds nothing: the credit's alias, then the
+    /// looser words (a Hall & Oates song gets both).
+    pub fn follow_ups(track: &Track, wanted: &Wanted, first: &str) -> Vec<String> {
+        Self::alias_query(track)
+            .into_iter()
+            .chain(wanted.looser_query(first))
+            .collect()
+    }
+
     /// The looser second search, for when the first finds nothing: the title without its tags
     /// and the artist's longest word (peers spell names differently: "Beyonce", "Sigur Ros").
     pub fn looser_query(&self, first: &str) -> Option<String> {
@@ -316,6 +325,18 @@ mod tests {
             Wanted::alias_query(&track).as_deref(),
             Some("hall oates i can t go for that no can do")
         );
+    }
+
+    /// An empty first search tries the credit's alias and then the looser words, never the alias twice.
+    #[test]
+    fn an_empty_search_tries_the_alias_then_the_looser_words() {
+        let track = track("Daryl Hall & John Oates", "I Can't Go for That (No Can Do)", Some(309));
+        let wanted = Wanted::of(&track);
+        let first = Wanted::query(&track);
+        let follow = Wanted::follow_ups(&track, &wanted, &first);
+        assert_eq!(follow.len(), 2);
+        assert_eq!(Some(&follow[0]), Wanted::alias_query(&track).as_ref());
+        assert_eq!(Some(&follow[1]), wanted.looser_query(&first).as_ref());
     }
 
     #[test]

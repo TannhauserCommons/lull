@@ -154,6 +154,13 @@ pub struct Bar {
     pub avoid: Vec<String>,
 }
 
+/// A copy that reports no length for a song of known length: it can't be told from another edit,
+/// so it is offered but after every copy whose length agrees, wherever copies are picked
+/// automatically (the profile's order, the better-copy race, the Ask list, a preload, cached copies).
+pub fn lengthless(copy: &Source, duration: Option<u32>) -> bool {
+    duration.is_some_and(|d| d > 0) && copy.length.is_none_or(|l| l == 0)
+}
+
 /// The copies worth switching to from the one playing (`switch_to`), highest band first, then by
 /// how they sound (`sound`), the speed expected only breaking ties. Not one whose queue is too long
 /// (`Ranked::queue_too_long`, from `sources::order`), the copy playing, or a peer that failed.
@@ -164,7 +171,7 @@ pub fn better(
     bar: &Bar,
     duration: Option<u32>,
 ) -> Vec<Ranked> {
-    let mut worth: Vec<(Band, u8, Ranked)> = copies
+    let mut worth: Vec<(bool, Band, u8, Ranked)> = copies
         .into_iter()
         .filter(|r| {
             !r.queue_too_long
@@ -172,10 +179,18 @@ pub fn better(
                 && !bar.avoid.contains(&r.peer)
                 && switch_to(p, &r.source, &bar.playing, duration)
         })
-        .map(|r| (band(&r.source, duration), sound(p, preferred, &r.source, duration), r))
+        .map(|r| {
+            let sound = sound(p, preferred, &r.source, duration);
+            (lengthless(&r.source, duration), band(&r.source, duration), sound, r)
+        })
         .collect();
-    worth.sort_by(|(ba, a, x), (bb, b, y)| bb.cmp(ba).then(b.cmp(a)).then(y.expected.total_cmp(&x.expected)));
-    worth.into_iter().map(|(_, _, r)| r).collect()
+    worth.sort_by(|(la, ba, a, x), (lb, bb, b, y)| {
+        la.cmp(lb)
+            .then(bb.cmp(ba))
+            .then(b.cmp(a))
+            .then(y.expected.total_cmp(&x.expected))
+    });
+    worth.into_iter().map(|(_, _, _, r)| r).collect()
 }
 
 /// The order a later play takes cached copies in, best first: within the cap, passing the
@@ -186,8 +201,9 @@ pub fn cached_key(
     preferred: &[String],
     copy: &Source,
     duration: Option<u32>,
-) -> (bool, bool, std::cmp::Reverse<u8>) {
+) -> (bool, bool, bool, std::cmp::Reverse<u8>) {
     (
+        lengthless(copy, duration),
         !within_cap(p, copy, duration),
         !passes(p, copy, duration),
         std::cmp::Reverse(sound(p, preferred, copy, duration)),
@@ -455,5 +471,56 @@ mod tests {
         );
         p.max_kbps = 0;
         assert!(sound(&p, &preferred, &mp3_256, SONG) < sound(&p, &preferred, &copy("y", "mp3", 320), SONG));
+    }
+
+    /// Captain: a copy with no length is offered after every copy whose length agrees, wherever
+    /// copies are picked automatically: the better-copy race and the cached copies.
+    #[test]
+    fn a_copy_with_no_length_goes_after_every_copy_whose_length_agrees() {
+        let preferred = ["flac", "mp3"].map(String::from);
+        let mut p = profile(128, StreamBelow::PlayBest);
+        p.max_kbps = 0;
+        let sized = |mut c: Source| {
+            c.length = SONG;
+            c
+        };
+        let lone = |user: &str, ext: &str, kbps: u32| Ranked {
+            source: copy(user, ext, kbps),
+            ..crate::sources::tests::ranked_copy(user, ext, kbps)
+        };
+        let bar = Bar {
+            playing: copy("YouTube", "webm", 128),
+            avoid: Vec::new(),
+        };
+        let agreeing = Ranked {
+            source: sized(copy("agrees-320", "mp3", 320)),
+            ..crate::sources::tests::ranked_copy("agrees-320", "mp3", 320)
+        };
+        let got: Vec<String> = better(
+            &p,
+            &preferred,
+            vec![lone("no-length-flac", "flac", 0), agreeing],
+            &bar,
+            SONG,
+        )
+        .into_iter()
+        .map(|r| r.peer)
+        .collect();
+        assert_eq!(
+            got,
+            ["agrees-320", "no-length-flac"],
+            "the FLAC without a length goes last"
+        );
+
+        let cached = |c: &Source| cached_key(&p, &preferred, c, SONG);
+        assert!(
+            cached(&sized(copy("a", "mp3", 192))) < cached(&copy("b", "flac", 0)),
+            "a cached copy without a length is taken after one whose length agrees"
+        );
+        assert_eq!(cached(&copy("b", "flac", 0)).0, lengthless(&copy("b", "flac", 0), SONG),);
+        assert!(
+            !lengthless(&copy("b", "flac", 0), None),
+            "a song of no length keeps the ordinary order"
+        );
     }
 }

@@ -19,6 +19,7 @@ use serde::Serialize;
 use crate::files;
 use crate::matching::Wanted;
 use crate::peers::Peers;
+use crate::policy;
 use crate::rank::{self, Factors, Offer};
 use crate::rules::{Purpose, Rules};
 
@@ -356,14 +357,7 @@ impl Sources {
             .into_iter()
             .map(|s| self.rank_for(s, cap, track.duration))
             .collect();
-        let mut ordered = order(ranked, track.duration, rules, purpose);
-        // A copy with no length can't be told from another edit of a song whose length is known:
-        // it is offered, but after every copy whose length agrees. Copies in a switched-off format
-        // stay behind both (the sort is stable, and `left_out` comes first).
-        if track.duration.is_some_and(|d| d > 0) {
-            ordered.sort_by_key(|r| (r.left_out, r.source.length.is_none_or(|l| l == 0)));
-        }
-        ordered
+        order(ranked, track.duration, rules, purpose)
     }
 
     /// The listener's formats, most wanted first (`LULL_PREFERRED_FORMATS`).
@@ -482,8 +476,12 @@ pub fn order(mut ranked: Vec<Ranked>, duration: Option<u32>, rules: &Rules, purp
     }
     let fastest = |a: &Ranked, b: &Ranked| b.score.cmp(&a.score).then(b.expected.total_cmp(&a.expected));
     ranked.sort_by(|a, b| {
+        // A copy with no length can't be told from another edit of a song whose length is known:
+        // it is offered, but after every copy whose length agrees. A copy in a switched-off format
+        // stays behind both.
         a.left_out
             .cmp(&b.left_out)
+            .then(policy::lengthless(&a.source, duration).cmp(&policy::lengthless(&b.source, duration)))
             .then(a.queue_too_long.cmp(&b.queue_too_long))
             .then(a.above_max.cmp(&b.above_max))
             .then(b.meets.cmp(&a.meets))
