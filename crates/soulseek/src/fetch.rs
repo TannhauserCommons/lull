@@ -967,6 +967,18 @@ impl Fetcher {
         let rules = self.rules.get().with_stream(profile);
         let mode = rules.youtube.mode;
         let key: Key = (track.id.clone(), profile.clone());
+        // An Ask is answered once: the fetch its answer opened keeps the asking job for the
+        // player's later byte requests, which name the same copy, and a second answer to that job
+        // naming another copy is refused, never acted on.
+        if let (Some(job), Some(pick), Some(play)) = (&job, &pick, &play)
+            && let Some(answered) = self.by_play(&key, play).filter(|f| f.answers.get() == Some(job))
+            && answered
+                .picked_copy
+                .get()
+                .is_some_and(|first| first.user != pick.user || first.path != pick.path)
+        {
+            return Err(Error::Conflict("that question was already answered".into()));
+        }
         // The listener picked the better copy already on its way: that fetch plays, when it is
         // this recording's (another recording of the id may have left an upgrade behind).
         if let Some(copy) = &pick
@@ -7083,6 +7095,27 @@ mod tests {
             assert!(
                 Arc::ptr_eq(&answered, &seek),
                 "a later request joins the answered fetch"
+            );
+            // A second answer to the same ask, naming another copy, is nobody's: it neither opens
+            // that copy nor disturbs the one answered.
+            let again = crate::fetch::Opening {
+                pick: Some(SourceRef {
+                    user: "someone-else".into(),
+                    path: choice.path.clone(),
+                    size: 0,
+                }),
+                ..answer()
+            };
+            let refused = fetcher.stream_entry(track(), again, &profile).await;
+            assert!(
+                matches!(refused, Err(Error::Conflict(_))),
+                "a repeated answer naming another copy is refused"
+            );
+            assert!(
+                fetcher
+                    .by_play(&(track().id, profile.clone()), "entry-a")
+                    .is_some_and(|f| Arc::ptr_eq(&f, &answered)),
+                "and the answered fetch stays the entry's"
             );
             Ok(())
         }
