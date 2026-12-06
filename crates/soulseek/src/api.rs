@@ -471,6 +471,7 @@ async fn verify(
         track,
         copy,
         file: heard_file,
+        hold: _heard_hold,
     } = svc
         .fetcher
         .playing(
