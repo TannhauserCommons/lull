@@ -20,7 +20,7 @@ Before each transfer and every 60 s, `make_room(incoming)` evicts least recently
 - **it's preloading:** a preload ([streaming.md](streaming.md#preloading)) is pinned while it transfers. Once finished it is unpinned at once, like any file nobody plays;
 - **it's being saved:** from `Transfers::complete` until that track's `save` event reports `failed` or `pending`, or `done` at step 5.
 
-Pinned files may hold the cache over its cap rather than cut off the song that's playing; it reports `warn` then.
+Pinned files may hold the cache over its cap rather than cut off the song that's playing; it reports `warn` then. A file also stays while a request holds it: the heard file of a "Right song?" answer (`POST /api/tracks/{id}/verify`) is held until the handler is done, and retiring a row whose file a later write replaced leaves that row and its evidence.
 
 ## Clearing
 
