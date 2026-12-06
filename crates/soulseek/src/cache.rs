@@ -130,8 +130,9 @@ impl Cache {
         if files.contains_key(path) {
             return Ok(Unlinked::Held);
         }
+        let bytes = std::fs::metadata(path).map_or(0, |m| m.len());
         match std::fs::remove_file(path) {
-            Ok(()) => Ok(Unlinked::Freed),
+            Ok(()) => Ok(Unlinked::Freed(bytes)),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Unlinked::Missing),
             Err(err) => Err(Error::internal(format!("evict {}: {err}", path.display()))),
         }
@@ -398,12 +399,12 @@ impl Cache {
         // stays and the next one is tried, and only bytes this call freed count.
         let used_before: u64 = entries.iter().map(|(_, bytes)| bytes).sum();
         let (mut freed, mut removed) = (0, 0);
-        for (victim, bytes) in evictable(&entries, &pinned) {
+        for (victim, _) in evictable(&entries, &pinned) {
             if fits(used_before - freed, free.saturating_add(freed), self.cap, incoming) {
                 break;
             }
-            if self.remove(victim).await? == Unlinked::Freed {
-                freed += bytes;
+            if let Unlinked::Freed(actual) = self.remove(victim).await? {
+                freed += actual;
                 removed += 1;
             }
         }
@@ -440,8 +441,8 @@ impl Cache {
                 continue;
             }
             match self.remove(&e).await? {
-                Unlinked::Freed => {
-                    cleared.freed_bytes += bytes;
+                Unlinked::Freed(actual) => {
+                    cleared.freed_bytes += actual;
                     cleared.files += 1;
                 }
                 Unlinked::Missing => {}
@@ -498,72 +499,33 @@ impl Cache {
 
     /// Evicts one file and its row, unless a fetch holds the file (it stays for a later pass).
     /// Answers whether the file was actually freed.
+    ///
+    /// A victim chosen from a snapshot is removed only while its row still describes this very
+    /// file: one a newer write replaced since is that write's, and its bytes stay. The check, the
+    /// unlink and the row's deletion run in one database call, which no other write to the rows
+    /// can interleave with.
     async fn remove(&self, e: &Entry) -> Result<Unlinked> {
-        // A victim chosen from a snapshot is removed only while its row still describes this very
-        // file: one a newer write replaced since is that write's, and its bytes stay.
-        if !self.still_recorded(e).await? {
-            return Ok(Unlinked::Missing);
-        }
-        let unlinked = self.unlink_unless_held(&e.path)?;
-        if unlinked != Unlinked::Held {
-            self.retire(e).await?;
-        }
-        Ok(unlinked)
-    }
-
-    /// Whether the cache's row for this file's peer and path is still this entry (its size and
-    /// place on disk).
-    async fn still_recorded(&self, e: &Entry) -> Result<bool> {
-        let (user, path, size, local) = (
-            e.source.user.clone(),
-            e.source.path.clone(),
-            i64::try_from(e.source.size).unwrap_or(i64::MAX),
-            e.path.to_string_lossy().into_owned(),
-        );
+        let (cache, e) = (self.clone(), e.clone());
         self.db
             .call(move |c| {
-                let n: i64 = c.query_row(
-                    "SELECT COUNT(*) FROM soulseek_files
-                     WHERE user = ?1 AND remote_path = ?2 AND size = ?3 AND local_path = ?4",
-                    params![user, path, size, local],
-                    |r| r.get(0),
-                )?;
-                Ok(n > 0)
+                if !is_recorded(c, &e)? {
+                    return Ok(Unlinked::Missing);
+                }
+                let unlinked = cache.unlink_unless_held(&e.path)?;
+                if unlinked != Unlinked::Held {
+                    retire_row(c, &e)?;
+                }
+                Ok(unlinked)
             })
             .await
     }
 
     /// Deletes the row and the evidence of exactly this file once its bytes are gone (none at its
-    /// path now): a newer
-    /// row for the same user and path with another size or file is another write's and stays.
+    /// path now): a newer row for the same user and path with another size or file is another
+    /// write's and stays.
     async fn retire(&self, e: &Entry) -> Result<()> {
-        let (user, path, size, local) = (
-            e.source.user.clone(),
-            e.source.path.clone(),
-            i64::try_from(e.source.size).unwrap_or(i64::MAX),
-            e.path.to_string_lossy().into_owned(),
-        );
-        self.db
-            .call(move |c| {
-                // The unlink came first, so a file at the path now is a write that began after it:
-                // its row and evidence are that write's to keep.
-                if std::path::Path::new(&local).exists() {
-                    return Ok(());
-                }
-                let gone = c.execute(
-                    "DELETE FROM soulseek_files
-                     WHERE user = ?1 AND remote_path = ?2 AND size = ?3 AND local_path = ?4",
-                    params![user, path, size, local],
-                )?;
-                if gone > 0 {
-                    c.execute(
-                        "DELETE FROM soulseek_match_evidence WHERE user = ?1 AND remote_path = ?2 AND size = ?3",
-                        params![user, path, size],
-                    )?;
-                }
-                Ok(())
-            })
-            .await
+        let e = e.clone();
+        self.db.call(move |c| retire_row(c, &e)).await
     }
 
     /// The listener said this copy isn't `track`: this recording's evidence for exactly this file
@@ -616,16 +578,24 @@ impl Cache {
     /// song or a fetch holds its file. The pins stay locked across the unlink, a short
     /// synchronous call, so a pin cannot land between the check and the removal.
     async fn remove_unless_pinned(&self, e: &Entry) -> Result<()> {
-        {
-            let pins = self
-                .pins
-                .lock()
-                .map_err(|_| Error::internal("the cache's pins are poisoned"))?;
-            if pins.contains_key(&e.track) || self.unlink_unless_held(&e.path)? == Unlinked::Held {
-                return Ok(());
-            }
-        }
-        self.retire(e).await
+        let (cache, e) = (self.clone(), e.clone());
+        self.db
+            .call(move |c| {
+                if !is_recorded(c, &e)? {
+                    return Ok(());
+                }
+                {
+                    let pins = cache
+                        .pins
+                        .lock()
+                        .map_err(|_| Error::internal("the cache's pins are poisoned"))?;
+                    if pins.contains_key(&e.track) || cache.unlink_unless_held(&e.path)? == Unlinked::Held {
+                        return Ok(());
+                    }
+                }
+                retire_row(c, &e)
+            })
+            .await
     }
 
     pub async fn forget(&self, source: &SourceRef) -> Result<()> {
@@ -809,13 +779,57 @@ fn fits(used: u64, free: u64, cap: u64, incoming: u64) -> bool {
     used.saturating_add(incoming) <= cap && free >= incoming.saturating_add(DISK_MARGIN)
 }
 
+/// Whether the cache's row for this file's peer and path is still this entry (its size and place
+/// on disk).
+fn is_recorded(c: &rusqlite::Connection, e: &Entry) -> Result<bool> {
+    let n: i64 = c.query_row(
+        "SELECT COUNT(*) FROM soulseek_files
+         WHERE user = ?1 AND remote_path = ?2 AND size = ?3 AND local_path = ?4",
+        params![
+            e.source.user,
+            e.source.path,
+            i64::try_from(e.source.size).unwrap_or(i64::MAX),
+            e.path.to_string_lossy()
+        ],
+        |r| r.get(0),
+    )?;
+    Ok(n > 0)
+}
+
+/// Deletes the row of exactly this file and, with it, the evidence of its peer, path and size.
+/// The unlink came first, so a file at the path now is a write that began after it: its row and
+/// evidence are that write's to keep.
+fn retire_row(c: &rusqlite::Connection, e: &Entry) -> Result<()> {
+    if e.path.exists() {
+        return Ok(());
+    }
+    let (user, path, size) = (
+        &e.source.user,
+        &e.source.path,
+        i64::try_from(e.source.size).unwrap_or(i64::MAX),
+    );
+    let gone = c.execute(
+        "DELETE FROM soulseek_files
+         WHERE user = ?1 AND remote_path = ?2 AND size = ?3 AND local_path = ?4",
+        params![user, path, size, e.path.to_string_lossy()],
+    )?;
+    if gone > 0 {
+        c.execute(
+            "DELETE FROM soulseek_match_evidence WHERE user = ?1 AND remote_path = ?2 AND size = ?3",
+            params![user, path, size],
+        )?;
+    }
+    Ok(())
+}
+
 /// What an unlink did to a file.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Unlinked {
     /// A fetch still holds it: it stays.
     Held,
-    /// This call removed it.
-    Freed,
+    /// This call removed it, and these are the bytes it held when it did (a snapshot's size may
+    /// be stale).
+    Freed(u64),
     /// It was already gone.
     Missing,
 }
@@ -1193,6 +1207,25 @@ mod tests {
         assert!(matches!(fx.cache.remove(&victim).await?, Unlinked::Missing));
         assert!(path.exists(), "the newer write's bytes stay");
         assert_eq!(fx.cache.entries_for(&TrackId("t-1".into())).await?.len(), 1);
+        Ok(())
+    }
+
+    /// Only the bytes an eviction removed count as freed: a file that shrank since the snapshot
+    /// frees what it held when it was unlinked, not what the snapshot said.
+    #[tokio::test]
+    async fn an_eviction_counts_the_bytes_it_removed_not_the_snapshots() -> Result<()> {
+        let fx = Fixture::new("shrunk-victim", 40)?;
+        let path = fx.file(1, 30).await?;
+        let (victim, snapshot_bytes) = fx
+            .cache
+            .on_disk()
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| Error::internal("no entry"))?;
+        assert_eq!(snapshot_bytes, 30);
+        std::fs::write(&path, [1u8; 5]).map_err(|e| Error::internal(e.to_string()))?;
+        assert!(matches!(fx.cache.remove(&victim).await?, Unlinked::Freed(5)));
         Ok(())
     }
 
