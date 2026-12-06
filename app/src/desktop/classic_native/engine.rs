@@ -1,4 +1,3 @@
-        let path = copy_path(&current.track_id, &upgrade);
 //! Classic's own player: the web player's engine (web/app.js, the player) for a window with no
 //! webview, its rules mirrored here and its sound made by decks and a mixer. A thread of its own
 //! keeps the page's clock (a tick every 250 ms, sooner when told something) and does what the page
@@ -1729,17 +1728,8 @@ impl Run {
         };
         let anchor = current.position() + SWITCH_START + align::WIDE_S;
         let start = anchor + shift - align::WIDE_S;
-        // The offer's job rides along as on the switch: the hub serves the copy of that offer only.
-        let job = upgrade
-            .job_id
-            .as_deref()
-            .map_or_else(String::new, |job| format!("&job={}", encode(job)));
-        let path = format!(
-            "/api/stream/{}/copy?peer={}&path={}{job}",
-            encode(&current.track_id),
-            encode(&upgrade.peer),
-            encode(&upgrade.path)
-        );
+        // The one address builder the tests read too: the hub serves the copy of the named offer only.
+        let path = copy_path(&current.track_id, &upgrade);
         let url = self.hub.origin().join(&path).map_or(path, |u| u.to_string());
         let ahead = align::RECORD_S + 2.0 * align::WIDE_S + SWITCH_START + 4.0;
         let deck = Arc::new(Deck::open(
@@ -1891,7 +1881,6 @@ fn clock(seconds: f64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// The playing song's id, for the better copy's switch.
 /// The body of `POST /api/stream/{id}/switch`: the offer's copy and its job. An offer with no job
 /// (a hub that names none) is sent without the field, never as null.
 fn switch_body(upgrade: &Upgrade) -> Value {
@@ -1916,6 +1905,7 @@ fn copy_path(track_id: &str, upgrade: &Upgrade) -> String {
     )
 }
 
+/// The playing song's id, for the better copy's switch.
 fn upgrade_track(current: &Option<Loaded>) -> String {
     current.as_ref().map(|c| c.track_id.clone()).unwrap_or_default()
 }

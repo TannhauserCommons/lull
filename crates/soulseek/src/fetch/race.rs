@@ -24,7 +24,7 @@ use lull_core::quality::Band;
 use tokio::sync::watch;
 
 use super::lanes::{Claim, Permit, Priority};
-use super::legs::{Copy, Leg, Started, Watch, watch_leg};
+use super::legs::{Copy, Leg, OpenError, Started, Watch, watch_leg};
 use super::{Fetch, Fetcher, OUTRUN, POLL, SLOW_AFTER, Stop, reason, stopped};
 use crate::slskd::{Phase, Transfer};
 use crate::sources::Source;
@@ -415,7 +415,11 @@ impl Fetcher {
             .make_room(source.size.saturating_mul(2))
             .await
             .map_err(failed)?;
-        let copy = self.open_copy(f, &source).await.map_err(failed)?;
+        let copy = match self.open_copy(f, &source).await {
+            Ok(copy) => copy,
+            Err(OpenError::Busy(why)) => return Err(Skipped::Peer(why)),
+            Err(OpenError::Failed(e)) => return Err(failed(e)),
+        };
         let leg = match self
             .start_leg(&source, copy.ranges.next_missing(0, source.size).unwrap_or(0))
             .await

@@ -48,6 +48,20 @@ const COLLAPSE: std::time::Duration = std::time::Duration::from_millis(300);
 /// request may wait in its queue (ADR-0014, Which peer).
 pub(super) const JUMP_SAME_S: u32 = 30;
 
+/// Why lull's file for a copy could not be opened.
+pub(super) enum OpenError {
+    /// Another fetch is still reading the file: this copy is passed over for the next, no grudge
+    /// held against its peer, and nothing is aborted.
+    Busy(String),
+    Failed(Error),
+}
+
+impl std::convert::From<Error> for OpenError {
+    fn from(e: Error) -> Self {
+        OpenError::Failed(e)
+    }
+}
+
 pub(super) type Outcome<T> = std::result::Result<T, std::result::Result<Skip, Stop>>;
 
 /// lull's file for one copy and what of it has arrived.
@@ -189,7 +203,12 @@ impl Fetcher {
                     .make_room(source.size.saturating_mul(2))
                     .await
                     .map_err(failed)?;
-                (self.open_copy(f, source).await.map_err(failed)?, None, None)
+                let copy = match self.open_copy(f, source).await {
+                    Ok(copy) => copy,
+                    Err(OpenError::Busy(why)) => return Err(Ok(Skip::Unavailable(why))),
+                    Err(OpenError::Failed(e)) => return Err(failed(e)),
+                };
+                (copy, None, None)
             }
         };
         let below = !source.meets(&f.profile.minimum, f.track.duration);
@@ -262,7 +281,7 @@ impl Fetcher {
 
     /// lull's file for the copy: the one a stopped fetch of it left, with what it holds, or a
     /// new one.
-    pub(super) async fn open_copy(&self, f: &Fetch, source: &Source) -> lull_core::Result<Copy> {
+    pub(super) async fn open_copy(&self, f: &Fetch, source: &Source) -> std::result::Result<Copy, OpenError> {
         let found = self.cache.partial(&f.track.id, &source.source_ref()).await?;
         let (path, ranges) = match found {
             Some(e) => (e.path, e.ranges.unwrap_or_default()),
@@ -272,13 +291,10 @@ impl Fetcher {
         // out from under its reader.
         let own = u32::from(f.holds(&path));
         if ranges.total() == 0 && self.cache.holders(&path) > own {
-            return Err(lull_core::Error::unavailable(
-                "soulseek",
-                format!(
-                    "{} is being played by another entry; try again in a moment",
-                    path.display()
-                ),
-            ));
+            return Err(OpenError::Busy(format!(
+                "{} is being played by another entry",
+                path.display()
+            )));
         }
         let mut open = OpenOptions::new();
         open.read(true).write(true).create(true);

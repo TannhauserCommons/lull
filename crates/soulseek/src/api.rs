@@ -443,12 +443,12 @@ struct Answer {
     /// of the same song id is refused. Absent: the song's live play.
     #[serde(default)]
     play: Option<String>,
-    /// The fetch's job and attempt the listener heard: after a fallback to another copy, an
-    /// answer about the earlier one is refused rather than applied to the new copy.
-    #[serde(default, rename = "jobId")]
-    job_id: Option<String>,
-    #[serde(default)]
-    attempt: Option<u32>,
+    /// The fetch's job and attempt the listener heard, both required: after a fallback to another
+    /// copy, an answer about the earlier one is refused rather than applied to the new copy, and
+    /// an answer naming neither is about nothing that was heard.
+    #[serde(rename = "jobId")]
+    job_id: String,
+    attempt: u32,
 }
 
 /// "Right song?" for the YouTube copy playing unverified (ADR-0016): yes makes it the song's
@@ -478,7 +478,7 @@ async fn verify(
             &profile,
             crate::fetch::Heard {
                 play: a.play.as_deref(),
-                job: a.job_id.as_deref(),
+                job: &a.job_id,
                 attempt: a.attempt,
             },
         )
@@ -625,7 +625,7 @@ async fn clear_cache(State(svc): State<Arc<Service>>) -> Result<Json<Value>> {
 
 #[cfg(test)]
 mod tests {
-    use super::offer_job;
+    use super::{Answer, offer_job};
 
     /// LUL2-49 round 13: a switch or a not-switched report answers one offer; naming none could
     /// reach another entry's, or an earlier offer's, copy of the same file.
@@ -634,5 +634,15 @@ mod tests {
         assert!(offer_job(None).is_err(), "no job, no offer");
         assert!(offer_job(Some("")).is_err(), "an empty job names no offer");
         assert_eq!(offer_job(Some("job-1")).ok(), Some("job-1"));
+    }
+
+    /// LUL2-49 round 16: "Right song?" is about the attempt that was heard; an answer naming no
+    /// job or no attempt is about nothing and never parses.
+    #[test]
+    fn a_song_answer_must_name_the_job_and_attempt_heard() {
+        let parse = |body: &str| serde_json::from_str::<Answer>(body).is_ok();
+        assert!(parse(r#"{"answer":"yes","play":"p","jobId":"j","attempt":2}"#));
+        assert!(!parse(r#"{"answer":"yes","play":"p","attempt":2}"#), "no job");
+        assert!(!parse(r#"{"answer":"yes","play":"p","jobId":"j"}"#), "no attempt");
     }
 }

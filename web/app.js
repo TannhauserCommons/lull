@@ -4534,9 +4534,9 @@
     'pick-source': function () { var t = P.current(); if (t) App.hooks.sourcePicker(t.id); },
     /* "Right song?" for a YouTube copy no reference could check (ADR-0016): no plays the next copy */
     'verify': function (el) {
-      var t = P.current(), yes = el.getAttribute('data-answer') === 'yes'; if (!t) return;
+      var t = P.current(), yes = el.getAttribute('data-answer') === 'yes'; if (!t || !cur || !cur.job) return;
       var asked = cur, play = P.currentPlay();
-      M.api('/api/tracks/' + encodeURIComponent(t.id) + '/verify', { method: 'POST', body: { answer: yes ? 'yes' : 'no', play: play, jobId: asked && asked.job, attempt: asked ? asked.attempt : undefined } }).then(function () {
+      M.api('/api/tracks/' + encodeURIComponent(t.id) + '/verify', { method: 'POST', body: { answer: yes ? 'yes' : 'no', play: play, jobId: asked.job, attempt: asked.attempt } }).then(function () {
         /* the reply is about the play that was asked: a song that moved on meanwhile is not touched by it */
         if (cur !== asked || P.currentPlay() !== play) return;
         ps.unverified = false; changed('status');
