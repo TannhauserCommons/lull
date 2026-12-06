@@ -129,6 +129,11 @@ pub const MIGRATIONS: Migrations = Migrations {
         -- was accepted: a cold cache (no listing after a restart) keeps that tier for the copy.
         ALTER TABLE soulseek_match_evidence ADD COLUMN length_agrees INTEGER NOT NULL DEFAULT 0;
     "#,
+        r#"
+        -- Marks that files finished before match evidence existed were carried over (Cache::carry_over_legacy):
+        -- once, at the upgrade, so a copy refused later stays refused across restarts.
+        CREATE TABLE soulseek_legacy_carried (done INTEGER NOT NULL);
+    "#,
     ],
 };
 
