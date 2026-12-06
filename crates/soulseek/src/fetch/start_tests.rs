@@ -388,7 +388,7 @@ fn lone_fetch(h: &Hub) -> Arc<Fetch> {
 }
 
 /// The hedged start's one ask, against `user`'s copy of the song, as the start's order passes it.
-async fn hedged_ask(h: &Hub, f: &Fetch, source: &super::Source) -> Result<(bool, Vec<SourceRef>)> {
+async fn hedged_ask(h: &Hub, f: &Fetch, source: &super::Source) -> Result<(super::race::Hedged, Vec<SourceRef>)> {
     let claim = h
         .fetcher
         .lanes
@@ -402,7 +402,7 @@ async fn hedged_ask(h: &Hub, f: &Fetch, source: &super::Source) -> Result<(bool,
         .hedge(f, source.clone(), claim, &mut tried, &mut asks, &mut stop)
         .await
         .map_err(|_| Error::internal("the hedge stopped"))?;
-    Ok((won.is_some(), tried))
+    Ok((won, tried))
 }
 
 /// Hedging: a copy another transfer finished before the ask could open it is the song's already.
@@ -436,17 +436,18 @@ async fn a_hedged_ask_that_meets_a_finished_copy_blames_no_peer_and_puts_it_back
         .await?;
     h.fetcher.cache.certify(&f.track, &copy).await?;
 
-    let (won, tried) = hedged_ask(&h, &f, &source).await?;
-    assert!(!won, "a finished copy is not a lane that sent");
+    let (hedged, _) = hedged_ask(&h, &f, &source).await?;
+    let super::race::Hedged::Finished(found) = hedged else {
+        return Err(Error::internal(
+            "the finished copy is handed back for the start to serve",
+        ));
+    };
+    assert_eq!(found.source_ref(), copy, "the copy handed back is the finished one");
     assert!(h.asked().is_empty(), "no request went to the peer: {:?}", h.asked());
     assert!(
         f.now().failed_peers.is_empty(),
         "no peer failed: {:?}",
         f.now().failed_peers
-    );
-    assert!(
-        tried.is_empty(),
-        "the copy is back for the start's own order: {tried:?}"
     );
     Ok(())
 }
@@ -470,7 +471,7 @@ async fn a_hedged_ask_that_meets_a_busy_file_blames_no_peer() -> Result<()> {
     let _reader = h.fetcher.cache.hold_file(&path);
 
     let (won, tried) = hedged_ask(&h, &f, &source).await?;
-    assert!(!won);
+    assert!(matches!(won, super::race::Hedged::Gave));
     assert!(h.asked().is_empty(), "no request went to the peer: {:?}", h.asked());
     let p = f.now();
     assert!(p.failed_peers.is_empty(), "no peer failed: {:?}", p.failed_peers);
@@ -511,7 +512,7 @@ async fn a_partial_copy_another_entry_reads_is_not_resumed() -> Result<()> {
     let _reader = h.fetcher.cache.hold_file(&path);
 
     let (won, tried) = hedged_ask(&h, &f, &source).await?;
-    assert!(!won);
+    assert!(matches!(won, super::race::Hedged::Gave));
     assert!(h.asked().is_empty(), "no request went to the peer: {:?}", h.asked());
     assert!(f.now().failed_peers.is_empty(), "no peer failed");
     assert_eq!(tried, [copy], "a busy partial is not asked again by this start");
@@ -847,11 +848,15 @@ async fn a_finished_hedge_copy_ends_the_asking_and_is_left_to_the_start() -> Res
     let (won, tried) = tokio::time::timeout(Duration::from_secs(20), hedged_ask(&h, &f, &source))
         .await
         .map_err(|_| Error::internal("the hedge never ended: the finished copy kept being asked"))??;
-    assert!(!won, "no lane sent");
-    assert!(
-        !tried.contains(&second),
-        "the finished copy is back for the start's own order"
+    let super::race::Hedged::Finished(found) = won else {
+        return Err(Error::internal("the finished copy is handed back, not lost"));
+    };
+    assert_eq!(
+        found.source_ref(),
+        second,
+        "the finished copy is handed back to the start"
     );
+    assert!(tried.contains(&second), "the finished copy is not asked again");
     assert!(f.now().failed_peers.is_empty(), "no peer is blamed");
     Ok(())
 }
@@ -994,6 +999,18 @@ async fn a_start_serves_the_finished_copy_a_hedge_found_and_asks_nobody_for_it()
         })
         .await?;
     h.fetcher.cache.certify(&track(), &copy).await?;
+    // A better-ranked peer listed while the hedge waits must not postpone the ready copy.
+    let mut late = h
+        .fetcher
+        .sources
+        .ordered(&track(), &h.fetcher.rules.get(), crate::rules::Purpose::Stream)
+        .into_iter()
+        .map(|r| r.source)
+        .find(|s| s.user == "silent")
+        .ok_or_else(|| Error::internal("no silent copy"))?;
+    late.user = "late".into();
+    late.upload_speed = 50_000_000;
+    h.fetcher.sources.add(HashMap::from([(track().id, vec![late])]));
     let opened = Instant::now();
     while !f.now().ranges.has(0) && opened.elapsed() < Duration::from_secs(12) {
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1007,7 +1024,11 @@ async fn a_start_serves_the_finished_copy_a_hedge_found_and_asks_nobody_for_it()
     );
     let p = f.now();
     assert_eq!(p.source.map(|s| s.user).as_deref(), Some("ready"));
-    assert!(p.failed_peers.is_empty(), "no peer is blamed: {:?}", p.failed_peers);
+    assert!(
+        p.failed_peers.iter().all(|f| f.peer == "late"),
+        "only the unservable late listing may be blamed: {:?}",
+        p.failed_peers
+    );
     assert_eq!(
         p.path.as_deref(),
         Some(path.as_path()),

@@ -3118,11 +3118,20 @@ impl Fetcher {
                     .hedge(f, next.clone(), claimed, &mut tried, &mut asks, &mut stop)
                     .await?
                 {
-                    Some(winner) => {
+                    race::Hedged::Won(winner) => {
+                        let winner = *winner;
                         next = winner.source;
                         started = Some(winner.started);
                     }
-                    None => continue,
+                    // Found finished while a peer was silent: served as it is, not left to a fresh
+                    // ranking that a newly listed peer could win.
+                    race::Hedged::Finished(copy) => {
+                        if let Some(path) = self.finished_copy(f, &copy).await? {
+                            return Ok(path);
+                        }
+                        continue;
+                    }
+                    race::Hedged::Gave => continue,
                 }
             }
             // Counted across sources (YouTube included): a reader of an older attempt has the
