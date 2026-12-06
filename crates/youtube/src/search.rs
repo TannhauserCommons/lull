@@ -498,3 +498,92 @@ pub async fn forget(svc: &Service, video: &str) -> Result<()> {
         .await
         .map_err(|e| Error::internal(format!("forgetting a YouTube match: {e}")))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lull_core::ids::{AlbumId, ArtistId, TrackId};
+
+    async fn service() -> std::result::Result<std::sync::Arc<Service>, Box<dyn std::error::Error>> {
+        let data = std::env::temp_dir().join(format!("lull-search-memory-{}", std::process::id()));
+        let mut vars: std::collections::BTreeMap<String, String> =
+            [("LULL_SLSKD_URL", "http://slskd"), ("LULL_SLSKD_API_KEY", "k")]
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect();
+        vars.insert("LULL_DATA_DIR".into(), data.to_string_lossy().into_owned());
+        let config = lull_core::config::Config::from_vars(vars)?;
+        let db = lull_core::db::Db::memory()?;
+        for m in [&lull_core::db::CORE, &crate::MIGRATIONS] {
+            db.migrate(m)?;
+        }
+        let ctx = lull_core::Ctx::new(config, db, lull_core::http::Http::new()?, lull_core::events::Bus::new());
+        Ok(crate::start(&ctx).await?)
+    }
+
+    fn creep(duration: Option<u32>) -> Track {
+        Track {
+            id: TrackId::of("Radiohead", "Pablo Honey", "Creep"),
+            title: "Creep".into(),
+            artist_id: ArtistId::of("Radiohead"),
+            artist: "Radiohead".into(),
+            album_id: AlbumId::of("Radiohead", "Pablo Honey"),
+            album: "Pablo Honey".into(),
+            year: None,
+            no: None,
+            disc: None,
+            duration,
+            tags: vec![],
+            saved: false,
+            file: None,
+        }
+    }
+
+    /// Captain: wrong-match gates must not lose sources. A remembered YouTube answer is for the
+    /// length it was given for, within the 6 s slack: the radio edit under the same id asks again.
+    #[tokio::test]
+    async fn a_remembered_youtube_answer_is_for_the_length_it_was_given_for()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let svc = service().await?;
+        let found = Matched {
+            video: "abc".into(),
+            official: true,
+            section: None,
+        };
+        remember(&svc, &creep(Some(238)), Match::Close, Some(&found)).await?;
+        let key = creep(None).id.as_str().to_owned();
+        remember_availability(&svc, key.clone(), Some(238), Match::Close, true)
+            .await
+            .map_err(|e| Error::internal(format!("{e:?}")))?;
+
+        let answer = |d| {
+            let svc = svc.clone();
+            async move {
+                remembered(&svc, &creep(d), Match::Close)
+                    .await
+                    .map(|r| r.flatten().map(|m| m.video))
+            }
+        };
+        assert_eq!(answer(Some(238)).await?.as_deref(), Some("abc"));
+        assert_eq!(
+            answer(Some(241)).await?.as_deref(),
+            Some("abc"),
+            "3 s apart is one recording"
+        );
+        assert_eq!(answer(Some(257)).await?, None, "a 257 s edit is asked again");
+        assert_eq!(answer(None).await?, None, "a song of no length is asked again");
+
+        for (length, expected) in [
+            (Some(238), Some(true)),
+            (Some(241), Some(true)),
+            (Some(257), None),
+            (None, None),
+        ] {
+            let got = checked(&svc, &key, length, Match::Close)
+                .await
+                .map_err(|e| Error::internal(format!("{e:?}")))?;
+            assert_eq!(got, expected, "availability at {length:?}");
+        }
+        Ok(())
+    }
+}
