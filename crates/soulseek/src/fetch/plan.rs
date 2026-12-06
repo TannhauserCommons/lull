@@ -47,12 +47,12 @@ impl Fetcher {
         let mut peers: HashSet<String> = HashSet::new();
         self.bands(f, bar)
             .into_iter()
-            .map(|(band, mut copies)| {
-                copies.sort_by(lane_order);
+            .map(|(band, copies)| {
+                // `copies` keeps the policy's order (best sound first), so a peer's first copy is its
+                // best; lane readiness only orders who is asked, after that choice.
                 let cached = copies.iter().map(|r| r.source.clone()).collect();
                 let mut asked: Vec<Ranked> = copies
                     .into_iter()
-                    // Best first, so the first copy of a peer is its best.
                     .filter(|r| peers.insert(r.peer.clone()) && self.lanes.polite(&r.peer))
                     .collect();
                 asked.sort_by(lane_order);

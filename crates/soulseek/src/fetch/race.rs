@@ -427,7 +427,7 @@ impl Fetcher {
             };
             let mut lane = match self.open_lane(f, source, claim, permit).await {
                 Ok(lane) => lane,
-                Err(Skipped::Peer(why)) => {
+                Err(Skipped::Peer(why) | Skipped::Busy(why)) => {
                     tracing::debug!(why, "a lane's peer didn't take the request");
                     continue;
                 }
@@ -489,7 +489,7 @@ impl Fetcher {
             .map_err(failed)?;
         let copy = match self.open_copy(f, &source).await {
             Ok(copy) => copy,
-            Err(OpenError::Busy(why)) => return Err(Skipped::Peer(why)),
+            Err(OpenError::Busy(why)) => return Err(Skipped::Busy(why)),
             Err(OpenError::Failed(e)) => return Err(failed(e)),
         };
         let leg = match self
@@ -688,6 +688,8 @@ impl Fetcher {
 enum Skipped {
     /// The peer refused or isn't there: the next candidate.
     Peer(String),
+    /// The file is in use by another entry: this copy is passed over, its peer not blamed.
+    Busy(String),
     /// Something that ends the race (slskd is down, the disk is full).
     Race(Stop),
     /// The copy lay finished in the cache: it wins as it is.
