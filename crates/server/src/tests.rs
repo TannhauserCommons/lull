@@ -1195,7 +1195,7 @@ async fn switching_namesakes_on_rewrites_no_existing_row_on_a_real_shaped_hub() 
     Ok(())
 }
 
-/// LUL2-49 round 14: both players (the web page and the native Classic one) act on a better-copy offer
+/// Both players (the web page and the native Classic one) act on a better-copy offer
 /// through the hub's own routes, and the hub acts on an offer only when its job is named.
 #[tokio::test]
 async fn a_better_copy_switch_or_report_over_http_must_name_the_offers_job() -> Result<(), BoxError> {
@@ -1233,7 +1233,7 @@ async fn a_better_copy_switch_or_report_over_http_must_name_the_offers_job() -> 
 }
 
 /// A paired hub holding one finished, certified cached copy of a song (the cache a restart or a
-/// reload finds), the way real peers' files get there; slskd is never asked.
+/// reload finds), its rows written straight into the hub's database; slskd is never asked.
 struct Cached {
     hub: Arc<Hub>,
     dir: PathBuf,
@@ -1332,7 +1332,7 @@ fn pick(h: &Cached, play: &str, job: &str) -> String {
     format!("peer={}&path={CACHED_PATH_QUERY}&play={play}&job={job}", h.peer)
 }
 
-/// The captain's morning ask (LUL2-47): a reload gives a queue entry a new play id while its saved
+/// A reload gives a queue entry a new play id while its saved
 /// pick still names the Ask job of the play that is gone; the hub plays that pick as the listener's own.
 #[tokio::test]
 async fn a_restored_ask_pick_plays_under_its_new_play() -> Result<(), BoxError> {
