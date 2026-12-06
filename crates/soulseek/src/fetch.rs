@@ -1717,8 +1717,9 @@ impl Fetcher {
     }
 
     /// Transfers the song from `source` to the end and returns the finished file, joining a
-    /// running fetch or reusing the cached file from that same source.
-    pub async fn complete(&self, track: Track, source: SourceRef) -> Result<PathBuf> {
+    /// running fetch or reusing the cached file from that same source. The file comes with a hold
+    /// the save keeps until the library has consumed it: eviction and other writers leave it be.
+    pub async fn complete(&self, track: Track, source: SourceRef) -> Result<(PathBuf, FileHold)> {
         // Not one waiting for the listener's choice: the save already named its copy. A fetch playing a copy only a search result vouched for is joined only for that very
         // file, and only when matching vouches for it too: a save never keeps bytes on a result's
         // say alone, and never rides a fetch that may still pick some other copy of it.
@@ -1740,7 +1741,12 @@ impl Fetcher {
         let joined = match running {
             Some(f) => Some(f),
             None => match self.cache.finished(&track.id, &source).await? {
-                Some(e) if self.cache.certified(&track, &source).await? => return Ok(e.path),
+                Some(e) if self.cache.certified(&track, &source).await? => {
+                    if let Some(hold) = self.hold_recorded(&track, &source, &e.path).await? {
+                        return Ok((e.path, hold));
+                    }
+                    None
+                }
                 _ => None,
             },
         };
@@ -1749,15 +1755,37 @@ impl Fetcher {
         if let Some(f) = joined
             && let Ok((path, got)) = self.wait_saving(&f).await
             && got.as_ref() == Some(&source)
+            && let Some(hold) = self.hold_recorded(&track, &source, &path).await?
         {
-            return Ok(path);
+            return Ok((path, hold));
         }
-        let own = self.start_save(track, source.clone());
+        let own = self.start_save(track.clone(), source.clone());
         let (path, got) = self.wait_saving(&own).await?;
-        match got.as_ref() == Some(&source) {
-            true => Ok(path),
-            false => Err(Error::Conflict("the saved file is not the copy named".into())),
+        if got.as_ref() != Some(&source) {
+            return Err(Error::Conflict("the saved file is not the copy named".into()));
         }
+        self.hold_recorded(&track, &source, &path)
+            .await?
+            .map(|hold| (path, hold))
+            .ok_or_else(|| Error::Conflict("the saved file was replaced before the save took it".into()))
+    }
+
+    /// A hold on `path`, only when the cache still records exactly that file as `source`'s
+    /// finished copy: the hold is taken first, so nothing removes or rewrites the file after the
+    /// check, and a file already gone or replaced is no copy to save.
+    async fn hold_recorded(
+        &self,
+        track: &Track,
+        source: &SourceRef,
+        path: &std::path::Path,
+    ) -> Result<Option<FileHold>> {
+        let hold = self.cache.hold_file(path);
+        let recorded = self
+            .cache
+            .finished(&track.id, source)
+            .await?
+            .is_some_and(|e| e.path == path && path.exists());
+        Ok(recorded.then_some(hold))
     }
 
     /// A save's own fetch: out of the player's way, beside the song's live fetch, when the
@@ -5397,12 +5425,18 @@ mod tests {
             }
             let first = hub.stream(song.clone(), None, &profile).await?;
             assert_eq!(ended(&first).await?.status, Status::Done);
-            let saved = hub.complete(song, named.source_ref()).await?;
+            let (saved, hold) = hub.complete(song, named.source_ref()).await?;
             assert_eq!(
                 std::fs::read(&saved).map_err(|e| Error::internal(e.to_string()))?,
                 b,
                 "the file saved is the named copy's bytes"
             );
+            // The save keeps the file until the library has consumed it: eviction and other
+            // writers leave a held file be.
+            let held = hub.cache.holders(&saved);
+            assert!(held >= 1, "the save's own hold is on the file it named");
+            drop(hold);
+            assert_eq!(hub.cache.holders(&saved), held - 1, "and the hold is that save's alone");
             Ok(())
         }
 

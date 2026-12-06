@@ -556,7 +556,10 @@ async fn a_save_whose_named_copy_drops_asks_no_other_peer() -> Result<()> {
         .ok_or_else(|| Error::internal("the named peer's copy is unknown"))?
         .source
         .source_ref();
-    let saved = tokio::time::timeout(Duration::from_secs(40), h.fetcher.complete(track(), named)).await;
+    let saved = tokio::time::timeout(Duration::from_secs(40), async {
+        h.fetcher.complete(track(), named).await.map(|(path, _hold)| path)
+    })
+    .await;
     assert!(matches!(saved, Ok(Err(_))), "the save fails: {saved:?}");
     assert_eq!(h.asked(), ["named"], "nobody else was asked");
     Ok(())
