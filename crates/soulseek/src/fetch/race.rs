@@ -14,6 +14,7 @@
 //! The winner's running leg goes to `Fetcher::legs`, which carries on and never asks again.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -48,6 +49,9 @@ const TICK: Duration = Duration::from_millis(250);
 pub(super) struct Round {
     pub band: Band,
     pub candidates: Vec<Source>,
+    /// Every copy of the band, whoever its peer and whatever the lanes' limits: a finished copy in
+    /// the cache asks nobody, so none of those limits applies to reusing it.
+    pub cached: Vec<Source>,
 }
 
 /// What a race came to.
@@ -58,6 +62,8 @@ pub(super) enum Raced {
     Kept(Box<Lane>),
     /// Nothing sent.
     Lost,
+    /// A copy of the band whose turn it was lay finished in the cache: nobody was asked.
+    Finished(PathBuf, String),
 }
 
 /// The copy that won: its source and what it has running.
@@ -84,6 +90,8 @@ struct Counts {
     won_at: Mutex<Option<Instant>>,
     asked: AtomicUsize,
     cancelled: AtomicUsize,
+    /// A finished copy found at a band's entry or after a lane's claim, and its peer.
+    finished: Mutex<Option<(PathBuf, String)>>,
 }
 
 /// One request to a peer, running.
@@ -251,6 +259,21 @@ impl Fetcher {
         let mut outcome: Result<Option<Lane>, Stop> = Ok(None);
         for round in rounds {
             report.bands.push(round.band);
+            // Each band gets its turn at what already lies in the cache, highest first, so a
+            // lower band's finished copy never ends a race a higher band is still entered in.
+            match self.finished_in(f, &round).await {
+                Ok(None) => {}
+                Ok(Some(found)) => {
+                    if let Ok(mut at) = counts.finished.lock() {
+                        *at = Some(found);
+                    }
+                    break;
+                }
+                Err(e) => {
+                    outcome = Err(e);
+                    break;
+                }
+            }
             match self.round(f, round, priority, &kept, &counts, stop).await {
                 Ok(None) => {}
                 other => {
@@ -258,7 +281,11 @@ impl Fetcher {
                     break;
                 }
             }
+            if counts.finished.lock().is_ok_and(|found| found.is_some()) {
+                break;
+            }
         }
+        let finished = counts.finished.lock().ok().and_then(|mut found| found.take());
         let kept = kept.into_inner().ok().flatten();
         let won_at = counts.won_at.lock().ok().and_then(|w| *w);
         let done = |report: &mut Report, counts: &Counts, to: Option<Instant>, winner: Option<String>| {
@@ -267,6 +294,13 @@ impl Fetcher {
             report.took = to.unwrap_or_else(Instant::now).duration_since(began);
             report.winner = winner;
         };
+        if let (Some((path, peer)), Ok(None)) = (finished, &outcome) {
+            if let Some((_, lane)) = kept {
+                self.cancel_lane(*lane, &counts, true).await;
+            }
+            done(report, &counts, None, Some(peer.clone()));
+            return Ok(Raced::Finished(path, peer));
+        }
         match outcome {
             Ok(Some(lane)) => {
                 if let Some((_, lane)) = kept {
@@ -290,6 +324,17 @@ impl Fetcher {
                 Err(e)
             }
         }
+    }
+
+    /// The first copy of the band's round that lies finished in the cache and that matching
+    /// vouched for, best first. A cache that can't be read is the race's error, never a miss.
+    async fn finished_in(&self, f: &Fetch, round: &Round) -> Result<Option<(PathBuf, String)>, Stop> {
+        for source in &round.cached {
+            if let Some(path) = self.finished_copy(f, source).await? {
+                return Ok(Some((path, source.user.clone())));
+            }
+        }
+        Ok(None)
     }
 
     /// One round: up to `LANES_PER_ROUND` lanes at once over `ROUND_PEERS` peers; the first lane
@@ -371,6 +416,13 @@ impl Fetcher {
                     continue;
                 }
                 Err(Skipped::Race(stop)) => return Err(stop),
+                Err(Skipped::Done(path, peer)) => {
+                    if let Ok(mut found) = ctx.counts.finished.lock() {
+                        found.get_or_insert((path, peer));
+                    }
+                    ctx.over.send_replace(true);
+                    return Ok(None);
+                }
             };
             ctx.counts.asked.fetch_add(1, Ordering::Relaxed);
             match self.tend(f, &mut lane, Mode::Round, &mut over, &mut stop).await {
@@ -395,7 +447,11 @@ impl Fetcher {
     async fn open_lane(&self, f: &Fetch, source: Source, claim: Claim, permit: Permit) -> Result<Lane, Skipped> {
         let failed = |e: lull_core::Error| Skipped::Race(Stop::Failed(reason(&e)));
         let copy_ref = source.source_ref();
-        // A copy already finished in the cache is someone's: a lane never rewrites it.
+        // A copy another transfer finished while this lane waited for its claim is reused as it
+        // lies, vouched for or not: a lane never rewrites a finished file.
+        if let Some(path) = self.finished_copy(f, &source).await.map_err(Skipped::Race)? {
+            return Err(Skipped::Done(path, source.user.clone()));
+        }
         if self
             .cache
             .finished(&f.track.id, &copy_ref)
@@ -615,4 +671,6 @@ enum Skipped {
     Peer(String),
     /// Something that ends the race (slskd is down, the disk is full).
     Race(Stop),
+    /// The copy lay finished in the cache: it wins as it is.
+    Done(PathBuf, String),
 }

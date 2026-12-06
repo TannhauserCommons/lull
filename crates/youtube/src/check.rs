@@ -430,6 +430,10 @@ struct SavedFile {
     file: lull_core::model::FileFacts,
 }
 
+/// The most a library file may be for it to be staged and fingerprinted (a lossless album track
+/// fits well within it).
+const MAX_STAGED_BYTES: u64 = 256 * 1024 * 1024;
+
 /// The song's saved library file, fingerprinted once (its first 4 minutes).
 async fn library_ref(svc: &Service, track: &Track) -> Option<Kept> {
     let library = svc.checks.library.get()?.clone();
@@ -441,6 +445,10 @@ async fn library_ref(svc: &Service, track: &Track) -> Option<Kept> {
     // The row must name its file's size: the bytes read are the row's file only when they are as
     // many as it says, whichever file the library's stream chose.
     let size = row.file.size_bytes?;
+    // Staging is bounded: a file larger than any song worth checking is never copied whole.
+    if size == 0 || size > MAX_STAGED_BYTES {
+        return None;
+    }
     let resp = library.stream(&track.id, None).await.ok()?;
     let item = item_of(&resp)?;
     let dir = svc.dir.join("check");
@@ -448,9 +456,18 @@ async fn library_ref(svc: &Service, track: &Track) -> Option<Kept> {
     // One file per read: two checks of the same song never write or remove each other's bytes.
     static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let read = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    // Removed when this check ends however it does, a dropped (cancelled) one included.
+    // Removed when its owner ends however it does: this check, or the decoder it is handed to.
     let scratch = Scratch(dir.join(format!("library-{}-{read}", plain(&stamp(track)))));
     let (written, digest) = copy_body(resp.into_body(), &scratch.0, size).await?;
+    // A first read shorter than the row's size is not its file: no second read is spent on it.
+    if written != size {
+        return None;
+    }
+    // The handle decoded is the one whose bytes were measured; the path is not opened again.
+    let handle = std::fs::File::open(&scratch.0).ok()?;
+    if handle.metadata().ok()?.len() != size {
+        return None;
+    }
     // Both reads are of the row validated first: it is this recording and file still after the
     // second read (a save replacing the file during either is not it), and the second read is these
     // very bytes (a file of the same length written in between is not the audio fingerprinted).
@@ -458,18 +475,21 @@ async fn library_ref(svc: &Service, track: &Track) -> Option<Kept> {
         Ok(again) if item_of(&again).as_ref() == Some(&item) => digest_body(again.into_body(), size).await,
         _ => None,
     };
-    let steady = written == size
-        && again == Some((size, digest))
-        && saved_recording(&library, track).await.is_some_and(|now| now == row);
+    let steady = again == Some((size, digest)) && saved_recording(&library, track).await.is_some_and(|now| now == row);
     if !steady {
         return None;
     }
-    let p = scratch.0.clone();
-    let print = tokio::task::spawn_blocking(move || sound::print_file(&p, Some(FILE_SPAN_S)))
-        .await
-        .ok()?
-        .map_err(|why| tracing::debug!(why, "fingerprinting the library's copy"))
-        .ok()?;
+    // The decoder owns the scratch file from here: a check dropped while it decodes leaves the file
+    // to it, and it is removed when decoding ends.
+    let extension = scratch.0.extension().and_then(|e| e.to_str()).map(str::to_owned);
+    let print = tokio::task::spawn_blocking(move || {
+        let _owned = scratch;
+        sound::print_open(handle, extension.as_deref(), Some(FILE_SPAN_S))
+    })
+    .await
+    .ok()?
+    .map_err(|why| tracing::debug!(why, "fingerprinting the library's copy"))
+    .ok()?;
     // The decoded audio is as long as the saved recording: the bytes are its own.
     if is_the_audio(track, print.seconds, Some(FILE_SPAN_S)) != Some(true) {
         return None;
@@ -1600,6 +1620,76 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// Staging is bounded and a short first read ends the check at once: a row naming more bytes
+    /// than any song worth checking is never read, and a read shorter than the row's size is not
+    /// followed by a second read. Neither leaves a scratch file.
+    #[tokio::test]
+    async fn a_library_file_too_big_or_short_of_its_row_is_refused_before_a_second_read()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        struct Counting(Shelf, std::sync::atomic::AtomicUsize);
+        #[async_trait::async_trait]
+        impl Library for Counting {
+            async fn search(&self, q: &str, n: usize) -> lull_core::Result<Vec<Track>> {
+                self.0.search(q, n).await
+            }
+            async fn saved(&self, ids: &[TrackId]) -> lull_core::Result<Vec<Track>> {
+                self.0.saved(ids).await
+            }
+            async fn stream(
+                &self,
+                id: &TrackId,
+                range: Option<axum::http::HeaderValue>,
+            ) -> lull_core::Result<axum::response::Response> {
+                self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.0.stream(id, range).await
+            }
+        }
+        let (svc, data) = service("bounded").await?;
+        std::fs::create_dir_all(&data)?;
+        let file = data.join("saved.wav");
+        tone(&file)?;
+        let bytes = std::fs::read(&file)?;
+        let (big, short) = (
+            Track {
+                id: TrackId("t-big".into()),
+                ..song()
+            },
+            Track {
+                id: TrackId("t-short".into()),
+                ..song()
+            },
+        );
+        let library = Arc::new(Counting(
+            Shelf(vec![
+                saved_as(&big, &bytes, Some(MAX_STAGED_BYTES + 1)),
+                saved_as(&short, &bytes, Some(bytes.len() as u64 + 1)),
+            ]),
+            std::sync::atomic::AtomicUsize::new(0),
+        ));
+        svc.use_library(library.clone());
+        assert!(
+            library_ref(&svc, &big).await.is_none(),
+            "a file past the bound is not staged"
+        );
+        assert_eq!(
+            library.1.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "and is never read"
+        );
+        assert!(
+            library_ref(&svc, &short).await.is_none(),
+            "a short first read is not the row's file"
+        );
+        assert_eq!(
+            library.1.load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "and no second read follows it"
+        );
+        assert!(scratch_files(&svc).is_empty(), "left behind: {:?}", scratch_files(&svc));
+        let _ = std::fs::remove_dir_all(&data);
+        Ok(())
+    }
+
     /// A library that stops reporting the row after the bytes were read (the saved file removed
     /// in between) leaves no scratch file behind, and no reference.
     #[tokio::test]
@@ -1837,6 +1927,8 @@ pub(crate) mod tests {
         );
         assert!(scratch_files(&svc).is_empty(), "left behind: {:?}", scratch_files(&svc));
 
+        // A service binds its library once: the stalled read needs its own.
+        let (svc, stall_data) = service("odd-stall").await?;
         svc.use_library(Arc::new(Misbehaving(
             shelf(),
             Odd::Stall,
@@ -1849,6 +1941,7 @@ pub(crate) mod tests {
             "a dropped check left {:?}",
             scratch_files(&svc)
         );
+        let _ = std::fs::remove_dir_all(&stall_data);
         let _ = std::fs::remove_dir_all(&data);
         Ok(())
     }

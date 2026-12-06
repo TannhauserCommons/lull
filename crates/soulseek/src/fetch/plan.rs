@@ -21,21 +21,17 @@ use crate::sources::Ranked;
 
 impl Fetcher {
     /// The copies a song playing `bar.playing` may switch to, by band, highest first: every known
-    /// copy the preset allows (`policy::better`) that no other fetch is writing, best first in its
-    /// band. Neither the lanes' politeness nor their one-copy-per-peer rule applies: they limit
+    /// copy the preset allows (`policy::better`), best first in its band: one another fetch is
+    /// writing keeps its place (the race waits its turn at the claim). Neither the lanes' politeness nor their one-copy-per-peer rule applies: they limit
     /// who is asked, and a copy already in the cache asks nobody.
     fn bands(&self, f: &Fetch, bar: &Bar) -> Vec<(lull_core::quality::Band, Vec<Ranked>)> {
         let rules = self.rules_of(f);
         let duration = f.track.duration;
-        let held = self.held_elsewhere(f);
         let known = self
             .sources
             .ordered_with(&f.track, &rules, Purpose::Stream, &f.evidence());
         let mut bands: Vec<(lull_core::quality::Band, Vec<Ranked>)> = Vec::new();
         for r in policy::better(&rules.stream, self.sources.preferred(), known, bar, duration) {
-            if held.iter().any(|h| r.source.is(h)) {
-                continue;
-            }
             let band = policy::band(&r.source, duration);
             match bands.last_mut() {
                 Some((last, copies)) if *last == band => copies.push(r),
@@ -51,48 +47,22 @@ impl Fetcher {
         let mut peers: HashSet<String> = HashSet::new();
         self.bands(f, bar)
             .into_iter()
-            .filter_map(|(band, copies)| {
+            .map(|(band, mut copies)| {
+                copies.sort_by(lane_order);
+                let cached = copies.iter().map(|r| r.source.clone()).collect();
                 let mut asked: Vec<Ranked> = copies
                     .into_iter()
                     // Best first, so the first copy of a peer is its best.
                     .filter(|r| peers.insert(r.peer.clone()) && self.lanes.polite(&r.peer))
                     .collect();
                 asked.sort_by(lane_order);
-                (!asked.is_empty()).then(|| Round {
+                Round {
                     band,
                     candidates: asked.into_iter().map(|r| r.source).collect(),
-                })
+                    cached,
+                }
             })
             .collect()
-    }
-
-    /// A better copy another transfer already finished, and matching vouched for, wins as it lies
-    /// in the cache: racing would ask its peer for the file again. The bands are walked highest
-    /// first, every copy of a band considered, up to the first band the race will ask (`rounds`):
-    /// a finished copy of a lower band never ends a race a higher one is still entered in. A cache
-    /// that can't be read stops the race, never starts a write.
-    async fn finished_winner(
-        &self,
-        f: &Fetch,
-        bar: &Bar,
-        rounds: &[Round],
-        report: &mut Report,
-    ) -> Result<Option<PathBuf>, Stop> {
-        for (band, mut copies) in self.bands(f, bar) {
-            copies.sort_by(lane_order);
-            for r in copies {
-                if let Some(path) = self.finished_copy(f, &r.source).await? {
-                    report.winner = Some(r.source.user.clone());
-                    self.said(f, report);
-                    f.won.store(true, Ordering::Relaxed);
-                    return Ok(Some(path));
-                }
-            }
-            if rounds.iter().any(|round| round.band == band) {
-                break;
-            }
-        }
-        Ok(None)
     }
 
     /// The better copy of the song playing (ADR-0018): its candidates are raced, and the winner's
@@ -123,9 +93,6 @@ impl Fetcher {
         began: Instant,
     ) -> Result<PathBuf, Stop> {
         let mut rounds = self.rounds(f, bar);
-        if let Some(path) = self.finished_winner(f, bar, &rounds, report).await? {
-            return Ok(path);
-        }
         if rounds.is_empty() {
             // Nothing known to switch to: one more search, behind the player's and preloads'.
             self.update(f, |p| p.status = Status::Finding);
@@ -136,9 +103,6 @@ impl Fetcher {
                 () = stopped(stop) => return Err(Stop::Cancelled),
             }
             rounds = self.rounds(f, bar);
-            if let Some(path) = self.finished_winner(f, bar, &rounds, report).await? {
-                return Ok(path);
-            }
         }
         if rounds.is_empty() {
             self.stays(f, "no better copy turned up");
@@ -161,6 +125,12 @@ impl Fetcher {
                 report.winner = kept.as_ref().ok().map(|w| w.source.user.clone());
                 self.said(f, report);
                 kept?
+            }
+            Raced::Finished(path, peer) => {
+                report.winner = Some(peer);
+                self.said(f, report);
+                f.won.store(true, Ordering::Relaxed);
+                return Ok(path);
             }
             Raced::Lost => {
                 self.stays(f, &format!("no better copy sent in time ({})", report.summary()));

@@ -291,10 +291,7 @@ impl Fetcher {
         // out from under its reader.
         let own = u32::from(f.holds(&path));
         if ranges.total() == 0 && self.cache.holders(&path) > own {
-            return Err(OpenError::Busy(format!(
-                "{} is being played by another entry",
-                path.display()
-            )));
+            return Err(OpenError::Busy("that copy is being played by another entry".into()));
         }
         let mut open = OpenOptions::new();
         open.read(true).write(true).create(true);

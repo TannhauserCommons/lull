@@ -169,6 +169,13 @@ impl Fetcher {
             Ok(lane) => lane,
             Err(Skipped::Peer(why)) => return Ok(Asked::Gave(Box::new(source), format!("{user}: {why}"))),
             Err(Skipped::Race(stop)) => return Err(stop),
+            // The start's own order reuses a finished copy on its next turn.
+            Err(Skipped::Done(..)) => {
+                return Ok(Asked::Gave(
+                    Box::new(source),
+                    format!("{user}: the copy is already here"),
+                ));
+            }
         };
         counts.asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match self.tend(f, &mut lane, Mode::Hedge, &mut over, &mut stop).await {
