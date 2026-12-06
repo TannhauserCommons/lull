@@ -10,7 +10,7 @@ use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use tokio::fs::{File, OpenOptions};
+use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::watch;
 
@@ -291,17 +291,20 @@ impl Fetcher {
         // the song out from under its reader) or resume it (writing bytes into a file whose reader
         // already trusts what it holds).
         let own = u32::from(f.holds(&path));
-        let mut open = OpenOptions::new();
-        open.read(true).write(true).create(true);
-        let file = open.open(&path).await.map_err(|e| io(&path, e))?;
-        // Checked after the awaited open and before any byte changes, with nothing awaited between:
-        // a reader that took the file while it opened is met, and the file is untouched.
-        if self.cache.holders(&path) > own {
+        // Admission and the first change (the open, and the cut to nothing of a new copy) are one
+        // step under the cache's lock: a reader cannot take the file between the check and the
+        // byte that changes.
+        let admitted = self.cache.write_unless_held(&path, own, || {
+            let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
+            if ranges.total() == 0 {
+                file.set_len(0)?;
+            }
+            Ok(file)
+        });
+        let Some(file) = admitted.map_err(|e| io(&path, e))? else {
             return Err(OpenError::Busy("that copy is being played by another entry".into()));
-        }
-        if ranges.total() == 0 {
-            file.set_len(0).await.map_err(|e| io(&path, e))?;
-        }
+        };
+        let file = tokio::fs::File::from_std(file);
         let saved = ranges.total();
         Ok(Copy {
             path,
