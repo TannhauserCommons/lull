@@ -3009,6 +3009,21 @@ impl Fetcher {
             })
     }
 
+    /// Whether a pick naming `job` is refused: its offer is closed while the play that asked still runs. A play
+    /// with no running fetch (the player reloaded or restarted and gave the entry a new play, or its fetch was
+    /// dropped) has no offer to answer, so its saved pick opens as the listener's own pick, as it always did.
+    pub fn offer_closed(
+        &self,
+        track: &TrackId,
+        profile: &StreamProfile,
+        play: Option<&str>,
+        copy: &SourceRef,
+        job: &str,
+    ) -> bool {
+        let running = play.is_some_and(|p| self.by_play(&(track.clone(), profile.clone()), p).is_some());
+        running && !self.offer_open(track, profile, play, copy, job)
+    }
+
     /// The copy the waiting play `play` listed as a choice (Ask) that `pick` names, and whether
     /// that play's own selected file offered it: only the play that asked can accept the answer.
     pub fn offered(

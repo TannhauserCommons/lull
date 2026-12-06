@@ -837,6 +837,40 @@ async fn an_accepted_answer_reopens_before_its_source_and_after_a_fallback() -> 
     Ok(())
 }
 
+/// A saved Ask pick keeps its job in the queue, but a reload or restart gives the entry a new play: with no
+/// running fetch for that play there is no offer to answer, so the pick opens (as on the default branch). While
+/// the asking play runs, a stale job is still refused.
+#[tokio::test]
+async fn an_ask_pick_restored_under_a_new_play_is_not_refused() -> Result<()> {
+    let h = hub(Rules::default(), vec![]).await?;
+    let stream = h.fetcher.rules.get().stream;
+    let f = lone_fetch(&h);
+    let _ = f.play.set("a".into());
+    let asked = SourceRef {
+        user: "asked".into(),
+        path: on("Album"),
+        size: SIZE as u64,
+    };
+    let _ = f.picked_copy.set(asked.clone());
+    let _ = f.answers.set("the-asking-job".into());
+    let id = track().id;
+    assert!(
+        !h.fetcher
+            .offer_closed(&id, &stream, Some("a"), &asked, "the-asking-job")
+    );
+    assert!(
+        h.fetcher
+            .offer_closed(&id, &stream, Some("a"), &asked, "an-earlier-job")
+    );
+    assert!(
+        !h.fetcher
+            .offer_closed(&id, &stream, Some("restored"), &asked, "the-asking-job"),
+        "a new play id after a reload has no offer to answer"
+    );
+    assert!(!h.fetcher.offer_closed(&id, &stream, None, &asked, "the-asking-job"));
+    Ok(())
+}
+
 /// A late No from one entry that plays through a shared fetch stops that entry only: the other
 /// keeps its transfer and its file, while the recording's refusal still holds for later choices.
 #[tokio::test]

@@ -278,10 +278,11 @@ async fn stream(
                     job,
                 },
                 None => {
-                    // A pick that names the job that offered it answers that offer or nothing:
-                    // an offer that is gone never becomes a manual pick of the same file.
+                    // A pick that names the job that offered it answers that offer or nothing
+                    // while the play that asked still runs; a play that is gone (a reload gave the
+                    // entry a new one) has no offer left, and its saved pick plays as a pick.
                     if let Some(job) = &job
-                        && !svc.fetcher.offer_open(
+                        && svc.fetcher.offer_closed(
                             &track.id,
                             &profile,
                             play.as_deref(),
