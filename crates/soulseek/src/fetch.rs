@@ -284,12 +284,9 @@ pub struct Fetch {
     /// The player's own identity for the play (its queue entry): two entries choosing the same
     /// file, a replay and a preload are told apart by it, a range request shares it.
     play: std::sync::OnceLock<String>,
-    /// The other entries sharing this transfer: a repeated entry with no selected file of its own
-    /// joins a running bare fetch of the same recording instead of starting a second writer.
-    joined: Mutex<Vec<String>>,
-    /// Entries that stopped while another entry still plays through this fetch: their token no
-    /// longer counts, and the transfer runs on for the others.
-    left: Mutex<Vec<String>>,
+    /// The entries sharing this transfer beyond its owner, and which have stopped: one lock, so
+    /// that the last entry's stop and another entry's join cannot both succeed.
+    crowd: Mutex<Crowd>,
     /// An upgrade's bar: it fetches only a copy better than the one the player has.
     bar: Option<Bar>,
     /// What it was started for beside the player's fetch, if it was: fixed when it starts, so
@@ -352,38 +349,85 @@ impl Want {
     }
 }
 
+/// The entries of one transfer: its owner (the fetch's `play`), the entries that joined it and
+/// those that stopped while others still played.
+#[derive(Default)]
+struct Crowd {
+    joined: Vec<String>,
+    left: Vec<String>,
+    closed: bool,
+}
+
+/// What an entry's stop did to the transfer it played through.
+enum Release {
+    Absent,
+    Left,
+    Last,
+}
+
+impl Crowd {
+    fn counts(&self, owner: Option<&str>, play: &str) -> bool {
+        (owner == Some(play) || self.joined.iter().any(|p| p == play)) && !self.left.iter().any(|p| p == play)
+    }
+
+    fn entries(&self, owner: Option<&str>) -> Vec<String> {
+        owner
+            .into_iter()
+            .map(str::to_owned)
+            .chain(self.joined.iter().cloned())
+            .filter(|p| self.counts(owner, p))
+            .collect()
+    }
+}
+
 impl Fetch {
     /// Whether the queue entry `play` plays through this fetch.
     fn has_play(&self, play: &str) -> bool {
-        (self.play.get().map(String::as_str) == Some(play)
-            || self.joined.lock().is_ok_and(|j| j.iter().any(|p| p == play)))
-            && !self.left.lock().is_ok_and(|l| l.iter().any(|p| p == play))
+        self.crowd
+            .lock()
+            .is_ok_and(|c| c.counts(self.play.get().map(String::as_str), play))
     }
 
-    /// An entry stops while others still play through this fetch: only its own token goes.
-    fn leave_play(&self, play: &str) {
-        if let Ok(mut left) = self.left.lock() {
-            left.push(play.to_owned());
+    /// The entry joins the transfer; `false` once its last entry stopped, which leaves the caller
+    /// to open a fresh fetch rather than read one being cancelled.
+    fn join_play(&self, play: &str) -> bool {
+        let Ok(mut crowd) = self.crowd.lock() else {
+            return false;
+        };
+        if crowd.closed {
+            return false;
         }
+        crowd.left.retain(|p| p != play);
+        if !crowd.counts(self.play.get().map(String::as_str), play) {
+            crowd.joined.push(play.to_owned());
+        }
+        true
     }
 
-    fn join_play(&self, play: &str) {
-        if let Ok(mut left) = self.left.lock() {
-            left.retain(|p| p != play);
+    /// The entry stops. It is `Last` only when no other entry plays through the fetch, and the
+    /// fetch then takes no more entries: deciding and closing are one step.
+    fn release_play(&self, play: &str) -> Release {
+        let Ok(mut crowd) = self.crowd.lock() else {
+            return Release::Absent;
+        };
+        let owner = self.play.get().map(String::as_str);
+        if !crowd.counts(owner, play) {
+            return Release::Absent;
         }
-        if !self.has_play(play)
-            && let Ok(mut joined) = self.joined.lock()
-        {
-            joined.push(play.to_owned());
+        if crowd.entries(owner).iter().any(|other| other != play) {
+            crowd.left.push(play.to_owned());
+            return Release::Left;
         }
+        crowd.closed = true;
+        Release::Last
     }
 
     /// Every entry playing through this fetch.
     fn plays(&self) -> Vec<String> {
-        let mut all: Vec<String> = self.play.get().cloned().into_iter().collect();
-        all.extend(self.joined.lock().map(|j| j.clone()).unwrap_or_default());
-        all.retain(|p| self.has_play(p));
-        all
+        self.crowd
+            .lock()
+            .map(|c| c.entries(self.play.get().map(String::as_str)))
+            .unwrap_or_default()
     }
 
     /// A search result's file selected for this play joins the ordinary choice of copies.
@@ -666,12 +710,10 @@ impl Fetcher {
         let Some(play) = play.filter(|p| !p.is_empty()) else {
             return self.stop_streaming(track, profile);
         };
-        if let Some(f) = self.by_play(&key, play) {
-            if f.plays().iter().any(|other| other != play) {
-                f.leave_play(play);
-            } else {
-                self.stop_fetch(&key, &f);
-            }
+        if let Some(f) = self.by_play(&key, play)
+            && matches!(f.release_play(play), Release::Last)
+        {
+            self.stop_fetch(&key, &f);
         }
     }
 
@@ -953,18 +995,19 @@ impl Fetcher {
                 // A fetch that steps aside becomes the song's upgrade and belongs to no queue
                 // position: the entry joins it only when it stays, so every position has one owner.
                 if !(pick.is_none() && mode == Mode::StartFast && self.make_way(&f)) {
-                    if let Some(p) = &play {
-                        f.join_play(p);
+                    // An entry that stopped as this one arrived closed the fetch: it is no one's now.
+                    if play.as_deref().is_none_or(|p| f.join_play(p)) {
+                        want(&f, |w| w.streaming = true);
+                        self.cache.touch(&track.id).await?;
+                        // Every opening tells the player where the song stands now: a preload or save
+                        // it joins, and equally a song it streamed before (a replay, a reload). A
+                        // finished transfer sends nothing more, so without this the player only
+                        // knows what it buffered itself and refuses to seek past it.
+                        self.bus.publish("stream", self.player_event(&f, &f.now()));
+                        self.better_later(&f);
+                        return Ok(f);
                     }
-                    want(&f, |w| w.streaming = true);
-                    self.cache.touch(&track.id).await?;
-                    // Every opening tells the player where the song stands now: a preload or save
-                    // it joins, and equally a song it streamed before (a replay, a reload). A
-                    // finished transfer sends nothing more, so without this the player only
-                    // knows what it buffered itself and refuses to seek past it.
-                    self.bus.publish("stream", self.player_event(&f, &f.now()));
-                    self.better_later(&f);
-                    return Ok(f);
+                    self.forget(&f);
                 }
             } else {
                 self.let_go(&key, &f);
@@ -1880,8 +1923,7 @@ impl Fetcher {
             picked_copy: std::sync::OnceLock::new(),
             evidence: Mutex::new(Vec::new()),
             play: std::sync::OnceLock::new(),
-            joined: Mutex::default(),
-            left: Mutex::default(),
+            crowd: Mutex::default(),
             bar,
             beside,
             racing: AtomicBool::new(beside == Some(Beside::Racer)),
@@ -4280,7 +4322,16 @@ mod tests {
         }
 
         async fn with_youtube(fake: &Fake, rules: Rules, youtube: Arc<dyn Youtube>) -> Result<Fetcher> {
-            let db = lull_core::db::Db::memory()?;
+            with_db(fake, lull_core::db::Db::memory()?, rules, youtube).await
+        }
+
+        /// A hub over `db`: a restart reopens the same database file and the same cache folder.
+        async fn with_db(
+            fake: &Fake,
+            db: lull_core::db::Db,
+            rules: Rules,
+            youtube: Arc<dyn Youtube>,
+        ) -> Result<Fetcher> {
             db.migrate(&crate::MIGRATIONS)?;
             let bus = Bus::new();
             let cache = Cache::new(db.clone(), Services::new(bus.clone()), fake.root.clone(), u64::MAX / 2);
@@ -4724,7 +4775,14 @@ mod tests {
             let fake = Fake::start(HashMap::from([(REMOTE.to_owned(), bytes.clone())]), peer)
                 .await
                 .map_err(|e| Error::internal(e.to_string()))?;
-            let hub = with_youtube(&fake, Rules::default(), Arc::new(NoYoutube)).await?;
+            let db_dir = fake.root.join("hub-db");
+            let hub = with_db(
+                &fake,
+                lull_core::db::Db::open(&db_dir)?,
+                Rules::default(),
+                Arc::new(NoYoutube),
+            )
+            .await?;
             let mut file = shared("peer", REMOTE, bytes.len() as u64, "mp3", Some(320), false);
             file.length = None;
             let profile = Rules::default().stream;
@@ -4747,10 +4805,25 @@ mod tests {
                     Err(_) => false,
                 }
             };
-            let restarted = with_youtube(&fake, Rules::default(), Arc::new(NoYoutube)).await?;
+            // The hub restarts from its database file and cache folder alone, and the peer is no
+            // longer asked for anything: the replay is the cached file.
+            let (searched, started) = (fake.searches().len(), fake.starts().len());
+            drop(hub);
+            let restarted = with_db(
+                &fake,
+                lull_core::db::Db::open(&db_dir)?,
+                Rules::default(),
+                Arc::new(NoYoutube),
+            )
+            .await?;
             assert!(
                 served(restarted.stream(track(), None, &profile).await).await,
                 "the same recording replays the cached file after a restart"
+            );
+            assert_eq!(
+                (fake.searches().len(), fake.starts().len()),
+                (searched, started),
+                "the replay asked no peer and searched nothing"
             );
             let mut other_edit = track();
             other_edit.duration = other_edit.duration.map(|d| d + 60);
@@ -4809,6 +4882,55 @@ mod tests {
                 "entry b is served its own slice after a stopped"
             );
             assert_eq!(ended(&second).await?.status, Status::Done, "b plays through");
+            Ok(())
+        }
+
+        /// The last two entries of one song stop together while another entry is opening: the
+        /// transfer ends when the last entry leaves and an entry arriving after that is served by
+        /// a fetch of its own, never one being cancelled.
+        #[tokio::test]
+        async fn the_last_two_entries_stopping_together_end_the_transfer_and_a_late_entry_gets_its_own() -> Result<()> {
+            let bytes: Vec<u8> = (0..300_000usize).map(|i| (i % 251) as u8).collect();
+            let peer = Peer {
+                per_tick: 4_096,
+                overwrite: false,
+                reported: None,
+                settles: Duration::ZERO,
+            };
+            let fake = Fake::start(HashMap::from([(REMOTE.to_owned(), bytes.clone())]), peer)
+                .await
+                .map_err(|e| Error::internal(e.to_string()))?;
+            let hub = Arc::new(with_youtube(&fake, Rules::default(), Arc::new(NoYoutube)).await?);
+            let mut file = shared("peer", REMOTE, bytes.len() as u64, "mp3", Some(320), false);
+            file.length = None;
+            let profile = Rules::default().stream;
+            hub.sources.add(HashMap::from([(track().id, vec![file])]));
+            let entry = |play: &str| crate::fetch::Opening {
+                play: Some(play.into()),
+                ..Default::default()
+            };
+            let first = hub.stream_entry(track(), entry("a"), &profile).await?;
+            hub.stream_entry(track(), entry("b"), &profile).await?;
+            let stops: Vec<_> = ["a", "b"]
+                .into_iter()
+                .map(|play| {
+                    let (hub, profile) = (hub.clone(), profile.clone());
+                    tokio::task::spawn_blocking(move || hub.stop_play(&track().id, &profile, Some(play)))
+                })
+                .collect();
+            for stop in stops {
+                stop.await.map_err(|e| Error::internal(e.to_string()))?;
+            }
+            let late = hub.stream_entry(track(), entry("c"), &profile).await?;
+            assert!(
+                !Arc::ptr_eq(&late, &first),
+                "a late entry never joins the fetch that ended"
+            );
+            assert_eq!(
+                drained(open_range(&late, "bytes=0-").await?).await?,
+                bytes,
+                "the late entry is served the whole file"
+            );
             Ok(())
         }
 
