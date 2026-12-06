@@ -63,7 +63,7 @@ pub(super) enum Raced {
     /// Nothing sent.
     Lost,
     /// A copy of the band whose turn it was lay finished in the cache: nobody was asked.
-    Finished(PathBuf, String),
+    Finished(Box<Source>, PathBuf),
 }
 
 /// The copy that won: its source and what it has running.
@@ -91,7 +91,7 @@ struct Counts {
     asked: AtomicUsize,
     cancelled: AtomicUsize,
     /// A finished copy found at a band's entry or after a lane's claim, and its peer.
-    finished: Mutex<Option<(PathBuf, String)>>,
+    finished: Mutex<Option<(Source, PathBuf)>>,
 }
 
 /// One request to a peer, running.
@@ -261,7 +261,8 @@ impl Fetcher {
             report.bands.push(round.band);
             // Each band gets its turn at what already lies in the cache, highest first, so a
             // lower band's finished copy never ends a race a higher band is still entered in.
-            match self.finished_in(f, &round).await {
+            let cached = round.cached.clone();
+            match self.finished_in(f, &cached).await {
                 Ok(None) => {}
                 Ok(Some(found)) => {
                     if let Ok(mut at) = counts.finished.lock() {
@@ -281,6 +282,21 @@ impl Fetcher {
                     break;
                 }
             }
+            // A copy that finished while the band's lanes were asked is the band's too, before a
+            // lower band is entered.
+            if counts.finished.lock().is_ok_and(|found| found.is_none()) {
+                match self.finished_in(f, &cached).await {
+                    Ok(found) => {
+                        if let (Some(found), Ok(mut at)) = (found, counts.finished.lock()) {
+                            *at = Some(found);
+                        }
+                    }
+                    Err(e) => {
+                        outcome = Err(e);
+                        break;
+                    }
+                }
+            }
             if counts.finished.lock().is_ok_and(|found| found.is_some()) {
                 break;
             }
@@ -294,12 +310,12 @@ impl Fetcher {
             report.took = to.unwrap_or_else(Instant::now).duration_since(began);
             report.winner = winner;
         };
-        if let (Some((path, peer)), Ok(None)) = (finished, &outcome) {
+        if let (Some((source, path)), Ok(None)) = (finished, &outcome) {
             if let Some((_, lane)) = kept {
                 self.cancel_lane(*lane, &counts, true).await;
             }
-            done(report, &counts, None, Some(peer.clone()));
-            return Ok(Raced::Finished(path, peer));
+            done(report, &counts, None, Some(source.user.clone()));
+            return Ok(Raced::Finished(Box::new(source), path));
         }
         match outcome {
             Ok(Some(lane)) => {
@@ -328,10 +344,10 @@ impl Fetcher {
 
     /// The first copy of the band's round that lies finished in the cache and that matching
     /// vouched for, best first. A cache that can't be read is the race's error, never a miss.
-    async fn finished_in(&self, f: &Fetch, round: &Round) -> Result<Option<(PathBuf, String)>, Stop> {
-        for source in &round.cached {
-            if let Some(path) = self.finished_copy(f, source).await? {
-                return Ok(Some((path, source.user.clone())));
+    async fn finished_in(&self, f: &Fetch, cached: &[Source]) -> Result<Option<(Source, PathBuf)>, Stop> {
+        for source in cached {
+            if let Some(path) = self.finished_entry(f, source).await? {
+                return Ok(Some((source.clone(), path)));
             }
         }
         Ok(None)
@@ -416,9 +432,9 @@ impl Fetcher {
                     continue;
                 }
                 Err(Skipped::Race(stop)) => return Err(stop),
-                Err(Skipped::Done(path, peer)) => {
+                Err(Skipped::Done(source, path)) => {
                     if let Ok(mut found) = ctx.counts.finished.lock() {
-                        found.get_or_insert((path, peer));
+                        found.get_or_insert((*source, path));
                     }
                     ctx.over.send_replace(true);
                     return Ok(None);
@@ -449,8 +465,8 @@ impl Fetcher {
         let copy_ref = source.source_ref();
         // A copy another transfer finished while this lane waited for its claim is reused as it
         // lies, vouched for or not: a lane never rewrites a finished file.
-        if let Some(path) = self.finished_copy(f, &source).await.map_err(Skipped::Race)? {
-            return Err(Skipped::Done(path, source.user.clone()));
+        if let Some(path) = self.finished_entry(f, &source).await.map_err(Skipped::Race)? {
+            return Err(Skipped::Done(Box::new(source), path));
         }
         if self
             .cache
@@ -483,7 +499,10 @@ impl Fetcher {
             Ok(leg) => leg,
             Err(Ok(skip)) => {
                 let why = match skip {
-                    super::Skip::Stalled(r) | super::Skip::Unavailable(r) | super::Skip::Slow(r) => r,
+                    super::Skip::Stalled(r)
+                    | super::Skip::Unavailable(r)
+                    | super::Skip::Slow(r)
+                    | super::Skip::Busy(r) => r,
                 };
                 self.forget_copy(&source, copy, created).await;
                 return Err(Skipped::Peer(why));
@@ -672,5 +691,5 @@ enum Skipped {
     /// Something that ends the race (slskd is down, the disk is full).
     Race(Stop),
     /// The copy lay finished in the cache: it wins as it is.
-    Done(PathBuf, String),
+    Done(Box<Source>, PathBuf),
 }

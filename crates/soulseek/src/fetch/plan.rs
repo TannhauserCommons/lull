@@ -126,8 +126,9 @@ impl Fetcher {
                 self.said(f, report);
                 kept?
             }
-            Raced::Finished(path, peer) => {
-                report.winner = Some(peer);
+            Raced::Finished(source, path) => {
+                self.publish_finished(f, &source, &path);
+                report.winner = Some(source.user.clone());
                 self.said(f, report);
                 f.won.store(true, Ordering::Relaxed);
                 return Ok(path);
@@ -158,7 +159,9 @@ impl Fetcher {
             .await
         {
             Ok(path) => Ok(path),
-            Err(Ok(Skip::Stalled(why) | Skip::Unavailable(why) | Skip::Slow(why))) => Err(Stop::Failed(why)),
+            Err(Ok(Skip::Stalled(why) | Skip::Unavailable(why) | Skip::Slow(why) | Skip::Busy(why))) => {
+                Err(Stop::Failed(why))
+            }
             Err(Err(stop)) => Err(stop),
         }
     }
