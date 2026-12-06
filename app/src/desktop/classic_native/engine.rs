@@ -1,3 +1,4 @@
+        let path = copy_path(&current.track_id, &upgrade);
 //! Classic's own player: the web player's engine (web/app.js, the player) for a window with no
 //! webview, its rules mirrored here and its sound made by decks and a mixer. A thread of its own
 //! keeps the page's clock (a tick every 250 ms, sooner when told something) and does what the page
@@ -1649,7 +1650,7 @@ impl Run {
                         self.hub.clone(),
                         format!("/api/stream/{}/switch", encode(&upgrade_track(&self.current))),
                     );
-                    let body = json!({ "peer": upgrade.peer, "path": upgrade.path, "job": upgrade.job_id });
+                    let body = switch_body(&upgrade);
                     let _ = std::thread::Builder::new()
                         .name("classic-switch".into())
                         .spawn(move || {
@@ -1728,8 +1729,13 @@ impl Run {
         };
         let anchor = current.position() + SWITCH_START + align::WIDE_S;
         let start = anchor + shift - align::WIDE_S;
+        // The offer's job rides along as on the switch: the hub serves the copy of that offer only.
+        let job = upgrade
+            .job_id
+            .as_deref()
+            .map_or_else(String::new, |job| format!("&job={}", encode(job)));
         let path = format!(
-            "/api/stream/{}/copy?peer={}&path={}",
+            "/api/stream/{}/copy?peer={}&path={}{job}",
             encode(&current.track_id),
             encode(&upgrade.peer),
             encode(&upgrade.path)
@@ -1886,6 +1892,30 @@ fn clock(seconds: f64) -> String {
 }
 
 /// The playing song's id, for the better copy's switch.
+/// The body of `POST /api/stream/{id}/switch`: the offer's copy and its job. An offer with no job
+/// (a hub that names none) is sent without the field, never as null.
+fn switch_body(upgrade: &Upgrade) -> Value {
+    let mut body = json!({ "peer": upgrade.peer, "path": upgrade.path });
+    if let (Some(body), Some(job)) = (body.as_object_mut(), &upgrade.job_id) {
+        body.insert("job".into(), json!(job));
+    }
+    body
+}
+
+/// Where a better copy is opened to line it up: the hub serves the copy of the named offer only.
+fn copy_path(track_id: &str, upgrade: &Upgrade) -> String {
+    let job = upgrade
+        .job_id
+        .as_deref()
+        .map_or_else(String::new, |job| format!("&job={}", encode(job)));
+    format!(
+        "/api/stream/{}/copy?peer={}&path={}{job}",
+        encode(track_id),
+        encode(&upgrade.peer),
+        encode(&upgrade.path)
+    )
+}
+
 fn upgrade_track(current: &Option<Loaded>) -> String {
     current.as_ref().map(|c| c.track_id.clone()).unwrap_or_default()
 }
@@ -2016,6 +2046,32 @@ mod tests {
     use super::super::queue::Entry;
     use super::super::testhub::{Book, Serve, TestHub, tone};
     use super::*;
+
+    /// LUL2-49 round 15: the hub acts on an offer only when its job is named, on the switch and on the
+    /// copy opened to line it up; an offer that carries none sends neither field, never a null.
+    #[test]
+    fn a_better_copy_is_switched_to_and_opened_as_its_offers_job() {
+        let named = Upgrade {
+            peer: "better".into(),
+            path: "rips/s.flac".into(),
+            job_id: Some("offer 1".into()),
+            ..Upgrade::default()
+        };
+        assert_eq!(
+            switch_body(&named),
+            json!({ "peer": "better", "path": "rips/s.flac", "job": "offer 1" })
+        );
+        assert_eq!(
+            copy_path("s", &named),
+            "/api/stream/s/copy?peer=better&path=rips%2Fs.flac&job=offer%201"
+        );
+        let unnamed = Upgrade {
+            job_id: None,
+            ..named
+        };
+        assert_eq!(switch_body(&unnamed), json!({ "peer": "better", "path": "rips/s.flac" }));
+        assert_eq!(copy_path("s", &unnamed), "/api/stream/s/copy?peer=better&path=rips%2Fs.flac");
+    }
 
     const RATE: u32 = 48_000;
 
@@ -2508,6 +2564,11 @@ mod tests {
         assert_eq!(
             hub.calls("POST", "/api/stream/s/switch").first(),
             Some(&json!({ "peer": "better", "path": "rips/s.flac", "job": "offer-1" }))
+        );
+        let opens = lock(&hub.book).copy_opens.clone();
+        assert!(
+            !opens.is_empty() && opens.iter().all(|t| t.ends_with("&job=offer-1")),
+            "the copy is opened as the offer's: {opens:?}"
         );
         let before = engine.snapshot().position;
         // The notice comes with the mixer's Switched, after a later tick hands the switch to the mixer and its fade

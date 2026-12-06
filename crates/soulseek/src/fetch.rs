@@ -397,6 +397,13 @@ impl Fetch {
         self.progress.borrow().clone()
     }
 
+    /// Whether this fetch itself holds `path`.
+    fn holds(&self, path: &std::path::Path) -> bool {
+        self.file
+            .lock()
+            .is_ok_and(|file| file.as_ref().is_some_and(|hold| hold.path() == path))
+    }
+
     /// Lets go of the file hold: this fetch's copy was refused, so its file is no longer kept for it.
     fn release_file(&self) {
         if let Ok(mut file) = self.file.lock() {
@@ -4921,6 +4928,75 @@ mod tests {
             Ok(())
         }
 
+        /// LUL2-49 round 15: an entry only a search result names (or another release's) must not open the
+        /// file another play is still reading to start it over: the reader's bytes are the song's to the last read.
+        #[tokio::test]
+        async fn a_result_only_entry_never_opens_the_file_another_play_reads_to_start_over() -> Result<()> {
+            let bytes: Vec<u8> = (0..300_000usize).map(|i| (i % 251) as u8).collect();
+            let peer = Peer {
+                per_tick: 16_384,
+                overwrite: false,
+                reported: None,
+                settles: Duration::ZERO,
+            };
+            let fake = Fake::start(HashMap::from([(REMOTE.to_owned(), bytes.clone())]), peer)
+                .await
+                .map_err(|e| Error::internal(e.to_string()))?;
+            let hub = with_youtube(&fake, Rules::default(), Arc::new(NoYoutube)).await?;
+            let profile = Rules::default().stream;
+            let single = track();
+            let album = Track {
+                id: TrackId("t-2".into()),
+                album_id: AlbumId("al-2".into()),
+                album: "Collected".into(),
+                ..track()
+            };
+            let file = shared("peer", REMOTE, bytes.len() as u64, "mp3", Some(320), false);
+            hub.sources
+                .add(HashMap::from([(single.id.clone(), vec![file.clone()])]));
+            hub.sources.mark_exact(&single, &file.source_ref());
+            let first = hub
+                .stream_entry(
+                    single.clone(),
+                    crate::fetch::Opening {
+                        evidence: Some(file.source_ref()),
+                        play: Some("single".into()),
+                        ..Default::default()
+                    },
+                    &profile,
+                )
+                .await?;
+            let mut reading = open_range(&first, "bytes=0-").await?;
+            let mut got: Vec<u8> = Vec::new();
+            {
+                use futures_util::StreamExt;
+                let head = tokio::time::timeout(Duration::from_secs(30), reading.next())
+                    .await
+                    .map_err(|_| Error::internal("no bytes"))?
+                    .ok_or_else(|| Error::internal("the play sent nothing"))?
+                    .map_err(|e| Error::internal(e.to_string()))?;
+                got.extend_from_slice(&head);
+            }
+            // Only the result names the file for the album's entry.
+            let second = hub
+                .stream_entry(
+                    album,
+                    crate::fetch::Opening {
+                        pick: Some(file.source_ref()),
+                        evidence: Some(file.source_ref()),
+                        play: Some("album".into()),
+                        ..Default::default()
+                    },
+                    &profile,
+                )
+                .await?;
+            let _ = ended(&second).await;
+            got.extend(drained(reading).await?);
+            assert_eq!(got, bytes, "the first play still got every byte of its song");
+            assert_eq!(fake.starts().len(), 1, "no second transfer wrote the file");
+            Ok(())
+        }
+
         /// A copy another entry is transferring keeps its place in the source order: the second
         /// entry waits for it and is served what it finished, instead of taking the next peer's
         /// worse copy.
@@ -5664,6 +5740,141 @@ mod tests {
                 note.starts_with("switched to ") && note.ends_with(" from peer"),
                 "{note}"
             );
+            Ok(())
+        }
+
+        /// The hub's own routes over a real socket, on the fetcher a test already runs: what a player (the
+        /// web page or the native Classic one) sends reaches the offer, or is refused, as it would live.
+        async fn hub_over(fake: &Fake, fetcher: &Fetcher) -> Result<String> {
+            let data = fake.root.join("hub-data");
+            let vars: std::collections::BTreeMap<String, String> = [
+                ("LULL_SLSKD_URL", "http://slskd".to_owned()),
+                ("LULL_SLSKD_API_KEY", "k".to_owned()),
+                ("LULL_DATA_DIR", data.to_string_lossy().into_owned()),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect();
+            let ctx = lull_core::Ctx::new(
+                lull_core::config::Config::from_vars(vars).map_err(|e| Error::internal(e.to_string()))?,
+                lull_core::db::Db::memory()?,
+                lull_core::http::Http::new()?,
+                fetcher.bus.clone(),
+            );
+            let svc = Arc::new(crate::Service {
+                ctx,
+                slskd: fetcher.slskd.clone(),
+                online: Default::default(),
+                searches: fetcher.searches.clone(),
+                sources: fetcher.sources.clone(),
+                fetcher: fetcher.clone(),
+                cache: fetcher.cache.clone(),
+                rules: fetcher.rules.clone(),
+                relogged: Default::default(),
+                saving: Default::default(),
+                prefetch: Default::default(),
+                album_checks: tokio::sync::Mutex::new(()),
+                song_checks: tokio::sync::Mutex::new(()),
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .map_err(|e| Error::internal(e.to_string()))?;
+            let base = format!(
+                "http://{}",
+                listener.local_addr().map_err(|e| Error::internal(e.to_string()))?
+            );
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, crate::api::router(svc)).await;
+            });
+            Ok(base)
+        }
+
+        async fn post_json(base: &str, path: &str, body: serde_json::Value) -> Result<(u16, String)> {
+            let sent = reqwest::Client::new()
+                .post(format!("{base}{path}"))
+                .header("content-type", "application/json")
+                .body(body.to_string())
+                .send()
+                .await
+                .map_err(|e| Error::internal(e.to_string()))?;
+            let status = sent.status().as_u16();
+            Ok((status, sent.text().await.map_err(|e| Error::internal(e.to_string()))?))
+        }
+
+        #[tokio::test]
+        async fn a_better_copy_on_its_way_is_switched_to_over_http_only_by_the_job_that_offered_it() -> Result<()> {
+            // LUL2-49 round 15: the routes refuse a request that names no job (the native Classic player's
+            // old form) or another job, and act on the live offer when its own job is named.
+            let mp3_bytes: Vec<u8> = (0..300_000).map(|i| (i % 241) as u8).collect();
+            let (fake, fetcher) = racing(
+                HashMap::from([(REMOTE.to_owned(), mp3_bytes)]),
+                start_fast_rules(),
+                Timed::new(Duration::ZERO, true),
+            )
+            .await?;
+            let base = hub_over(&fake, &fetcher).await?;
+            // The routes stream by the asking device's preset, as a player's requests do.
+            let profile = fetcher.rules.get().profile_for(None, &axum::http::HeaderMap::new());
+            let yt = fetcher.stream(track(), None, &profile).await?;
+            first_bytes(&yt).await?;
+            let up = fetcher
+                .upgrade(&(track().id, profile.clone()))
+                .ok_or_else(|| Error::internal("Soulseek's copy stopped"))?;
+            ended(&up).await?;
+            let offer = fetcher.event(&yt)["upgrade"].clone();
+            let (peer, path, job) = (offer["peer"].clone(), offer["path"].clone(), offer["jobId"].clone());
+            assert_eq!(job, serde_json::json!(up.job_id), "{offer}");
+            let id = track().id;
+            let (switch, report) = (
+                format!("/api/stream/{id}/switch"),
+                format!("/api/stream/{id}/not-switched"),
+            );
+            let copy = |extra: serde_json::Value| {
+                let mut body = serde_json::json!({ "peer": peer, "path": path });
+                if let (Some(body), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
+                    body.extend(extra.clone());
+                }
+                body
+            };
+            let failed = serde_json::json!({ "why": "failed" });
+            let (earlier, own) = (
+                serde_json::json!({ "job": "job-of-an-earlier-offer" }),
+                serde_json::json!({ "job": job }),
+            );
+            let with = |a: &serde_json::Value, b: &serde_json::Value| {
+                let mut body = copy(a.clone());
+                if let (Some(body), Some(b)) = (body.as_object_mut(), b.as_object()) {
+                    body.extend(b.clone());
+                }
+                body
+            };
+
+            let none = serde_json::json!({});
+            assert_eq!(post_json(&base, &switch, copy(none.clone())).await?.0, 400, "no job");
+            assert_eq!(post_json(&base, &report, with(&failed, &none)).await?.0, 400, "no job");
+            assert_eq!(
+                post_json(&base, &switch, copy(earlier.clone())).await?.0,
+                409,
+                "an earlier offer"
+            );
+            assert_eq!(
+                post_json(&base, &report, with(&failed, &earlier)).await?.0,
+                409,
+                "an earlier offer"
+            );
+            let before = up.now().note;
+            assert!(before.as_deref().is_none_or(|n| !n.contains("not switched")));
+
+            let (status, body) = post_json(&base, &report, with(&failed, &own)).await?;
+            assert_eq!(status, 204, "its own job: {body}");
+            assert!(
+                up.now().note.is_some_and(|n| n.contains("not switched")),
+                "the report reached the offer"
+            );
+            let (status, body) = post_json(&base, &switch, copy(own)).await?;
+            assert_eq!(status, 200, "{body}");
+            let event: serde_json::Value = serde_json::from_str(&body).map_err(|e| Error::internal(e.to_string()))?;
+            assert_eq!(event["replaces"], serde_json::json!(yt.job_id), "{event}");
             Ok(())
         }
 

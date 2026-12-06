@@ -54,6 +54,12 @@ pub struct FileHold {
     path: PathBuf,
 }
 
+impl FileHold {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
 impl Drop for FileHold {
     fn drop(&mut self) {
         let Ok(mut files) = self.files.lock() else { return };
@@ -104,6 +110,13 @@ impl Cache {
             files: self.files.clone(),
             path: path.to_owned(),
         }
+    }
+
+    /// How many fetches hold `path`.
+    pub fn holders(&self, path: &Path) -> u32 {
+        self.files
+            .lock()
+            .map_or(0, |files| files.get(path).copied().unwrap_or(0))
     }
 
     /// Unlinks `path` unless a fetch holds it. The hold check and the unlink happen under one

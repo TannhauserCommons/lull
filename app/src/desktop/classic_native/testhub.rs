@@ -26,6 +26,8 @@ pub struct Book {
     pub fetches: HashMap<String, usize>,
     /// Better copies, by song: what `/api/stream/{id}/copy` streams.
     pub copies: HashMap<String, Vec<u8>>,
+    /// The target (path and query) of every opening of one of those copies.
+    pub copy_opens: Vec<String>,
     /// This device listens privately: plays are answered with no id.
     pub private: bool,
     /// Calls to paths starting with these are dropped unanswered, as a hub out of reach would.
@@ -101,7 +103,11 @@ fn answer(stream: TcpStream, book: &Mutex<Book>) {
     if let Some(id) = path.strip_prefix("/api/stream/").and_then(|p| p.strip_suffix("/copy"))
         && method == "GET"
     {
-        let copy = lock(book).copies.get(id).cloned();
+        let copy = {
+            let mut book = lock(book);
+            book.copy_opens.push(target.clone());
+            book.copies.get(id).cloned()
+        };
         return song(&mut out, copy.map(Serve::Whole), headers.get("range"));
     }
     if lock(book).unreachable.iter().any(|p| path.starts_with(p.as_str())) {
