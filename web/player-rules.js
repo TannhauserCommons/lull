@@ -175,6 +175,12 @@
     return ev.replaces && ev.replaces === job ? 'adopt' : 'drop';
   };
 
+  /* whether an Ask sheet may still act on `entry`, the queue entry playing now: the entry that asked (`uid`), while its
+     fetch is still the job that asked (`job`; the same row revisited has a new job). No job: the entry alone. */
+  R.asksFor = function (entry, uid, job) {
+    return !!entry && entry.uid === uid && (!job || entry.job === job);
+  };
+
   /* the output failed (docs/context/web.md#a-songs-outcome; the page only, so tests/web/output-error.test.mjs holds its
      cases): 'restart' a song restored after a reload from 0:00 (its resumed stream may be gone), 'unpick' a copy the
      listener picked for lull's own choice (a pick stays with its queue entry, and may outlive the copy: the hub no
