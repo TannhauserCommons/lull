@@ -628,7 +628,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// The captain's rule: a gate must not cost a real source. A file the search listed under the
+    /// A gate must not cost a real source. A file the search listed under the
     /// song's own id stays a source without a reported length; what leaves is the file of another
     /// edit that shares the id (a length that disagrees, a live or remixed take).
     #[tokio::test]

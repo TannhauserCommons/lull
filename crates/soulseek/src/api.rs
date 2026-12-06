@@ -632,7 +632,7 @@ async fn clear_cache(State(svc): State<Arc<Service>>) -> Result<Json<Value>> {
 mod tests {
     use super::{Answer, offer_job};
 
-    /// LUL2-49 round 13: a switch or a not-switched report answers one offer; naming none could
+    /// A switch or a not-switched report answers one offer; naming none could
     /// reach another entry's, or an earlier offer's, copy of the same file.
     #[test]
     fn an_action_on_an_offer_must_name_the_offers_job() {
@@ -641,7 +641,7 @@ mod tests {
         assert_eq!(offer_job(Some("job-1")).ok(), Some("job-1"));
     }
 
-    /// LUL2-49 round 16: "Right song?" is about the attempt that was heard; an answer naming no
+    /// "Right song?" is about the attempt that was heard; an answer naming no
     /// job or no attempt is about nothing and never parses.
     #[test]
     fn a_song_answer_must_name_the_job_and_attempt_heard() {

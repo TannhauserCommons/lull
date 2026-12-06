@@ -5748,7 +5748,7 @@ mod tests {
         }
 
         /// A refusal of one release's copy leaves the very file another release's play is still
-        /// reading (LUL2-49 round 10): the physical file is protected, not just its row.
+        /// reading: the physical file is protected, not just its row.
         #[tokio::test]
         async fn refusing_a_copy_leaves_the_file_another_releases_reader_still_holds() -> Result<()> {
             let bytes: Vec<u8> = (0..300_000usize).map(|i| (i % 251) as u8).collect();
@@ -5842,7 +5842,7 @@ mod tests {
             Ok(())
         }
 
-        /// LUL2-49 round 15: an entry only a search result names (or another release's) must not open the
+        /// An entry only a search result names (or another release's) must not open the
         /// file another play is still reading to start it over: the reader's bytes are the song's to the last read.
         #[tokio::test]
         async fn a_result_only_entry_never_opens_the_file_another_play_reads_to_start_over() -> Result<()> {
@@ -6717,7 +6717,7 @@ mod tests {
 
         #[tokio::test]
         async fn a_better_copy_on_its_way_is_switched_to_over_http_only_by_the_job_that_offered_it() -> Result<()> {
-            // LUL2-49 round 15: the routes refuse a request that names no job (the native Classic player's
+            // The routes refuse a request that names no job (the native Classic player's
             // old form) or another job, and act on the live offer when its own job is named.
             let mp3_bytes: Vec<u8> = (0..300_000).map(|i| (i % 241) as u8).collect();
             let (fake, fetcher) = racing(
@@ -6794,7 +6794,7 @@ mod tests {
 
         #[tokio::test]
         async fn a_better_copy_another_transfer_finished_is_the_race_winner_without_a_second_request() -> Result<()> {
-            // LUL2-49 round 10: the race started its lanes although the better copy was whole in
+            // The race started its lanes although the better copy was whole in
             // the cache, asking the peer for the file again and truncating the cached one.
             let mp3_bytes: Vec<u8> = (0..300_000).map(|i| (i % 241) as u8).collect();
             let (fake, fetcher) = racing(
@@ -6839,7 +6839,7 @@ mod tests {
 
         #[tokio::test]
         async fn a_finished_copy_of_a_lower_band_does_not_end_a_race_a_higher_band_is_in() -> Result<()> {
-            // LUL2-49 round 12: a finished 320 kbps copy lay in the cache while a lossless copy
+            // A finished 320 kbps copy lay in the cache while a lossless copy
             // from another peer was known: the lossless band is the race's to ask, and the
             // finished lower copy is not the winner.
             const FLAC: &str = "Music\\Artist\\Album\\01 - Song.flac";
@@ -6887,7 +6887,7 @@ mod tests {
 
         #[tokio::test]
         async fn a_finished_copy_of_a_peer_the_race_would_not_ask_still_wins_its_band() -> Result<()> {
-            // LUL2-49 round 13: the finished check looked only at the copies the lanes would ask,
+            // The finished check looked only at the copies the lanes would ask,
             // so a finished copy of a peer lull had cancelled on too often today was passed over
             // (and, as the band's only copy, the race failed with "no better copy").
             let bytes: Vec<u8> = (0..300_000).map(|i| (i % 241) as u8).collect();
@@ -6973,7 +6973,7 @@ mod tests {
 
         #[tokio::test]
         async fn a_cache_that_cannot_be_read_stops_the_better_copy_race_and_starts_no_transfer() -> Result<()> {
-            // LUL2-49 round 11: an unreadable cache read as "nothing finished", and the race went
+            // An unreadable cache read as "nothing finished", and the race went
             // on to ask the peer for a file that may already lie in the cache.
             let bytes: Vec<u8> = (0..300_000).map(|i| (i % 241) as u8).collect();
             let (fake, fetcher) = racing(

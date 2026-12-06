@@ -2037,7 +2037,7 @@ mod tests {
     use super::super::testhub::{Book, Serve, TestHub, tone};
     use super::*;
 
-    /// LUL2-49 round 15: the hub acts on an offer only when its job is named, on the switch and on the
+    /// The hub acts on an offer only when its job is named, on the switch and on the
     /// copy opened to line it up; an offer that carries none sends neither field, never a null.
     #[test]
     fn a_better_copy_is_switched_to_and_opened_as_its_offers_job() {

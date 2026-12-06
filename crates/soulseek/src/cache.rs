@@ -990,8 +990,8 @@ mod tests {
         }
     }
 
-    /// Songs cached before match evidence existed keep playing from the cache (the captain: a
-    /// wrong-match gate must not affect playback): a complete file with no evidence is accepted for
+    /// Songs cached before match evidence existed keep playing from the cache (a wrong-match
+    /// gate must not affect playback): a complete file with no evidence is accepted for
     /// its track once, an unfinished one is not, and a second run adds nothing.
     #[tokio::test]
     async fn files_cached_before_evidence_existed_are_carried_over_once() -> Result<()> {
@@ -1401,7 +1401,7 @@ mod tests {
         Ok(())
     }
 
-    /// LUL2-35's duration cases on the cache: a search result the listener picked for a song the
+    /// The duration cases on the cache: a search result the listener picked for a song the
     /// catalog has no length for is accepted as exactly that file and recording, and a wrong edit
     /// or remix of the same id whose length is missing never inherits another recording's file.
     #[tokio::test]
@@ -1655,7 +1655,7 @@ mod tests {
         Ok(())
     }
 
-    /// LUL2-49 round 14: writers (evictions and refusals unlink; a finished transfer writes the file
+    /// Writers (evictions and refusals unlink; a finished transfer writes the file
     /// again) racing readers. A reader that holds a file it found on disk finds it there to the end of
     /// its hold: the hold check and the unlink are one step under the files' lock.
     #[test]

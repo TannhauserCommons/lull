@@ -1965,7 +1965,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// LUL2-49 round 14: the two reads and the row check name one item. A row that stops being the
+    /// The two reads and the row check name one item. A row that stops being the
     /// validated one while the second read is made (the library's item replaced) is no reference,
     /// and leaves no scratch copy.
     #[tokio::test]
