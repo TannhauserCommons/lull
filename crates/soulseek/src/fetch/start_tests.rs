@@ -708,6 +708,40 @@ async fn a_hand_over_carries_every_entry_of_the_fetch_it_replaces() -> Result<()
     Ok(())
 }
 
+/// An entry is in one fetch's membership or the other's, never both and never neither: a
+/// hand-over moves every entry and closes the fetch it replaces, and an adoption moves the
+/// choosing entry alone, closing the old fetch only with its last entry. A stop looked up before
+/// the move still reaches the entry's new fetch.
+#[tokio::test]
+async fn moving_entries_between_fetches_leaves_each_in_one_and_closes_the_emptied_one() -> Result<()> {
+    let h = hub(Rules::default(), vec![]).await?;
+    let (f, u) = (lone_fetch(&h), lone_fetch(&h));
+    let _ = f.play.set("a".into());
+    assert!(f.join_play("b"));
+    assert!(u.take_entries(&f, Some("a")), "b still plays the old fetch");
+    assert_eq!(u.plays(), ["a"]);
+    assert_eq!(f.plays(), ["b"]);
+    assert!(!f.closed(), "the old fetch keeps b");
+    assert!(
+        matches!(f.release_play("a"), super::Release::Absent),
+        "a stop of a moved entry on the old fetch finds it absent, to be looked up again"
+    );
+    assert!(!u.take_entries(&f, Some("b")), "b was the last entry of the old fetch");
+    assert!(f.plays().is_empty());
+    assert!(f.closed(), "the emptied fetch takes no entry");
+    assert!(!f.join_play("c"));
+    assert_eq!(u.plays(), ["a", "b"]);
+
+    let (from, to) = (lone_fetch(&h), lone_fetch(&h));
+    let _ = from.play.set("x".into());
+    assert!(from.join_play("y"));
+    h.fetcher.hand_over(&from, &to, "the race's winner");
+    assert_eq!(to.plays(), ["x", "y"]);
+    assert!(from.plays().is_empty(), "no entry is in both fetches");
+    assert!(from.closed());
+    Ok(())
+}
+
 /// A second Stop of the entry whose stop already ended the transfer is nothing: the fetch is closed
 /// and the entry no longer plays through it.
 #[tokio::test]
