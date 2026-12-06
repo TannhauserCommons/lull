@@ -228,7 +228,7 @@ mod tests {
         lengthless.source.length = None;
         lengthless.speed = 9.0;
         lengthless.speed_measured = true;
-        let mut asked = vec![lengthless, confirmed];
+        let mut asked = [lengthless, confirmed];
         asked.sort_by(|a, b| lane_order(a, b, Some(200)));
         assert_eq!(asked[0].peer, "slow", "the length-confirmed copy is asked first");
     }

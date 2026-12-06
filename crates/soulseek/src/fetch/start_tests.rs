@@ -479,6 +479,50 @@ async fn a_hedged_ask_that_meets_a_busy_file_blames_no_peer() -> Result<()> {
     Ok(())
 }
 
+/// Local playback: a partial copy another entry is reading is not resumed either. Writing its missing
+/// bytes into the file the reader holds would change a file under its Range body.
+#[tokio::test]
+async fn a_partial_copy_another_entry_reads_is_not_resumed() -> Result<()> {
+    let h = hub(
+        Rules::default(),
+        vec![peer("busy", Behaviour::Silent, 1.0, &[on("Album")])],
+    )
+    .await?;
+    let f = lone_fetch(&h);
+    let copy = SourceRef {
+        user: "busy".into(),
+        path: on("Album"),
+        size: SIZE as u64,
+    };
+    let source = super::bare_source(&copy, Some(200)).ok_or_else(|| Error::internal("not audio"))?;
+    let path = h.fetcher.cache.copy_file(&copy).await?;
+    std::fs::write(&path, [7u8; 1000]).map_err(|e| Error::internal(e.to_string()))?;
+    h.fetcher
+        .cache
+        .record(crate::cache::Entry {
+            track: f.track.id.clone(),
+            source: copy.clone(),
+            path: path.clone(),
+            complete: false,
+            used_at: 0,
+            ranges: Some(crate::ranges::Ranges::front(1000)),
+        })
+        .await?;
+    let _reader = h.fetcher.cache.hold_file(&path);
+
+    let (won, tried) = hedged_ask(&h, &f, &source).await?;
+    assert!(!won);
+    assert!(h.asked().is_empty(), "no request went to the peer: {:?}", h.asked());
+    assert!(f.now().failed_peers.is_empty(), "no peer failed");
+    assert_eq!(tried, [copy], "a busy partial is not asked again by this start");
+    assert_eq!(
+        std::fs::read(&path).map_err(|e| Error::internal(e.to_string()))?,
+        [7u8; 1000],
+        "the reader's file is untouched"
+    );
+    Ok(())
+}
+
 /// Saving a named copy (peer, path and size): when that copy can't be had, the save fails. It
 /// doesn't ask another peer for a substitute and then reject it.
 #[tokio::test]
@@ -629,5 +673,24 @@ async fn an_entry_still_reading_keeps_its_fetch_whatever_recording_displaces_it(
     );
     h.fetcher.cancel_fetch(&second);
     h.fetcher.cancel_fetch(&first);
+    Ok(())
+}
+
+/// The fetch that takes another's place (a hand-over after the race) carries every entry that
+/// played through it: the owner and one that joined keep their own stop, and the last of them
+/// ends the successor.
+#[tokio::test]
+async fn a_hand_over_carries_every_entry_of_the_fetch_it_replaces() -> Result<()> {
+    let h = hub(Rules::default(), vec![]).await?;
+    let (f, u) = (lone_fetch(&h), lone_fetch(&h));
+    let _ = f.play.set("a".into());
+    assert!(f.join_play("b"));
+    h.fetcher.hand_over(&f, &u, "the race's winner");
+    assert_eq!(u.plays(), ["a", "b"], "both entries play through the successor");
+    assert!(matches!(u.release_play("a"), super::Release::Left));
+    assert!(
+        matches!(u.release_play("b"), super::Release::Last),
+        "the last one ends it"
+    );
     Ok(())
 }

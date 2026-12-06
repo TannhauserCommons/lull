@@ -287,10 +287,11 @@ impl Fetcher {
             Some(e) => (e.path, e.ranges.unwrap_or_default()),
             None => (self.cache.copy_file(&source.source_ref()).await?, Ranges::default()),
         };
-        // Another fetch's file is its to the last read: opening it to start over would cut the song
-        // out from under its reader.
+        // Another fetch's file is its to the last read, whether this one would start it over (cutting
+        // the song out from under its reader) or resume it (writing bytes into a file whose reader
+        // already trusts what it holds).
         let own = u32::from(f.holds(&path));
-        if ranges.total() == 0 && self.cache.holders(&path) > own {
+        if self.cache.holders(&path) > own {
             return Err(OpenError::Busy("that copy is being played by another entry".into()));
         }
         let mut open = OpenOptions::new();

@@ -391,6 +391,11 @@ impl Fetch {
             .is_ok_and(|c| c.counts(self.play.get().map(String::as_str), play))
     }
 
+    /// Whether the last entry stopped: the fetch is ending and takes no more entries.
+    fn closed(&self) -> bool {
+        self.crowd.lock().is_ok_and(|c| c.closed)
+    }
+
     /// The entry joins the transfer; `false` once its last entry stopped, which leaves the caller
     /// to open a fresh fetch rather than read one being cancelled.
     fn join_play(&self, play: &str) -> bool {
@@ -423,6 +428,20 @@ impl Fetch {
         }
         crowd.closed = true;
         Release::Last
+    }
+
+    /// The entries playing through `from` play through this fetch now: it took `from`'s place (a
+    /// hand-over, an adoption), and an entry that joined `from` still owns its stop and its bytes.
+    fn inherit_entries(&self, from: &Fetch) {
+        let mut entries = from.plays().into_iter();
+        if self.play.get().is_none()
+            && let Some(owner) = entries.next()
+        {
+            let _ = self.play.set(owner);
+        }
+        for entry in entries {
+            self.join_play(&entry);
+        }
     }
 
     /// Every entry playing through this fetch.
@@ -825,7 +844,7 @@ impl Fetcher {
         Self::of_song(&self.live, track).into_iter().find(|f| {
             // One transfer is one recording's and one queue entry's: another recording of the id,
             // or a play that carries other evidence, is never joined.
-            if !same_recording(f, track) || !same_entry(f, evidence, play) {
+            if !same_recording(f, track) || !same_entry(f, evidence, play) || f.closed() {
                 return false;
             }
             let p = f.now();
@@ -1341,6 +1360,9 @@ impl Fetcher {
         u.raced.store(true, Ordering::Relaxed);
         want(&u, |w| w.streaming = true);
         let old = old.filter(|o| !Arc::ptr_eq(o, &u));
+        if let Some(old) = &old {
+            u.inherit_entries(old);
+        }
         // The player follows this job from now on: its events name the one it replaces, which
         // the player was following, so none of them is taken for another fetch's.
         if let Some(old) = &old {
@@ -2403,6 +2425,7 @@ impl Fetcher {
             }
         }
         u.racing.store(false, Ordering::Relaxed);
+        u.inherit_entries(f);
         let _ = u.replaces.set(f.job_id.clone());
         let (streaming, prefetch) = want(f, |w| {
             let had = (w.streaming, w.prefetch);
@@ -4828,7 +4851,7 @@ mod tests {
             };
             // The hub restarts from its database file and cache folder alone, and the peer is no
             // longer asked for anything: the replay is the cached file.
-            let (searched, started) = (fake.searches().len(), fake.starts().len());
+            let started = fake.starts().len();
             drop(hub);
             let restarted = with_db(
                 &fake,
@@ -4837,14 +4860,17 @@ mod tests {
                 Arc::new(NoYoutube),
             )
             .await?;
-            assert!(
-                served(restarted.stream(track(), None, &profile).await).await,
-                "the same recording replays the cached file after a restart"
-            );
+            let replay = restarted.stream(track(), None, &profile).await?;
             assert_eq!(
-                (fake.searches().len(), fake.starts().len()),
-                (searched, started),
-                "the replay asked no peer and searched nothing"
+                drained(open_range(&replay, "bytes=0-").await?).await?,
+                bytes,
+                "the same recording replays the cached file's bytes after a restart"
+            );
+            // A background search for a better copy may run beside the replay; no peer sent a byte.
+            assert_eq!(
+                fake.starts().len(),
+                started,
+                "the replay was served from the cache, not a peer"
             );
             let mut other_edit = track();
             other_edit.duration = other_edit.duration.map(|d| d + 60);
@@ -4942,6 +4968,11 @@ mod tests {
             for stop in stops {
                 stop.await.map_err(|e| Error::internal(e.to_string()))?;
             }
+            assert_eq!(
+                ended(&first).await?.status,
+                Status::Cancelled,
+                "the last stop cancelled the job both entries played"
+            );
             let late = hub.stream_entry(track(), entry("c"), &profile).await?;
             assert!(
                 !Arc::ptr_eq(&late, &first),
