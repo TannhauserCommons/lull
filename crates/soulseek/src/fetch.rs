@@ -2790,7 +2790,20 @@ impl Fetcher {
         // One physical file, whichever release's play reads it: while another consumer holds it,
         // it is neither unlinked nor rewritten. A finished copy another release recorded is served
         // as it lies (this recording matched the same upload above); an unfinished one is not.
-        if self.cache.holders(&dest) > u32::from(f.holds(&dest)) {
+        // The check and the removal of what a cancelled download left are one step under the
+        // cache's lock, as a Soulseek copy's are: no reader takes the file between them.
+        let admitted = self.cache.write_unless_held(&dest, u32::from(f.holds(&dest)), || {
+            // What a cancelled download left is never served as this one's first bytes.
+            // (Should it be open elsewhere, the download truncates it as it starts.)
+            match std::fs::remove_file(&dest) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    tracing::debug!(error = %e, path = %dest.display(), "removing an old partial YouTube file");
+                }
+                _ => {}
+            }
+            Ok(())
+        });
+        if admitted.map_err(|e| Stop::Failed(e.to_string()))?.is_none() {
             let found = self.cache.finished_file(copy_ref).await.map_err(failed)?;
             let Some(e) = found.filter(|e| e.source == *copy_ref) else {
                 return Err(Stop::Failed(
@@ -2804,13 +2817,6 @@ impl Fetcher {
                 p.status = Status::Streaming;
             });
             return self.youtube_checked(f, copy_ref, check, e.path, stop).await;
-        }
-        // What a cancelled download left is never served as this one's first bytes.
-        // (Should it be open elsewhere, the download truncates it as it starts.)
-        if let Err(e) = tokio::fs::remove_file(&dest).await
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::debug!(error = %e, path = %dest.display(), "removing an old partial YouTube file");
         }
         self.update(f, |p| {
             begin(p);

@@ -112,11 +112,33 @@ impl Cache {
         }
     }
 
-    /// How many fetches hold `path`.
+    /// How many fetches hold `path`; admission goes through `write_unless_held`, never a bare read.
+    #[cfg(test)]
     pub fn holders(&self, path: &Path) -> u32 {
         self.files
             .lock()
             .map_or(0, |files| files.get(path).copied().unwrap_or(0))
+    }
+
+    /// Admits one writer to `path`: runs `change` (the first destructive step: opening it for
+    /// writing, truncating or unlinking it) unless a fetch other than the caller holds the file.
+    /// `own` is the holds the caller itself has. The check and `change` share one hold of the
+    /// files' lock, so no reader can take the file between them, whichever provider writes it.
+    /// `None`: another fetch holds the file and `change` did not run.
+    pub fn write_unless_held<T>(
+        &self,
+        path: &Path,
+        own: u32,
+        change: impl FnOnce() -> std::io::Result<T>,
+    ) -> std::io::Result<Option<T>> {
+        let files = self
+            .files
+            .lock()
+            .map_err(|_| std::io::Error::other("the cache's file holds are poisoned"))?;
+        if files.get(path).copied().unwrap_or(0) > own {
+            return Ok(None);
+        }
+        change().map(Some)
     }
 
     /// Unlinks `path` unless a fetch holds it. The hold check and the unlink happen under one
@@ -1226,6 +1248,51 @@ mod tests {
         assert_eq!(snapshot_bytes, 30);
         std::fs::write(&path, [1u8; 5]).map_err(|e| Error::internal(e.to_string()))?;
         assert!(matches!(fx.cache.remove(&victim).await?, Unlinked::Freed(5)));
+        Ok(())
+    }
+
+    /// A writer is admitted and changes the file under one hold of the files' lock: a reader that
+    /// asks for the file during the change waits for it, and one that asked before keeps the
+    /// writer out.
+    #[test]
+    fn a_writer_is_admitted_and_changes_the_file_under_one_lock() -> Result<()> {
+        let fx = Fixture::new("writer-admission", 40)?;
+        let path = fx.dir.join("one.mp3");
+        std::fs::write(&path, b"finished song").map_err(|e| Error::internal(e.to_string()))?;
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let cache = fx.cache.clone();
+        let reader_path = path.clone();
+        let admitted = fx.cache.write_unless_held(&path, 0, || {
+            let reader = std::thread::spawn(move || {
+                let hold = cache.hold_file(&reader_path);
+                let _ = held_tx.send(());
+                hold
+            });
+            // The reader is already asking: it must not get the file before the change is made.
+            let early = held_rx.recv_timeout(std::time::Duration::from_millis(300));
+            std::fs::write(&path, b"")?;
+            Ok((reader, early))
+        });
+        let (reader, early) = admitted
+            .map_err(|e| Error::internal(e.to_string()))?
+            .ok_or_else(|| Error::internal("an unheld file admits its writer"))?;
+        assert!(early.is_err(), "the reader took the file in the middle of the change");
+        let hold = reader.join().map_err(|_| Error::internal("reader panicked"))?;
+        assert_eq!(std::fs::read(&path).map_err(|e| Error::internal(e.to_string()))?, b"");
+        // Held by a reader, the file is not changed and its writer is turned away.
+        let refused = fx
+            .cache
+            .write_unless_held(&path, 0, || std::fs::write(&path, b"overwritten"))
+            .map_err(|e| Error::internal(e.to_string()))?;
+        assert!(refused.is_none(), "a held file admits no other writer");
+        assert_eq!(std::fs::read(&path).map_err(|e| Error::internal(e.to_string()))?, b"");
+        // The writer's own hold does not count against it.
+        let own = fx
+            .cache
+            .write_unless_held(&path, 1, || Ok(()))
+            .map_err(|e| Error::internal(e.to_string()))?;
+        assert!(own.is_some());
+        drop(hold);
         Ok(())
     }
 
