@@ -450,17 +450,18 @@ impl Searches {
     /// The running search for this song's words, or a new one. It runs in its own task, so a
     /// caller that gives up (a skipped song) never leaves it half-done or registered forever.
     fn shared_search(&self, track: &Track, lane: Lane) -> watch::Receiver<Option<Ended>> {
-        let text = Wanted::query(track);
+        let key = Wanted::query(track);
         let (tx, rx) = watch::channel(None);
         let priority = Priority::new(lane);
         if let Ok(mut inner) = self.inner.lock() {
-            if let Some((running, priority)) = inner.resolving.get(&text) {
+            if let Some((running, priority)) = inner.resolving.get(&key) {
                 priority.raise(lane);
                 return running.clone();
             }
-            inner.resolving.insert(text.clone(), (rx.clone(), priority.clone()));
+            inner.resolving.insert(key.clone(), (rx.clone(), priority.clone()));
         }
         let (this, track) = (self.clone(), track.clone());
+        let text = Wanted::query(&track);
         tokio::spawn(async move {
             let ended = {
                 let _running = this.running(lane);
@@ -473,7 +474,7 @@ impl Searches {
                 }
             };
             if let Ok(mut inner) = this.inner.lock() {
-                inner.resolving.remove(&text);
+                inner.resolving.remove(&key);
             }
             tx.send_replace(Some(ended));
         });
@@ -483,6 +484,12 @@ impl Searches {
     async fn find_song(&self, track: &Track, text: &str, priority: &Priority) -> Result<()> {
         let wanted = Wanted::of(track);
         let mut outcome = self.search_for(track, &wanted, text, priority).await;
+        // The credit's alias comes first, then the looser words: Hall & Oates songs get both.
+        if matches!(outcome, Ok(0))
+            && let Some(alias) = Wanted::alias_query(track)
+        {
+            outcome = self.search_for(track, &wanted, &alias, priority).await;
+        }
         if matches!(outcome, Ok(0))
             && let Some(looser) = wanted.looser_query(text)
         {
@@ -577,9 +584,9 @@ impl Searches {
 
     /// Whether a search that may still add sources for this song is running.
     pub fn searching_for(&self, track: &Track) -> bool {
-        let text = Wanted::query(track);
+        let key = Wanted::query(track);
         self.inner.lock().is_ok_and(|i| {
-            i.resolving.contains_key(&text) || i.recent.back().is_some_and(|s| s.latest_done() == Some(false))
+            i.resolving.contains_key(&key) || i.recent.back().is_some_and(|s| s.latest_done() == Some(false))
         })
     }
 

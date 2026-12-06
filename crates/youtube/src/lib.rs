@@ -105,6 +105,14 @@ pub const MIGRATIONS: Migrations = Migrations {
         ALTER TABLE youtube_matches ADD COLUMN section_from INTEGER;
         ALTER TABLE youtube_matches ADD COLUMN section_to INTEGER;
     "#,
+        r#"
+        -- A remembered match or availability is for one recording (catalog::same_length_sql):
+        -- another length under the same id is looked up again. They are caches, so old ones go.
+        ALTER TABLE youtube_matches ADD COLUMN recording_length INTEGER;
+        ALTER TABLE youtube_available ADD COLUMN recording_length INTEGER;
+        DELETE FROM youtube_matches;
+        DELETE FROM youtube_available;
+    "#,
     ],
 };
 

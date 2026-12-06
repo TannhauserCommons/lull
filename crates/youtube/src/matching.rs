@@ -45,6 +45,8 @@ const LETTERS_PER_SLIP: usize = 8;
 pub struct Wanted {
     artist: String,
     title: String,
+    raw_title: String,
+    album: String,
     /// Every word of the song's artist, title and album, so "Live Forever", a live album's songs
     /// or Nightcore's own songs may be "live" or "nightcore" uploads.
     words: Vec<String>,
@@ -57,6 +59,8 @@ impl Wanted {
         Wanted {
             artist: loose_artist(&track.artist),
             title: loose_title(&track.title),
+            raw_title: track.title.clone(),
+            album: track.album.clone(),
             words,
             duration: track.duration.filter(|d| *d > 0),
         }
@@ -69,6 +73,8 @@ impl Wanted {
         Wanted {
             artist: loose_artist(artist),
             words: versions::song_words(&[artist, &title]),
+            raw_title: title.clone(),
+            album: String::new(),
             title,
             duration: duration.filter(|d| *d > 0),
         }
@@ -246,6 +252,20 @@ pub fn title_matches(wanted: &Wanted, raw_title: &str) -> bool {
             || same_title(&loose_title(raw_title), &wanted.title))
 }
 
+/// Whether a chapter of a full-album upload is the song. A chapter is a bare song title, so what
+/// says studio or live is the parent upload's own title and live status, read together with it.
+pub fn chapter_matches(wanted: &Wanted, chapter: &str, parent: &Candidate) -> bool {
+    // An album upload's "(Extended Edition)" or "1 Hour" says how it was published, not that its
+    // chapters are other recordings; live, instrumental and the like still do.
+    let mut edition_words = wanted.words.clone();
+    edition_words.extend(["extended", "hour", "hours"].map(str::to_owned));
+    !versions::is_another_version(&parent.title, parent.live, &edition_words)
+        && !versions::is_another_version(chapter, false, &wanted.words)
+        && !versions::live_mismatch_in(&[&parent.title, chapter], parent.live, &wanted.raw_title, &wanted.album)
+        && (same_title(&loose_title(&split(chapter).1), &wanted.title)
+            || same_title(&loose_title(chapter), &wanted.title))
+}
+
 /// Whether the upload is by the song's artist: its music metadata, its title's artist part, its
 /// channel, or its title (a full-album upload: "Mabisyo - What Are We?").
 pub fn by_artist(wanted: &Wanted, c: &Candidate) -> bool {
@@ -262,6 +282,7 @@ pub fn slack_s(strictness: Match) -> u32 {
 
 fn another_version(wanted: &Wanted, c: &Candidate) -> bool {
     versions::is_another_version(&c.title, c.live, &wanted.words)
+        || versions::live_mismatch(&c.title, c.live, &wanted.raw_title, &wanted.album)
 }
 
 /// The one reading of an upload's title, for matching here and for playlists lull lists
@@ -623,6 +644,44 @@ mod tests {
         );
     }
 
+    /// A concert upload's chapters are read field by field: a parent ending "- Live" keeps its
+    /// marker over a bare chapter title, and the venue is the parent's own annotation.
+    #[test]
+    fn a_chapter_of_a_live_upload_is_a_live_performance_whatever_its_own_title_says() {
+        let studio = song("Radiohead", "Weird Fishes / Arpeggi", "In Rainbows", 318);
+        let parent = upload("Radiohead - Concert - Live", "Radiohead", 5400);
+        assert!(!chapter_matches(&studio, "Weird Fishes / Arpeggi", &parent));
+        let live = song("Radiohead", "Weird Fishes / Arpeggi", "Concert - Live", 318);
+        assert!(chapter_matches(&live, "Weird Fishes / Arpeggi", &parent));
+        let album = upload("Radiohead - In Rainbows", "Radiohead", 2560);
+        assert!(
+            chapter_matches(&studio, "Weird Fishes / Arpeggi", &album),
+            "a studio album's chapter"
+        );
+        for title in [
+            "Radiohead - In Rainbows (Extended Edition)",
+            "Radiohead - In Rainbows - 1 Hour",
+        ] {
+            let edition = upload(title, "Radiohead", 5400);
+            assert!(chapter_matches(&studio, "Weird Fishes / Arpeggi", &edition), "{title}");
+        }
+        let instrumental = upload("Radiohead - In Rainbows (Instrumental)", "Radiohead", 2560);
+        assert!(!chapter_matches(&studio, "Weird Fishes / Arpeggi", &instrumental));
+    }
+
+    /// A performance of the song is another recording; the word "live" in a song's own title, or a
+    /// band's name, is not a performance (the real artists the rule must not miss).
+    #[test]
+    fn a_live_performance_is_refused_but_a_title_or_band_with_the_word_live_is_not() {
+        let creep = song("Radiohead", "Creep", "Pablo Honey", 238);
+        let live_creep = upload("Radiohead - Creep (Live at Glastonbury)", "Radiohead", 238);
+        assert!(judge(&creep, &live_creep, Match::Close).is_none());
+        let forever = song("Oasis", "Live Forever", "Definitely Maybe", 276);
+        assert!(judge(&forever, &upload("Oasis - Live Forever", "Oasis", 276), Match::Close).is_some());
+        let band = song("Live", "Lightning Crashes", "Throwing Copper", 325);
+        assert!(judge(&band, &upload("Live - Lightning Crashes", "Live", 325), Match::Close).is_some());
+    }
+
     #[test]
     fn live_cover_sped_up_and_nightcore_versions_are_refused_unless_the_song_is_one() {
         let w = fishes();
@@ -644,10 +703,20 @@ mod tests {
         assert!(
             judge(
                 &live_album,
-                &upload("Radiohead - Weird Fishes / Arpeggi (Live)", "x", 318),
+                &upload("Radiohead - Weird Fishes / Arpeggi (Live at the Basement)", "x", 318),
                 Match::Close
             )
-            .is_some()
+            .is_some(),
+            "the live album's own venue"
+        );
+        assert!(
+            judge(
+                &live_album,
+                &upload("Radiohead - Weird Fishes / Arpeggi (Live at Wembley)", "x", 318),
+                Match::Close
+            )
+            .is_none(),
+            "another performance of it"
         );
         let oasis = song("Oasis", "Live Forever", "Definitely Maybe", 277);
         assert!(
