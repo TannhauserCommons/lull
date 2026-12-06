@@ -1087,3 +1087,59 @@ async fn a_start_serves_the_finished_copy_a_hedge_found_and_asks_nobody_for_it()
     assert_eq!(h.asked(), ["silent"], "reading the range asked no one else");
     Ok(())
 }
+
+/// Two finished copies no listing describes now (a restart) tie on place; a Save takes the one
+/// whose accepting listing agreed on the length, whichever the cache listed first.
+#[tokio::test]
+async fn a_save_takes_the_cached_copy_whose_length_was_confirmed_over_one_without() -> Result<()> {
+    for lengthless_first in [true, false] {
+        let h = hub(Rules::default(), vec![]).await?;
+        let song = track();
+        let confirmed = SourceRef {
+            user: "confirmed".into(),
+            path: on("Album"),
+            size: SIZE as u64,
+        };
+        let unsure = SourceRef {
+            user: "unsure".into(),
+            path: on("Album"),
+            size: SIZE as u64,
+        };
+        let mut order = [(&unsure, false), (&confirmed, true)];
+        if !lengthless_first {
+            order.reverse();
+        }
+        for (n, (source, agrees)) in order.into_iter().enumerate() {
+            let path = h.fake.root.join(format!("cached-{n}.mp3"));
+            std::fs::write(&path, bytes_of(&source.user, &source.path)).map_err(|e| Error::internal(e.to_string()))?;
+            h.fetcher
+                .cache
+                .record(crate::cache::Entry {
+                    track: song.id.clone(),
+                    source: source.clone(),
+                    path,
+                    complete: true,
+                    used_at: n as i64,
+                    ranges: None,
+                })
+                .await?;
+            let (t, s) = (song.clone(), source.clone());
+            h.fetcher
+                .cache
+                .db()
+                .call(move |c| crate::cache::certify_source(c, &t, &s, agrees))
+                .await?;
+        }
+        let best = h
+            .fetcher
+            .best_cached(&song, crate::rules::Purpose::Save, &h.fetcher.rules.get())
+            .await?
+            .map(|e| e.source.user);
+        assert_eq!(
+            best.as_deref(),
+            Some("confirmed"),
+            "lengthless listed first: {lengthless_first}"
+        );
+    }
+    Ok(())
+}
