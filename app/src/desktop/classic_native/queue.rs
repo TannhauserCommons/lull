@@ -9,11 +9,14 @@ use super::rules;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// A picked copy of a song on a Soulseek peer (`?peer=&path=`).
+/// A picked copy of a song on a Soulseek peer (`?peer=&path=`), and the job of the `choose` that offered it
+/// (`&job=`): the hub takes an answer to an asking job once, and every later opening of the pick names that job.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Source {
     pub peer: String,
     pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
