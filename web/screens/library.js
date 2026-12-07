@@ -642,36 +642,7 @@
     return ['albums', 'singles', 'compilations'].reduce(function (n, g) { return n + (disco[g] || []).length; }, 0);
   }
   function shelfSkeleton() { return html`<div class="lib-skel-shelf">${ui.skeleton('tile', 6)}</div>`; }
-  /* the release a listener left the artist page for, so Back puts focus on its tile again (with the group and expansion
-     artistView keeps). The page is drawn again as its data arrives, and the tile may be one the hub is still sending, so
-     focus is put there on each drawing, and the tile is waited for briefly, until the listener does something else. */
-  var artistLeftFor = {};                   // artistId (as the route names it) -> album id
-  function focusReleaseLeftFor(ctx) {
-    var key = ctx.params.id, root = ctx.el, observer = null, stop = null;
-    function tryFocus() {
-      var id = artistLeftFor[key], link = id && $('[data-album-id="' + CSS.escape(id) + '"] .tile__title a', root);
-      if (link && document.activeElement !== link) link.focus();
-      return !!link;
-    }
-    function forget() { delete artistLeftFor[key]; }
-    root.addEventListener('pointerdown', forget); root.addEventListener('keydown', forget);
-    ctx.onCleanup(function () {
-      root.removeEventListener('pointerdown', forget); root.removeEventListener('keydown', forget);
-      if (observer) observer.disconnect(); clearTimeout(stop);
-    });
-    if (!artistLeftFor[key] || tryFocus()) return;
-    observer = new MutationObserver(function () { if (tryFocus()) observer.disconnect(); });
-    observer.observe(root, { childList: true, subtree: true });
-    stop = setTimeout(function () { observer.disconnect(); forget(); }, 3000);
-  }
   function mountArtist(ctx) {
-    function remember(e) {
-      var link = e.target.closest('.lib-artist .tile__title a[href^="#/album/"]');
-      if (link) artistLeftFor[ctx.params.id] = decodeURIComponent(link.getAttribute('href').slice('#/album/'.length));
-    }
-    ctx.el.addEventListener('click', remember);
-    ctx.onCleanup(function () { ctx.el.removeEventListener('click', remember); });
-    focusReleaseLeftFor(ctx);
     liveSaveButtons(ctx); liveOn(ctx, ['followed', 'liked', 'services']);
     ctx.onCleanup(App.on('server:artist.updated', function (e) { if (e.artistId === ctx.params.id) M.reload(artistPath(e.artistId)); }));
     readAgainWhileComing(ctx, artistPath(ctx.params.id), function (d) { return (d.pending || []).length > 0; });
