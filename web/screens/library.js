@@ -2140,10 +2140,10 @@
   App.route('/library/:segment?', { render: renderLibrary, mount: mountLibrary, nav: 'library',
     place: function (ctx) { return ctx.params.segment === 'songs' ? App.place('songs', '', 'Saved songs') : null; },
     title: function (ctx) { var s = SEGMENTS.filter(function (x) { return x.id === ctx.params.segment; })[0]; return 'Library' + (s ? ': ' + s.label : ''); } });
-  App.route('/liked', { render: renderLiked, mount: mountLiked, nav: 'library', title: 'Liked songs', place: function () { return App.place('liked', '', 'Liked songs'); } });
-  App.route('/downloads', { render: renderDownloads, mount: mountDownloads, nav: 'library', title: 'Downloads', place: function () { return App.place('downloads', '', 'Downloads'); } });
-  App.route('/history', { render: renderHistory, mount: mountLibrary, nav: 'library', title: 'History', place: function () { return App.place('history', '', 'History'); } });
-  App.route('/following', { render: renderFollowing, mount: mountLibrary, nav: 'library', title: 'Following' });
+  App.route('/liked', { under: true, render: renderLiked, mount: mountLiked, nav: 'library', title: 'Liked songs', place: function () { return App.place('liked', '', 'Liked songs'); } });
+  App.route('/downloads', { under: true, render: renderDownloads, mount: mountDownloads, nav: 'library', title: 'Downloads', place: function () { return App.place('downloads', '', 'Downloads'); } });
+  App.route('/history', { under: true, render: renderHistory, mount: mountLibrary, nav: 'library', title: 'History', place: function () { return App.place('history', '', 'History'); } });
+  App.route('/following', { under: true, render: renderFollowing, mount: mountLibrary, nav: 'library', title: 'Following' });
   App.route('/album/:id', { render: renderAlbum, mount: mountAlbum, nav: 'library', title: titleOf(M.album, 'Album'), meta: metaOf(M.album, albumMeta), place: placeOf('album', M.album) });
   function needNamesakes() { return App.namesakes ? Promise.resolve() : App.needScript('screens/namesakes.js', 'artists of a name'); }
   App.route('/artists/named/:name', { need: function () { return App.namesakes ? null : needNamesakes(); }, render: function (ctx) { return App.namesakes.render(ctx); },

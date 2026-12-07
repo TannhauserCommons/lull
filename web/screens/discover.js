@@ -1623,7 +1623,7 @@
   App.route('/home', { render: renderHome, mount: mountHome, nav: 'home', title: 'Home', place: function () { return App.place('home', '', 'Home'); },
     meta: function () { var f = M.peek(FEED); return f && f.updated ? 'updated ' + ago(f.updated) : ''; } });
   /* on the first link: screens/open.js has the route, and registers it again with it */
-  App.route('/open', { need: function () { return App.needScript('screens/open.js', 'the link'); }, render: function () { return ''; }, nav: 'search', title: 'Opening a link' });
+  App.route('/open', { under: true, need: function () { return App.needScript('screens/open.js', 'the link'); }, render: function () { return ''; }, nav: 'search', title: 'Opening a link' });
   App.route('/search', { render: renderSearch, mount: mountSearch, nav: 'search', keepFocus: true, meta: function () { return 'catalogs + soulseek'; },
     title: function () { return S.q ? 'Search: ' + S.q : 'Search'; },
     place: function () { return S.q ? App.place('search', S.q, 'search for \u201c' + S.q + '\u201d') : null; } });

@@ -160,6 +160,29 @@ test.describe('Starlight tab row', () => {
   });
 });
 
+// Back in the header at every width: a page below a section has it on a laptop too.
+test.describe('Back on a laptop', () => {
+  test.use(laptop);
+  for (const design of designs) {
+    test(`an album opened from search returns to the search / ${design}`, async ({ page }) => {
+      await openScreen(page, '/search?q=a', { design });
+      await page.evaluate((id) => { location.hash = `#/album/${id}`; }, ids.album);
+      await expect(page.locator('.app')).toHaveAttribute('data-back', '');
+      await expect(page.locator('.header__back'), 'Back, in the header').toBeVisible();
+      await page.locator('.header__back').click();
+      await page.waitForFunction(() => location.hash.startsWith('#/search'));
+      await expect(page.locator('.header__back'), 'no Back on the search page itself').toBeHidden();
+    });
+
+    test(`Liked songs and an open Settings section have Back, their section lists do not / ${design}`, async ({ page }) => {
+      for (const [route, has] of [['/liked', true], ['/settings/privacy', true], ['/settings', false], ['/library/albums', false]]) {
+        await openScreen(page, route, { design });
+        await expect(page.locator('.header__back'), route).toBeVisible({ visible: has });
+      }
+    });
+  }
+});
+
 test.describe('on a phone', () => {
   test.use(phone);
   for (const design of designs) {
@@ -169,9 +192,9 @@ test.describe('on a phone', () => {
       expect(await page.locator('.sys-detail').isVisible(), 'the section').toBe(true);
     });
 
-    test(`All settings returns from a section to the section list, whose sections open / ${design}`, async ({ page }) => {
+    test(`Back returns from a section to the section list, whose sections open / ${design}`, async ({ page }) => {
       await openScreen(page, '/settings/privacy', { design });
-      await page.locator('.sys-back').click();
+      await page.locator('.header__back').click();
       // the hash changes before the screen is drawn again: wait for the list, not the address
       await expect(page.locator('.sys-nav'), 'the section list').toBeVisible();
       await expect(page.locator('.sys-detail'), 'no section open').toBeHidden();

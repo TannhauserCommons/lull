@@ -71,5 +71,5 @@
     openedFirst = App.current.first;
     if (link) openLink(link, ctx.query.do); else App.go('/search', { replace: true });
   }
-  App.route('/open', { render: renderOpen, mount: mountOpen, nav: 'search', title: 'Opening a link' });
+  App.route('/open', { under: true, render: renderOpen, mount: mountOpen, nav: 'search', title: 'Opening a link' });
 })();
