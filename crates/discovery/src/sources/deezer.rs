@@ -500,6 +500,7 @@ pub fn artist_releases(body: Value) -> Result<Vec<Entry>> {
             own: Some(true),
             explicit: a.explicit_lyrics.unwrap_or(false),
             origin: Origin::Deezer,
+            release_mbid: None,
             album: AlbumHit {
                 title: a.title,
                 kind: a.record_type.as_deref().map(kind),

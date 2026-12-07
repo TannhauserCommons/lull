@@ -63,6 +63,7 @@ pub struct ArtistPage {
     /// Every release, newest first.
     albums: Vec<AlbumId>,
     discography: Discography,
+    coverage: Vec<Coverage>,
     similar: Vec<ArtistId>,
     /// Sections still being fetched; `artist.updated` follows when they are in.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -70,6 +71,16 @@ pub struct ArtistPage {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     errors: Errors,
     entities: Pictured,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Coverage {
+    source: &'static str,
+    profile: Option<String>,
+    state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
 }
 
 #[derive(Serialize, Default)]
@@ -97,6 +108,10 @@ struct Catalog {
     songs_via: Option<&'static str>,
     /// How the store writes the name ("BIJI").
     store_name: Option<String>,
+    problems: Vec<String>,
+    coverage: Vec<Coverage>,
+    mb_scanning: bool,
+    mb_problem: bool,
 }
 
 pub async fn page(State(svc): State<Arc<Service>>, Path(id): Path<String>) -> Result<Response> {
@@ -290,6 +305,27 @@ pub async fn page(State(svc): State<Arc<Service>>, Path(id): Path<String>) -> Re
     pending.dedup();
 
     let catalog = catalog.unwrap_or_default();
+    if catalog.mb_scanning && !catalog.mb_problem {
+        pending.push("albums");
+        pending.sort_unstable();
+        pending.dedup();
+        let (svc, info, id) = (svc.clone(), info.clone(), id.clone());
+        svc.ctx.clone().spawn(async move {
+            let _ = bounded(async {
+                loop {
+                    let scan = svc.mb.discography(&info).await?;
+                    svc.ctx
+                        .bus
+                        .publish("artist.updated", ArtistUpdated { artist_id: id.clone() });
+                    if scan.complete || scan.problem.is_some() {
+                        break;
+                    }
+                }
+                Ok(())
+            })
+            .await;
+        });
+    }
     if let Some(name) = catalog
         .store_name
         .as_ref()
@@ -350,6 +386,7 @@ pub async fn page(State(svc): State<Arc<Service>>, Path(id): Path<String>) -> Re
         popular_via,
         albums: album_ids,
         discography: disco,
+        coverage: catalog.coverage,
         similar,
         pending,
         artist: entities.artists.get(&artist.id).cloned().unwrap_or(PicturedArtist {
@@ -375,19 +412,39 @@ async fn catalog(svc: &Service, info: &ArtistInfo, ids: &identity::Ids) -> Resul
             }
         },
         async {
-            match ids.itunes() {
-                Some(id) => svc.itunes.artist_catalog(id).await.map(Some),
-                None => Ok(None),
+            let mut results = Vec::new();
+            for row in ids.all(identity::Source::Itunes) {
+                match row.id.parse::<u64>() {
+                    Ok(id) => results.push((row.id.clone(), svc.itunes.artist_page_catalog(id).await)),
+                    Err(error) => results.push((
+                        row.id.clone(),
+                        Err(Error::internal(format!("invalid Apple artist id: {error}"))),
+                    )),
+                }
             }
+            results
         },
         async {
-            match ids.deezer() {
-                Some(id) if open => {
-                    let (releases, top) = tokio::join!(svc.deezer.artist_releases(id), svc.deezer.artist_top(id));
-                    Ok(Some((releases?, top?)))
+            let mut results = Vec::new();
+            if open {
+                for row in ids.all(identity::Source::Deezer) {
+                    match row.id.parse::<u64>() {
+                        Ok(id) => {
+                            let (releases, top) =
+                                tokio::join!(svc.deezer.artist_releases(id), svc.deezer.artist_top(id));
+                            results.push((row.id.clone(), releases, top));
+                        }
+                        Err(error) => {
+                            results.push((
+                                row.id.clone(),
+                                Err(Error::internal(format!("invalid Deezer artist id: {error}"))),
+                                Ok(Vec::new()),
+                            ));
+                        }
+                    }
                 }
-                _ => Ok(None),
             }
+            results
         },
         svc.mb.discography(info)
     );
@@ -400,42 +457,139 @@ async fn catalog(svc: &Service, info: &ArtistInfo, ids: &identity::Ids) -> Resul
         ..Catalog::default()
     };
     let mut failed = Vec::new();
-    match from_deezer {
-        Ok(Some((releases, top))) => {
-            out.releases.extend(releases);
-            out.songs_via = (!top.is_empty()).then_some("deezer");
-            out.songs.extend(top);
-        }
-        Ok(None) => {}
-        Err(e) => failed.push(e),
+    if from_deezer.is_empty() {
+        out.coverage.push(Coverage {
+            source: "deezer",
+            profile: None,
+            state: if open { "unidentified" } else { "unavailable" }.into(),
+            detail: None,
+        });
     }
-    match from_itunes {
-        Ok(Some(c)) => {
-            // How the store writes the name ("BIJI"): its songs credited to the artist alone.
-            let id = ArtistId::of(&info.name);
-            out.store_name = c
-                .songs
-                .iter()
-                .find(|s| ArtistId::of(&s.artist) == id)
-                .map(|s| s.artist.clone());
-            out.releases.extend(c.releases);
-            out.songs_via = out.songs_via.or((!c.songs.is_empty()).then_some("itunes"));
-            out.songs.extend(
-                c.songs
-                    .into_iter()
-                    .filter(|s| discography::credits(&s.artist, &info.name)),
-            );
+    for (profile, releases, top) in from_deezer {
+        match releases {
+            Ok(releases) => {
+                out.releases.extend(releases);
+                out.coverage.push(Coverage {
+                    source: "deezer",
+                    profile: Some(profile),
+                    state: "capped".into(),
+                    detail: Some("Only the first page has been checked".into()),
+                });
+            }
+            Err(error) => {
+                out.coverage.push(Coverage {
+                    source: "deezer",
+                    profile: Some(profile),
+                    state: "unavailable".into(),
+                    detail: Some(error.to_string()),
+                });
+                failed.push(error);
+            }
         }
-        Ok(None) => {}
-        Err(e) => failed.push(e),
+        match top {
+            Ok(top) => {
+                out.songs_via = out.songs_via.or((!top.is_empty()).then_some("deezer"));
+                out.songs.extend(top);
+            }
+            Err(error) => failed.push(error),
+        }
+    }
+    if from_itunes.is_empty() {
+        out.coverage.push(Coverage {
+            source: "apple",
+            profile: None,
+            state: "unidentified".into(),
+            detail: None,
+        });
+    }
+    for (profile, result) in from_itunes {
+        match result {
+            Ok(c) => {
+                out.coverage.push(Coverage {
+                    source: "apple-albums",
+                    profile: Some(profile.clone()),
+                    state: c.album_state.clone(),
+                    detail: None,
+                });
+                out.coverage.push(Coverage {
+                    source: "apple-songs",
+                    profile: Some(profile),
+                    state: c.song_state.clone(),
+                    detail: None,
+                });
+                // How the store writes the name ("BIJI"): its songs credited to the artist alone.
+                let id = ArtistId::of(&info.name);
+                out.store_name = out.store_name.or_else(|| {
+                    c.songs
+                        .iter()
+                        .find(|s| ArtistId::of(&s.artist) == id)
+                        .map(|s| s.artist.clone())
+                });
+                out.releases.extend(c.releases);
+                out.problems.extend(c.problems);
+                out.songs_via = out.songs_via.or((!c.songs.is_empty()).then_some("itunes"));
+                out.songs.extend(
+                    c.songs
+                        .into_iter()
+                        .filter(|s| {
+                            matches!(s.artist_source, Some(crate::sources::ArtistSource::Itunes(source)) if ids.holds(identity::Source::Itunes, &source.to_string()))
+                                || discography::credits(&s.artist, &info.name)
+                        }),
+                );
+            }
+            Err(e) => {
+                out.coverage.push(Coverage {
+                    source: "apple",
+                    profile: Some(profile),
+                    state: "unavailable".into(),
+                    detail: Some(e.to_string()),
+                });
+                failed.push(e);
+            }
+        }
     }
     match from_musicbrainz {
-        Ok(releases) => out.releases.extend(
-            releases
-                .into_iter()
-                .map(|r| discography::musicbrainz(r, info.mbid.as_deref())),
-        ),
-        Err(e) => failed.push(e),
+        Ok(scan) => {
+            out.releases.extend(
+                scan.releases
+                    .into_iter()
+                    .map(|r| discography::musicbrainz(r, info.mbid.as_deref())),
+            );
+            out.mb_scanning = !scan.complete;
+            let state = if info.mbid.is_none() {
+                "unidentified"
+            } else if scan.problem.is_some() {
+                "resumable"
+            } else if scan.complete {
+                "exhausted"
+            } else {
+                "running"
+            };
+            out.coverage.push(Coverage {
+                source: "musicbrainz-groups",
+                profile: info.mbid.clone(),
+                state: state.into(),
+                detail: scan.problem.clone(),
+            });
+            if let Some(problem) = scan.problem {
+                out.mb_problem = true;
+                out.problems.push(problem);
+            }
+        }
+        Err(e) => {
+            out.coverage.push(Coverage {
+                source: "musicbrainz-groups",
+                profile: info.mbid.clone(),
+                state: if svc.mb.switch.is_on() {
+                    "unavailable"
+                } else {
+                    "disabled"
+                }
+                .into(),
+                detail: Some(e.to_string()),
+            });
+            failed.push(e);
+        }
     }
     if out.songs.is_empty()
         && let Some(mbid) = &info.mbid
@@ -454,8 +608,9 @@ async fn catalog(svc: &Service, info: &ArtistInfo, ids: &identity::Ids) -> Resul
     {
         return Err(e);
     }
-    for e in failed {
-        tracing::info!(error = %e, artist = %info.name, "a discography source failed; the page shows the others");
+    out.problems.extend(failed.into_iter().map(|e| e.to_string()));
+    for problem in &out.problems {
+        tracing::info!(error = %problem, artist = %info.name, "a discography source failed; the page shows the others");
     }
     Ok(out)
 }
