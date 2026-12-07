@@ -160,8 +160,7 @@ test.describe('Starlight tab row', () => {
   });
 });
 
-// Back in the header at every width (LUL2-76): a page below a section has it on a laptop too, where only the browser's own
-// button and the app's keys led back before.
+// Back in the header at every width: a page below a section has it on a laptop too.
 test.describe('Back on a laptop', () => {
   test.use(laptop);
   for (const design of designs) {

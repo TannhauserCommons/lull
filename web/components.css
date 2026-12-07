@@ -1212,8 +1212,8 @@ textarea.input { height: auto; min-height: 96px; padding: var(--sp-3) var(--sp-4
 /* parts of the header that give way when it runs out of room (layout.js, data-fit), after the search has shrunk to its
    least: the "/" hint, the tray's long words, the full tray for the compact one, the nav pills' labels (their icons and
    tooltips stay), the search's own least width and its placeholder, the compact tray's word, and last the day and night
-   switch (still the T key, and Settings, Appearance) */
-.header :is(.kbd, .tray__label-long, .tray--full, .tray__word, [data-act="theme"])[data-fit-out], .header .nav-pill[data-fit-out] .nav-pill__label { display: none !important; }
+   switch (still the T key, and Settings, Appearance), then, with Back beside it, the wordmark */
+.header .header__brand [data-brand][data-fit-out], .header :is(.kbd, .tray__label-long, .tray--full, .tray__word, [data-act="theme"])[data-fit-out], .header .nav-pill[data-fit-out] .nav-pill__label { display: none !important; }
 .header .tray--full[data-fit-out] ~ .tray--compact { display: inline-flex !important; }
 .header[data-fit-gave~="1"] .search-field .input { padding-right: 48px; }   /* the "/" hint gave way */
 .header .nav-pill[data-fit-out] { width: 44px; padding: 0; justify-content: center; }

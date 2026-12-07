@@ -101,6 +101,14 @@ for (const design of designs) {
         const cut = await clippedCovers(page);
         if (cut) found.set(cut, [...(found.get(cut) || []), w]);
       }
+      // a page with Back: its arrow is one more part of the header's row, at the widths where the header gives parts way
+      await page.evaluate((id) => { location.hash = `#/album/${id}`; }, ids.album);
+      await settle(page);
+      for (const w of [1366, 1100, 640]) {
+        await page.setViewportSize({ width: w, height: 900 });
+        await settle(page);
+        for (const p of unknownFeatures(await chrome(page), { design, width: w, screen: 'album' })) found.set(p, [...(found.get(p) || []), w]);
+      }
       const report = [...found].map(([p, ws]) => `${p} at ${[...new Set(ws)].sort((a, b) => a - b).join(', ')} px`);
       expect(report, 'the chrome at some width\n' + [...seen].map(([w, g]) => `at ${w} px: ${g}`).join('\n')).toEqual([]);
     });
