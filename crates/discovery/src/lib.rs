@@ -309,6 +309,7 @@ pub fn router(svc: Arc<Service>) -> Router {
         .route("/api/artists/named/choose", post(namesakes::choose))
         .route("/api/artists/place", post(namesakes::place))
         .route("/api/artists/{id}", get(artist::page))
+        .route("/api/artists/{id}/releases", get(artist::releases))
         .route("/api/tags/{id}", get(pages::tag))
         .route("/api/feedback", post(feedback))
         .route("/api/taste", get(taste_summary))

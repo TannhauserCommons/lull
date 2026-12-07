@@ -86,5 +86,25 @@ test('a discography still being read says it is finding more releases', async ({
   await hub.late({ coverage: [{ source: 'musicbrainz-groups', state: 'running' }] });
   await openScreen(page, `/artist/${ids.artist}`);
   await expect(disco(page).locator('[data-album-id]').first()).toBeVisible();
-  await expect(disco(page)).toContainText('Still finding more releases');
+  await expect(disco(page)).toContainText('Still finding more releases…');
+});
+
+// The page carries the details of the first releases of each group only; the rest are read as they are shown.
+test('releases the page named by id only are read from the hub when the shelf expands', async ({ page, request }) => {
+  const hub = await own(page, request);
+  await hub.late({ window: 1 });
+  await openScreen(page, `/artist/${ids.artist}`);
+  const shelf = disco(page);
+  await shelf.getByRole('button', { name: 'See all releases' }).click();
+  await expect(shelf.locator('.disc-shelf--grid [data-album-id]').nth(1)).toBeVisible();
+  await expect(shelf.locator('.skel-tile')).toHaveCount(0);
+});
+
+test('a source that closed its catalog leaves no notice beside the releases', async ({ page, request }) => {
+  const hub = await own(page, request);
+  await hub.late({ coverage: [{ source: 'deezer', state: 'closed' }] });
+  await openScreen(page, `/artist/${ids.artist}`);
+  await expect(disco(page).locator('[data-album-id]').first()).toBeVisible();
+  await expect(disco(page)).not.toContainText("couldn't be read");
+  await expect(disco(page)).not.toContainText('Still finding');
 });
