@@ -60,7 +60,7 @@ test('the approved artist plan expands and restores the release shelf in place',
   const release = shelf.locator('.tile__title a').first();
   const title = await release.textContent();
   await release.click();
-  await expect(page).toHaveURL(/#\/album\//);
+  await expect(page.locator('#app')).toHaveAttribute('data-screen', 'album');   // the artist page has been left, and its place kept
   await page.goBack();
   await expect(shelf.getByRole('button', { name: 'Show less' })).toBeVisible();
   await expect(shelf.locator('.tile__title a').first()).toHaveText(title);
@@ -126,7 +126,7 @@ test('a long discography keeps its group, expansion and place when a later relea
   const later = tiles.nth(30).locator('.tile__title a');
   const title = await later.textContent();
   await later.click();
-  await expect(page).toHaveURL(/#\/album\//);
+  await expect(page.locator('#app')).toHaveAttribute('data-screen', 'album');   // the artist page has been left, and its place kept
   await page.goBack();
   await expect(shelf.getByRole('button', { name: /^Singles and EPs/ })).toHaveAttribute('aria-pressed', 'true');
   await expect(shelf.getByRole('button', { name: 'Show less' })).toBeVisible();
@@ -148,8 +148,10 @@ test('a long appearances list opens a release past the first window and keeps it
   const later = tiles.nth(30).locator('.tile__title a');
   const title = await later.textContent();
   await later.click();
-  await expect(page).toHaveURL(/#\/album\//);
+  await expect(page.locator('#app')).toHaveAttribute('data-screen', 'album');   // the artist page has been left, and its place kept
   await page.goBack();
   await expect(appears.getByRole('button', { name: 'Show less' })).toBeVisible();
   await expect(tiles.nth(30).locator('.tile__title a')).toHaveText(title);
+  await expect(tiles.nth(30).locator('.tile__title a')).toBeInViewport();
+  await expect(tiles.nth(30).locator('.tile__title a')).toBeFocused();
 });

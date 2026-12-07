@@ -613,6 +613,9 @@
     return null;
   }
   function findMark(m, view) { return m && $$(m.sel, view)[m.n] || null; }
+  function focusSelector(spot) {
+    return spot.href ? '[href="' + CSS.escape(spot.href) + '"]' : spot.act ? '[data-act="' + spot.act + '"]' : 'a[href], button';
+  }
   var ANCHOR_AT = [[.4, 1 / 3], [.15, 1 / 3], [.65, 1 / 3], [.4, .45], [.15, .45], [.65, .45]];
   function recordSpot(entry, view) {
     if (!entry || !view.firstElementChild) return;
@@ -627,6 +630,8 @@
     if (a && a !== view && view.contains(a)) {
       spot.focus = markOf(a, view);
       spot.href = a.getAttribute('href'); spot.act = a.getAttribute('data-act'); spot.selected = a.classList.contains('is-selected');
+      /* which of the marked row's links: a tile's cover and title share one href */
+      var row = findMark(spot.focus, view); spot.nth = row ? $$(focusSelector(spot), row).indexOf(a) : -1;
     }
     if (!spots[entry]) spotOrder.push(entry);
     spots[entry] = spot;
@@ -643,7 +648,7 @@
     var a = document.activeElement;
     if (r.focus && (!a || a === document.body || a === view)) {   // again if a redraw took its row
       var f = findMark(r.focus, view);
-      if (f && !(f.tabIndex >= 0 && f.matches('a[href], button, [tabindex]'))) f = $(r.href ? '[href="' + CSS.escape(r.href) + '"]' : r.act ? '[data-act="' + r.act + '"]' : 'a[href], button', f);
+      if (f && !(f.tabIndex >= 0 && f.matches('a[href], button, [tabindex]'))) f = $$(focusSelector(r), f)[Math.max(r.nth || 0, 0)] || null;
       if (f) { f.focus({ preventScroll: true }); if (r.selected) f.classList.add('is-selected'); }
     }
   }
@@ -666,10 +671,17 @@
   }
   /* content that grows without a re-render (a screen patching its own part, search results streaming in) settles it
      too, and the "Playing from" reveal below, while they wait */
-  var spotSizes = new ResizeObserver(function () { settleSpot(); settleReveal(); if (!returnTo && !reveal) spotSizes.disconnect(); });
-  function awaitSpot(view) { spotSizes.disconnect(); if ((returnTo || reveal) && view.firstElementChild) spotSizes.observe(view.firstElementChild); }
+  var spotSizes = new ResizeObserver(function () { settleSpot(); settleReveal(); stopWaiting(); });
+  /* a tile fetched after the page is drawn replaces a skeleton of the same size, which no size change reports */
+  var spotChanges = new MutationObserver(function () { settleSpot(); settleReveal(); stopWaiting(); });
+  function stopWaiting() { if (!returnTo && !reveal) { spotSizes.disconnect(); spotChanges.disconnect(); } }
+  function awaitSpot(view) {
+    spotSizes.disconnect(); spotChanges.disconnect();
+    if (!(returnTo || reveal) || !view.firstElementChild) return;
+    spotSizes.observe(view.firstElementChild); spotChanges.observe(view, { childList: true, subtree: true });
+  }
   /* the listener's own scroll, key or click takes over from both */
-  function stopReturning() { returnTo = null; anchorFix = null; reveal = null; spotSizes.disconnect(); }
+  function stopReturning() { returnTo = null; anchorFix = null; reveal = null; spotSizes.disconnect(); spotChanges.disconnect(); }
   document.addEventListener('focusout', function (e) { if (returnTo && returnTo.focus && !e.relatedTarget) setTimeout(settleSpot); });
   ['wheel', 'touchstart', 'keydown', 'pointerdown'].forEach(function (type) { document.addEventListener(type, stopReturning, { capture: true, passive: true }); });
 
