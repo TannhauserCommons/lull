@@ -1,0 +1,4 @@
+# Commits already on main whose time isn't UTC, which the owner accepted instead of rewriting main's history.
+# scripts/privacy-check.sh skips their time zone, nothing else. One full commit id a line; text after # is ignored.
+# The fix for a new one is a new commit or a rewrite before it lands: add an id here only on the owner's word.
+f652b13f0e62d2cb8300fb6ff27becbe98de87bd # merge of #161, made through a person's sign-in (quality.md, Landing a change)
