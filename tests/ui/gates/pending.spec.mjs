@@ -67,3 +67,24 @@ test('the approved artist plan expands and restores the release shelf in place',
   await shelf.getByRole('button', { name: 'Show less' }).click();
   await expect(shelf.getByRole('button', { name: 'See all releases' })).toBeVisible();
 });
+
+// The approved discography plan: a catalog source that stopped says so beside the releases already found, and reading
+// the page again resumes it; a scan still running says it is still finding releases.
+test('a discography with a stopped source keeps its releases and offers to try again', async ({ page, request }) => {
+  const hub = await own(page, request);
+  await hub.late({ coverage: [{ source: 'musicbrainz-groups', state: 'resumable', detail: 'timed out' }] });
+  await openScreen(page, `/artist/${ids.artist}`);
+  await expect(disco(page).locator('[data-album-id]').first()).toBeVisible();
+  await expect(disco(page)).toContainText("Some releases couldn't be read yet");
+  await hub.arrived();
+  await disco(page).getByRole('button', { name: 'Try again' }).click();
+  await expect(disco(page)).not.toContainText("Some releases couldn't be read yet");
+});
+
+test('a discography still being read says it is finding more releases', async ({ page, request }) => {
+  const hub = await own(page, request);
+  await hub.late({ coverage: [{ source: 'musicbrainz-groups', state: 'running' }] });
+  await openScreen(page, `/artist/${ids.artist}`);
+  await expect(disco(page).locator('[data-album-id]').first()).toBeVisible();
+  await expect(disco(page)).toContainText('Still finding more releases');
+});

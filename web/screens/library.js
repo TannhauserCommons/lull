@@ -584,7 +584,19 @@
     return html`<section class="card lib-card lib-disco" aria-labelledby="lib-disco-h">
       ${ruleWith('discography', 'lib-disco-h', total ? html`<span class="t-micro fg-2">${plural(total, 'release')}</span>` : '')}
       ${body}
+      ${catalogNotice(ar, d)}
     </section>`;
+  }
+  /* what the catalog sources have not delivered: still reading, or a source that stopped (retry reads the page again,
+     which resumes the scan from the page it kept) */
+  function catalogNotice(ar, d) {
+    var stopped = (d.coverage || []).filter(function (c) { return c.state === 'resumable' || c.state === 'unavailable'; });
+    if (stopped.length) {
+      return html`<p class="lib-disco__note t-micro fg-2" role="status">Some releases couldn't be read yet.
+        <button class="btn btn--sm" data-act="lib-disco-retry" data-id="${ar.id}">Try again</button></p>`;
+    }
+    return (d.coverage || []).some(function (c) { return c.state === 'running'; })
+      ? html`<p class="lib-disco__note t-micro fg-2" role="status">Still finding more releases…</p>` : '';
   }
   function artistReleaseList(ar, items, view, section, tile, label, key) {
     var open = view[section + 'Open'], shown = view[section + 'Shown'];
@@ -621,6 +633,7 @@
     var v = artistView[el.getAttribute('data-id')]; if (!v) return;
     v.more = !v.more; refreshKeepFocus();
   });
+  App.action('lib-disco-retry', function (el) { M.reload(artistPath(el.getAttribute('data-id'))); });
   App.action('lib-disco-group', function (el) {
     var v = artistView[el.getAttribute('data-id')]; if (!v) return;
     v.group = el.getAttribute('data-group'); v.releasesShown = 12; refreshKeepFocus();

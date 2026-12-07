@@ -316,6 +316,7 @@
 }
 .lib-about .lib-bio { max-width: none; }
 .lib-disco__groups { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-bottom: var(--sp-4); }
+.lib-disco__note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin: var(--sp-3) 0 0; }
 .lib-skel-shelf .skel-group { display: grid; grid-auto-flow: column; grid-auto-columns: 168px; gap: var(--sp-5); overflow: hidden; }
 @container lib (max-width: 960px) { .lib-ahero .lib-hero { --lib-art: 200px; } }
 

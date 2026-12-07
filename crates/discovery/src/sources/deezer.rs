@@ -201,11 +201,27 @@ impl Deezer {
             .await
     }
 
-    /// The artist's albums, EPs and singles, where the catalog is open.
-    pub async fn artist_releases(&self, id: u64) -> Result<Vec<Entry>> {
+    /// The artist's albums, EPs and singles, where the catalog is open: every page Deezer has,
+    /// each cached by itself so a page that fails later does not discard the ones before it.
+    pub async fn artist_releases(&self, id: u64) -> Result<DeezerReleases> {
+        collect_releases(|index| self.artist_releases_page(id, index)).await
+    }
+
+    async fn artist_releases_page(&self, id: u64, index: usize) -> Result<ReleasesPage> {
         self.cache
-            .get(format!("dz:artist-albums:{id}"), DAY, || async {
-                artist_releases(self.get(&format!("artist/{id}/albums"), &[("limit", "100")]).await?)
+            .get(format!("dz:artist-albums-v2:{id}:{index}"), DAY, || async {
+                let index = index.to_string();
+                let body = self
+                    .get(
+                        &format!("artist/{id}/albums"),
+                        &[("limit", ALBUM_PAGE), ("index", index.as_str())],
+                    )
+                    .await?;
+                let total = body["total"].as_u64().unwrap_or(0);
+                Ok(ReleasesPage {
+                    entries: artist_releases(body)?,
+                    total,
+                })
             })
             .await
     }
@@ -378,6 +394,55 @@ pub fn answer(body: Value) -> Result<Value, Refusal> {
     }
 }
 
+/// Deezer lists an artist's albums 100 at a time; a bound keeps one odd artist from running
+/// the page for minutes.
+const ALBUM_PAGE: &str = "100";
+const MAX_ALBUM_PAGES: usize = 20;
+
+/// An artist's Deezer releases, and whether every page of them is in.
+#[derive(Debug, Default)]
+pub struct DeezerReleases {
+    pub entries: Vec<Entry>,
+    pub complete: bool,
+    pub problem: Option<String>,
+}
+
+/// Reads pages from `fetch(index)` until the total is reached. The first page failing is the source
+/// failing; a later one leaves what came before it, marked as not complete.
+async fn collect_releases<F, Fut>(mut fetch: F) -> Result<DeezerReleases>
+where
+    F: FnMut(usize) -> Fut,
+    Fut: std::future::Future<Output = Result<ReleasesPage>>,
+{
+    let mut out = DeezerReleases::default();
+    let mut index = 0usize;
+    for _ in 0..MAX_ALBUM_PAGES {
+        match fetch(index).await {
+            Ok(page) => {
+                let got = page.entries.len();
+                out.entries.extend(page.entries);
+                index += got;
+                if got == 0 || index as u64 >= page.total {
+                    out.complete = true;
+                    return Ok(out);
+                }
+            }
+            Err(error) if index == 0 => return Err(error),
+            Err(error) => {
+                out.problem = Some(error.to_string());
+                return Ok(out);
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Serialize, Deserialize)]
+struct ReleasesPage {
+    entries: Vec<Entry>,
+    total: u64,
+}
+
 #[derive(Deserialize)]
 struct Page<T> {
     data: Vec<T>,
@@ -500,7 +565,6 @@ pub fn artist_releases(body: Value) -> Result<Vec<Entry>> {
             own: Some(true),
             explicit: a.explicit_lyrics.unwrap_or(false),
             origin: Origin::Deezer,
-            release_mbid: None,
             album: AlbumHit {
                 title: a.title,
                 kind: a.record_type.as_deref().map(kind),
@@ -692,4 +756,62 @@ fn picture(kind: &str, md5: &str) -> Option<String> {
 /// The hash in `…/images/artist/<md5>/1000x1000-….jpg`.
 fn artist_md5(url: &str) -> Option<&str> {
     url.split("/images/artist/").nth(1)?.split('/').next()
+}
+
+#[cfg(test)]
+mod paging_tests {
+    use super::{ReleasesPage, artist_releases, collect_releases};
+    use lull_core::{Error, Result};
+    use serde_json::json;
+
+    /// An `artist/{id}/albums` page in Deezer's shape, 100 per page of `total`.
+    fn page(titles: &[&str], total: u64) -> Result<ReleasesPage> {
+        let data: Vec<_> = titles
+            .iter()
+            .enumerate()
+            .map(|(i, t)| json!({ "id": 100 + i, "title": t, "record_type": "album", "release_date": "2001-03-05" }))
+            .collect();
+        Ok(ReleasesPage {
+            entries: artist_releases(json!({ "data": data, "total": total }))?,
+            total,
+        })
+    }
+
+    #[tokio::test]
+    async fn an_artist_with_more_albums_than_one_page_holds_is_read_to_the_end() -> Result<()> {
+        // The approved discography plan: Deezer continues past its first page.
+        let out = collect_releases(|index| async move {
+            match index {
+                0 => page(&["Incunabula", "Amber"], 3),
+                2 => page(&["Tri Repetae"], 3),
+                other => Err(Error::internal(format!("asked for index {other}"))),
+            }
+        })
+        .await?;
+        let titles: Vec<_> = out.entries.iter().map(|e| e.album.title.as_str()).collect();
+        assert_eq!(titles, ["Incunabula", "Amber", "Tri Repetae"]);
+        assert!(out.complete && out.problem.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_page_that_fails_leaves_the_pages_before_it_and_says_so() -> Result<()> {
+        let out = collect_releases(|index| async move {
+            match index {
+                0 => page(&["Incunabula", "Amber"], 3),
+                _ => Err(Error::unavailable("Deezer", "timed out")),
+            }
+        })
+        .await?;
+        assert_eq!(out.entries.len(), 2);
+        assert!(!out.complete);
+        assert!(out.problem.is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_first_page_failing_is_the_source_failing() {
+        let out = collect_releases(|_| async { Err::<ReleasesPage, _>(Error::unavailable("Deezer", "down")) }).await;
+        assert!(out.is_err());
+    }
 }

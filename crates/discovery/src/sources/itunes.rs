@@ -517,7 +517,6 @@ pub fn artist_catalog(albums: Value, songs_body: Value, id: u64) -> Result<Artis
                 own: Some(r.artist_id == Some(id)),
                 explicit: r.collection_explicitness.as_deref() == Some("explicit"),
                 origin: Origin::Itunes,
-                release_mbid: None,
                 album: AlbumHit {
                     title,
                     kind: Some(kind.to_owned()),
@@ -540,7 +539,6 @@ pub fn artist_catalog(albums: Value, songs_body: Value, id: u64) -> Result<Artis
             own: None,
             explicit: false,
             origin: Origin::Itunes,
-            release_mbid: None,
             album: AlbumHit {
                 popularity: 0.0,
                 ..album
@@ -932,26 +930,23 @@ mod artist_page_tests {
     use serde_json::Value;
 
     #[test]
-    fn biji_artist_page_keeps_each_apple_response_when_the_other_fails() {
+    fn biji_artist_page_keeps_each_apple_response_when_the_other_fails() -> Result<(), Box<dyn std::error::Error>> {
         // The approved discography plan requires retaining a successful provider response.
-        let albums: Value = serde_json::from_str(include_str!("../artist/fixtures/itunes-artist-albums-biji.json"))
-            .unwrap_or_else(|error| panic!("album fixture: {error}"));
-        let songs: Value = serde_json::from_str(include_str!("../artist/fixtures/itunes-artist-songs-biji.json"))
-            .unwrap_or_else(|error| panic!("song fixture: {error}"));
+        let albums: Value = serde_json::from_str(include_str!("../artist/fixtures/itunes-artist-albums-biji.json"))?;
+        let songs: Value = serde_json::from_str(include_str!("../artist/fixtures/itunes-artist-songs-biji.json"))?;
         let failed = || Error::unavailable("iTunes", "fixture endpoint unavailable");
-        let albums_only = artist_catalog_partial(Ok(albums), Err(failed()), 1_689_784_894)
-            .unwrap_or_else(|error| panic!("album response: {error}"));
+        let albums_only = artist_catalog_partial(Ok(albums), Err(failed()), 1_689_784_894)?;
         assert!(albums_only.releases.iter().any(|entry| entry.album.title == "LEGENDS"));
         assert_eq!(albums_only.problems.len(), 1);
         assert_eq!(albums_only.album_state, "exhausted");
         assert_eq!(albums_only.song_state, "unavailable");
-        let songs_only = artist_catalog_partial(Err(failed()), Ok(songs), 1_689_784_894)
-            .unwrap_or_else(|error| panic!("song response: {error}"));
+        let songs_only = artist_catalog_partial(Err(failed()), Ok(songs), 1_689_784_894)?;
         assert!(songs_only.songs.iter().any(|song| song.title == "Zigidi"));
         assert_eq!(songs_only.problems.len(), 1);
         assert_eq!(songs_only.album_state, "unavailable");
         assert_eq!(songs_only.song_state, "exhausted");
         assert!(artist_catalog_partial(Err(failed()), Err(failed()), 1_689_784_894).is_err());
+        Ok(())
     }
 }
 
