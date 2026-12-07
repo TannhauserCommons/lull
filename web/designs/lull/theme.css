@@ -530,7 +530,8 @@
 :root[data-design="lull"] .pbar__now :is(.cover-zoom, .bezel-thumb) { --song-pos: inherit; }
 :root[data-design="lull"] .pbar__now .bezel-thumb { width: 104px; height: 104px; margin: 4px 0; border-radius: 50%; padding: 6px; background: var(--v-chrome-key); box-shadow: var(--v-chrome-sh), 0 8px 16px -6px rgba(20, 10, 80, .55); }
 :root[data-design="lull"][data-theme="night"] .pbar__now .bezel-thumb { box-shadow: var(--v-chrome-sh), 0 0 24px -4px rgba(150, 110, 255, .6); }
-:root[data-design="lull"] .pbar__now .bezel-thumb .cover {
+/* with no song, the empty slot (core's .bezel-thumb--empty > span) is the same disc, so it sits centred in the ring */
+:root[data-design="lull"] .pbar__now :is(.bezel-thumb .cover, .bezel-thumb--empty > span) {
   --song-pos: inherit; --cover-size: 92px; width: 92px; height: 92px; margin: 0; border: 0; border-radius: 50%; box-shadow: none;
 
   -webkit-mask: radial-gradient(circle, transparent 0 25px, #000 25.5px); mask: radial-gradient(circle, transparent 0 25px, #000 25.5px);
@@ -628,7 +629,7 @@
   :root[data-design="lull"] .pbar__centre { display: contents; }
   :root[data-design="lull"] .pbar__now { grid-area: now; height: auto; gap: 10px; }
   :root[data-design="lull"] .pbar__now .bezel-thumb { width: 64px; height: 64px; padding: 4px; margin: 0; }
-  :root[data-design="lull"] .pbar__now .bezel-thumb .cover { --cover-size: 56px; width: 56px; height: 56px; -webkit-mask: radial-gradient(circle, transparent 0 9px, #000 9.5px); mask: radial-gradient(circle, transparent 0 9px, #000 9.5px); }
+  :root[data-design="lull"] .pbar__now :is(.bezel-thumb .cover, .bezel-thumb--empty > span) { --cover-size: 56px; width: 56px; height: 56px; -webkit-mask: radial-gradient(circle, transparent 0 9px, #000 9.5px); mask: radial-gradient(circle, transparent 0 9px, #000 9.5px); }
   :root[data-design="lull"] .pbar__now .bezel-thumb::after { inset: 4px; background: radial-gradient(circle, rgba(255,255,255,0) 0 9px, rgba(255,255,255,.9) 9.5px 10.3px, rgba(255,255,255,0) 11px 27px, rgba(255,255,255,.9) 27.6px), var(--v-rainbow); }
   :root[data-design="lull"] .pbar__now::after { left: 48px; top: 0; }
   :root[data-design="lull"] .pbar__controls { grid-area: ctl; gap: 6px; }
