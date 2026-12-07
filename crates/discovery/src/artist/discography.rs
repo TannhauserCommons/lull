@@ -31,8 +31,6 @@ pub struct Entry {
     pub own: Option<bool>,
     pub explicit: bool,
     pub origin: Origin,
-    #[serde(default)]
-    pub release_mbid: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,7 +52,6 @@ pub fn musicbrainz(release: Release, mbid: Option<&str>) -> Entry {
         own,
         explicit: false,
         origin: Origin::MusicBrainz,
-        release_mbid: None,
         album: AlbumHit {
             art: release.mbid.as_deref().map(crate::art::cover_archive),
             mbid: release.mbid,
@@ -86,9 +83,15 @@ pub fn merge(artist: &str, mut entries: Vec<Entry>) -> Vec<(Group, AlbumHit)> {
     for e in entries {
         let own = e.own.unwrap_or(false);
         let key = loose_title(&e.album.title);
-        let same = merged
-            .iter_mut()
-            .find(|(o, k, a)| *o == own && *k == key && near(a.date.as_deref(), e.album.date.as_deref()));
+        let same = merged.iter_mut().find(|(o, k, a)| {
+            *o == own
+                && match (&a.mbid, &e.album.mbid) {
+                    // Two MusicBrainz groups are two releases whatever their titles say; one
+                    // group seen twice (as a release group and as a track credit) is one.
+                    (Some(x), Some(y)) => x == y,
+                    _ => *k == key && near(a.date.as_deref(), e.album.date.as_deref()),
+                }
+        });
         match same {
             Some((_, _, kept)) => fill(kept, e.album),
             None => merged.push((own, key, e.album)),
@@ -179,7 +182,6 @@ mod tests {
             own,
             explicit: false,
             origin: Origin::Itunes,
-            release_mbid: None,
         }
     }
 
@@ -312,7 +314,6 @@ mod tests {
             own: Some(true),
             explicit: false,
             origin: Origin::Deezer,
-            release_mbid: None,
         };
         let soundtrack = itunes(
             "Arcane (Soundtrack)",
@@ -345,5 +346,30 @@ mod tests {
         assert!(credits("CHAMOS feat. BIJI", "BIJI"));
         assert!(credits("Conducta x BIJI", "Biji"));
         assert!(!credits("Bijou", "Biji"));
+    }
+
+    #[test]
+    fn two_release_groups_of_one_title_stay_two_and_one_group_seen_twice_is_one() {
+        // The approved discography plan: match by evidence, keep distinct editions; a real
+        // release is never dropped for looking like another.
+        let mut a = mb("Greatest Hits", "biji-mbid", "album", "2019-01-01");
+        a.album.mbid = Some("group-a".into());
+        let mut b = mb("Greatest Hits", "biji-mbid", "album", "2019-06-01");
+        b.album.mbid = Some("group-b".into());
+        let mut again = mb("Greatest Hits", "biji-mbid", "album", "2019-01-01");
+        again.album.mbid = Some("group-a".into());
+        let merged = merge("Biji", vec![a, b, again]);
+        let mut mbids: Vec<_> = merged.iter().filter_map(|(_, h)| h.mbid.clone()).collect();
+        mbids.sort();
+        assert_eq!(mbids, ["group-a", "group-b"]);
+    }
+
+    #[test]
+    fn a_release_a_real_artist_only_appears_on_is_kept_in_appears_on() {
+        let mut guest = mb("Collab Tape", "someone-else-mbid", "album", "2020-02-02");
+        guest.album.artist = "Someone Else".into();
+        let merged = merge("Biji", vec![guest]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].0, Group::AppearsOn);
     }
 }

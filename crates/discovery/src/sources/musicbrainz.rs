@@ -1045,31 +1045,24 @@ pub fn recordings(body: serde_json::Value) -> Result<Found> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ArtistInfo, DiscographyCheckpoint, GroupPage, linked_id};
+    use super::{AppearanceCheckpoint, AppearancePage, ArtistInfo, DiscographyCheckpoint, GroupPage, linked_id};
 
     #[test]
-    fn autechre_discography_continues_after_the_first_hundred_groups() {
+    fn autechre_discography_continues_after_the_first_hundred_groups() -> Result<(), Box<dyn std::error::Error>> {
         // The approved discography plan names Autechre's second MusicBrainz page.
         let artist = ArtistInfo {
             name: "Autechre".into(),
             mbid: Some("410c9baf-5469-44f6-9852-826524b80c61".into()),
         };
-        let first: GroupPage = serde_json::from_str(include_str!("fixtures/musicbrainz-autechre-groups-0.json"))
-            .unwrap_or_else(|error| panic!("first page: {error}"));
-        let second: GroupPage = serde_json::from_str(include_str!("fixtures/musicbrainz-autechre-groups-100.json"))
-            .unwrap_or_else(|error| panic!("second page: {error}"));
+        let first: GroupPage = serde_json::from_str(include_str!("fixtures/musicbrainz-autechre-groups-0.json"))?;
+        let second: GroupPage = serde_json::from_str(include_str!("fixtures/musicbrainz-autechre-groups-100.json"))?;
         let mut checkpoint = DiscographyCheckpoint::default();
-        checkpoint
-            .accept(first, &artist)
-            .unwrap_or_else(|error| panic!("first page: {error}"));
+        checkpoint.accept(first, &artist)?;
         assert_eq!(checkpoint.offset, 100);
         assert!(!checkpoint.report(None).complete);
-        let saved = serde_json::to_string(&checkpoint).unwrap_or_else(|error| panic!("save: {error}"));
-        let mut resumed: DiscographyCheckpoint =
-            serde_json::from_str(&saved).unwrap_or_else(|error| panic!("resume: {error}"));
-        resumed
-            .accept(second, &artist)
-            .unwrap_or_else(|error| panic!("second page: {error}"));
+        let saved = serde_json::to_string(&checkpoint)?;
+        let mut resumed: DiscographyCheckpoint = serde_json::from_str(&saved)?;
+        resumed.accept(second, &artist)?;
         let result = resumed.report(None);
         assert!(result.complete);
         assert!(
@@ -1078,18 +1071,17 @@ mod tests {
                 .iter()
                 .any(|release| release.title == "sinistrail sentinel")
         );
+        Ok(())
     }
 
     #[test]
-    fn track_credit_checkpoint_keeps_distinct_official_editions_and_resumes_short_pages() {
-        let first: AppearancePage = serde_json::from_str(include_str!("fixtures/musicbrainz-autechre-credits-0.json"))
-            .unwrap_or_else(|error| panic!("first page: {error}"));
-        let second: AppearancePage = serde_json::from_str(include_str!("fixtures/musicbrainz-autechre-credits-2.json"))
-            .unwrap_or_else(|error| panic!("second page: {error}"));
+    fn track_credit_checkpoint_keeps_distinct_official_editions_and_resumes_short_pages()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let first: AppearancePage = serde_json::from_str(include_str!("fixtures/musicbrainz-autechre-credits-0.json"))?;
+        let second: AppearancePage =
+            serde_json::from_str(include_str!("fixtures/musicbrainz-autechre-credits-2.json"))?;
         let mut checkpoint = AppearanceCheckpoint::default();
-        checkpoint
-            .accept(first)
-            .unwrap_or_else(|error| panic!("first page: {error}"));
+        checkpoint.accept(first)?;
         assert_eq!(checkpoint.offset, 2);
         let result = checkpoint.report(None);
         assert!(!result.complete);
@@ -1097,14 +1089,12 @@ mod tests {
         assert_eq!(result.releases[0].release.title, "Artificial Intelligence");
         assert_eq!(result.releases[0].release.mbid, result.releases[1].release.mbid);
         assert_ne!(result.releases[0].release_mbid, result.releases[1].release_mbid);
-        let saved = serde_json::to_string(&checkpoint).unwrap_or_else(|error| panic!("save: {error}"));
-        let mut resumed: AppearanceCheckpoint =
-            serde_json::from_str(&saved).unwrap_or_else(|error| panic!("resume: {error}"));
-        resumed
-            .accept(second)
-            .unwrap_or_else(|error| panic!("second page: {error}"));
+        let saved = serde_json::to_string(&checkpoint)?;
+        let mut resumed: AppearanceCheckpoint = serde_json::from_str(&saved)?;
+        resumed.accept(second)?;
         assert_eq!(resumed.offset, 4);
         assert_eq!(resumed.report(None).releases.len(), 4);
+        Ok(())
     }
 
     #[test]

@@ -971,7 +971,7 @@ async fn own_releases(
             continue;
         };
         let entries = match (ids.deezer(), ids.itunes()) {
-            (Some(dz), _) => svc.deezer.artist_releases(dz).await,
+            (Some(dz), _) => svc.deezer.artist_releases(dz).await.map(|found| found.entries),
             (None, Some(it)) => svc.itunes.artist_catalog(it).await.map(|c| c.releases),
             (None, None) => continue,
         };

@@ -112,6 +112,8 @@ struct Catalog {
     coverage: Vec<Coverage>,
     mb_scanning: bool,
     mb_problem: bool,
+    credits_scanning: bool,
+    credits_problem: bool,
 }
 
 pub async fn page(State(svc): State<Arc<Service>>, Path(id): Path<String>) -> Result<Response> {
@@ -305,21 +307,30 @@ pub async fn page(State(svc): State<Arc<Service>>, Path(id): Path<String>) -> Re
     pending.dedup();
 
     let catalog = catalog.unwrap_or_default();
-    if catalog.mb_scanning && !catalog.mb_problem {
+    let groups_scanning = catalog.mb_scanning && !catalog.mb_problem;
+    let credits_scanning = catalog.credits_scanning && !catalog.credits_problem;
+    if groups_scanning || credits_scanning {
         pending.push("albums");
         pending.sort_unstable();
         pending.dedup();
         let (svc, info, id) = (svc.clone(), info.clone(), id.clone());
         svc.ctx.clone().spawn(async move {
+            // The pages of both scans are read one request at a time, each kept before the
+            // next; the page is told after every one so it shows releases as they arrive.
             let _ = bounded(async {
-                loop {
-                    let scan = svc.mb.discography(&info).await?;
+                let (mut groups, mut credits) = (groups_scanning, credits_scanning);
+                while groups || credits {
+                    if groups {
+                        let scan = svc.mb.discography(&info).await?;
+                        groups = !scan.complete && scan.problem.is_none();
+                    }
+                    if credits {
+                        let scan = svc.mb.appearances(&info).await?;
+                        credits = !scan.complete && scan.problem.is_none();
+                    }
                     svc.ctx
                         .bus
                         .publish("artist.updated", ArtistUpdated { artist_id: id.clone() });
-                    if scan.complete || scan.problem.is_some() {
-                        break;
-                    }
                 }
                 Ok(())
             })
@@ -357,7 +368,12 @@ pub async fn page(State(svc): State<Arc<Service>>, Path(id): Path<String>) -> Re
     let grouped = discography::merge(&artist.name, catalog.releases);
     let albums = remember(&svc, grouped.iter().map(|(_, a)| a.clone()).collect()).await?;
     let mut disco = Discography::default();
+    // Two releases that one artist and title name share an album id here; the page lists it once.
+    let mut placed = std::collections::HashSet::new();
     for ((group, _), album) in grouped.iter().zip(&albums) {
+        if !placed.insert(album.id.clone()) {
+            continue;
+        }
         let list = match group {
             Group::Albums => &mut disco.albums,
             Group::Singles => &mut disco.singles,
@@ -376,7 +392,12 @@ pub async fn page(State(svc): State<Arc<Service>>, Path(id): Path<String>) -> Re
     let mut all_artists = svc.store.artists(vec![artist.clone()]).await?;
     all_artists.extend(similar.iter().cloned());
     let top_tracks = tracks.iter().map(|t| t.id.clone()).collect();
-    let album_ids = albums.iter().map(|a| a.id.clone()).collect();
+    let mut listed = std::collections::HashSet::new();
+    let album_ids = albums
+        .iter()
+        .map(|a| a.id.clone())
+        .filter(|id| listed.insert(id.clone()))
+        .collect();
     let similar = similar.iter().map(|a| a.id.clone()).collect();
     let entities = art::pictured(&svc, entities(tracks, albums, all_artists)).await?;
     tracing::info!(artist = %artist.name, ms = started.elapsed().as_millis() as u64, ?pending, "artist page answered");
@@ -404,7 +425,7 @@ pub async fn page(State(svc): State<Arc<Service>>, Path(id): Path<String>) -> Re
 /// One failing leaves the others; all failing is an error.
 async fn catalog(svc: &Service, info: &ArtistInfo, ids: &identity::Ids) -> Result<Catalog> {
     let open = svc.catalog.choice() == Choice::Deezer;
-    let (links, from_itunes, from_deezer, from_musicbrainz) = tokio::join!(
+    let (links, from_itunes, from_deezer, from_musicbrainz, from_credits) = tokio::join!(
         async {
             match &info.mbid {
                 Some(mbid) => svc.mb.artist_links(mbid).await,
@@ -446,7 +467,8 @@ async fn catalog(svc: &Service, info: &ArtistInfo, ids: &identity::Ids) -> Resul
             }
             results
         },
-        svc.mb.discography(info)
+        svc.mb.discography(info),
+        svc.mb.appearances(info)
     );
     let links = links.unwrap_or_else(|e| {
         tracing::info!(error = %e, "artist links from MusicBrainz missing");
@@ -467,13 +489,18 @@ async fn catalog(svc: &Service, info: &ArtistInfo, ids: &identity::Ids) -> Resul
     }
     for (profile, releases, top) in from_deezer {
         match releases {
-            Ok(releases) => {
-                out.releases.extend(releases);
+            Ok(found) => {
+                out.releases.extend(found.entries);
+                let (state, detail) = match (found.complete, found.problem) {
+                    (true, _) => ("exhausted", None),
+                    (false, Some(problem)) => ("resumable", Some(problem)),
+                    (false, None) => ("capped", Some("Only the first pages have been checked".into())),
+                };
                 out.coverage.push(Coverage {
                     source: "deezer",
                     profile: Some(profile),
-                    state: "capped".into(),
-                    detail: Some("Only the first page has been checked".into()),
+                    state: state.into(),
+                    detail,
                 });
             }
             Err(error) => {
@@ -579,6 +606,49 @@ async fn catalog(svc: &Service, info: &ArtistInfo, ids: &identity::Ids) -> Resul
         Err(e) => {
             out.coverage.push(Coverage {
                 source: "musicbrainz-groups",
+                profile: info.mbid.clone(),
+                state: if svc.mb.switch.is_on() {
+                    "unavailable"
+                } else {
+                    "disabled"
+                }
+                .into(),
+                detail: Some(e.to_string()),
+            });
+            failed.push(e);
+        }
+    }
+    match from_credits {
+        Ok(scan) => {
+            out.releases.extend(
+                scan.releases
+                    .into_iter()
+                    .map(|a| discography::musicbrainz(a.release, info.mbid.as_deref())),
+            );
+            out.credits_scanning = !scan.complete;
+            let state = if info.mbid.is_none() {
+                "unidentified"
+            } else if scan.problem.is_some() {
+                "resumable"
+            } else if scan.complete {
+                "exhausted"
+            } else {
+                "running"
+            };
+            out.coverage.push(Coverage {
+                source: "musicbrainz-credits",
+                profile: info.mbid.clone(),
+                state: state.into(),
+                detail: scan.problem.clone(),
+            });
+            if let Some(problem) = scan.problem {
+                out.credits_problem = true;
+                out.problems.push(problem);
+            }
+        }
+        Err(e) => {
+            out.coverage.push(Coverage {
+                source: "musicbrainz-credits",
                 profile: info.mbid.clone(),
                 state: if svc.mb.switch.is_on() {
                     "unavailable"
