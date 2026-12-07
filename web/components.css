@@ -1568,7 +1568,6 @@ textarea.input { height: auto; min-height: 96px; padding: var(--sp-3) var(--sp-4
   .header__brand .wordmark { font-size: 1.5rem; }
   .header .btn-icon { width: 44px; height: 44px; }
   /* a page under a section (an album, an artist, a playlist) has Back where the wordmark is, so the header keeps its width */
-  .app[data-back] .header .header__back { display: inline-grid; }
   .app[data-back] .header__brand [data-brand] { display: none !important; }   /* whatever a design or theme gives the wordmark's link */
   .banner-slot { padding: 0 12px; }
   .banner-slot:not(:empty) { padding-bottom: 8px; }

@@ -2,7 +2,7 @@
 
 - Status: accepted (the owner's call on a listener's report, 2026-11-28: build it, and update the Fuji Poster theme to show it)
 - Date: 2026-11-28
-- Amended: Back now shows at every width, on more pages (below). The first decision's reasons stand for the phone.
+- Amended (2026-12): Back now shows at every width, on more pages (below). The first decision's reasons stand for the phone.
 
 ## Context
 
@@ -20,7 +20,7 @@ On a phone, a page reached from another (an artist from a playlist row) had no w
 
 - **Back as a header part of its own:** every theme would show it, but it adds a part to a row themes have sized, and a theme laying the header out as a grid of named areas (Fuji Poster) would place it unplanned.
 - **Showing Back whenever there is history:** the theme checks and goldens open pages cold, so they would never see it, and Home would show it after any visit.
-- **Back at every width (first decision, reversed):** the desktop was thought to have its own ways back. A listener's report that no laptop or app screen had one showed it did not.
+- **Back at every width (first decision, reversed):** the desktop was thought to have its own ways back. The owner's own review found that no laptop or app screen had one, so it did not.
 - **A floating pill that follows the scroll, and a thumb button beside the header's Back on phones:** lull's header is already fixed while the page scrolls, a pill covers titles, and each is a surface every theme must draw in its own style.
 - **A Forward arrow with Back:** nothing was asked for it, and it adds a second part to a row themes have sized.
 
