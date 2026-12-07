@@ -31,6 +31,8 @@ pub struct Entry {
     pub own: Option<bool>,
     pub explicit: bool,
     pub origin: Origin,
+    #[serde(default)]
+    pub release_mbid: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +54,7 @@ pub fn musicbrainz(release: Release, mbid: Option<&str>) -> Entry {
         own,
         explicit: false,
         origin: Origin::MusicBrainz,
+        release_mbid: None,
         album: AlbumHit {
             art: release.mbid.as_deref().map(crate::art::cover_archive),
             mbid: release.mbid,
@@ -176,6 +179,7 @@ mod tests {
             own,
             explicit: false,
             origin: Origin::Itunes,
+            release_mbid: None,
         }
     }
 
@@ -308,6 +312,7 @@ mod tests {
             own: Some(true),
             explicit: false,
             origin: Origin::Deezer,
+            release_mbid: None,
         };
         let soundtrack = itunes(
             "Arcane (Soundtrack)",

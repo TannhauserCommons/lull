@@ -340,6 +340,32 @@ impl Itunes {
             .await
     }
 
+    /// Artist-page lookups are cached separately so one unavailable endpoint does not discard
+    /// the other endpoint's successful response.
+    pub async fn artist_page_catalog(&self, id: u64) -> Result<ArtistCatalog> {
+        let lookup = |entity: &'static str| async move {
+            let key = format!("it:artist-page-v2:{}:{id}:{entity}", self.country);
+            self.cache
+                .get(key, DAY, || async {
+                    self.wait_turn(Need::Spare).await?;
+                    let id = id.to_string();
+                    self.http
+                        .json::<Value>(SERVICE, |c| {
+                            c.get(LOOKUP).query(&[
+                                ("id", id.as_str()),
+                                ("entity", entity),
+                                ("limit", "200"),
+                                ("country", self.country.as_str()),
+                            ])
+                        })
+                        .await
+                })
+                .await
+        };
+        let (albums, songs) = tokio::join!(lookup("album"), lookup("song"));
+        artist_catalog_partial(albums, songs, id)
+    }
+
     /// Waits for a call of the budget: served by need, then newest first, so the words a
     /// listener ended on go before the ones typed on the way. Fails after `BUDGET_WINDOW`.
     async fn wait_turn(&self, need: Need) -> Result<()> {
@@ -390,6 +416,66 @@ pub struct ArtistCatalog {
     pub releases: Vec<Entry>,
     /// Songs credited to the artist (alone or with others), Apple's order.
     pub songs: Vec<SongHit>,
+    #[serde(default)]
+    pub problems: Vec<String>,
+    #[serde(default)]
+    pub album_state: String,
+    #[serde(default)]
+    pub song_state: String,
+}
+
+fn artist_catalog_partial(albums: Result<Value>, songs: Result<Value>, id: u64) -> Result<ArtistCatalog> {
+    let capped = |result: &Result<Value>| {
+        result
+            .as_ref()
+            .ok()
+            .and_then(|body| body.get("results"))
+            .and_then(Value::as_array)
+            .is_some_and(|rows| rows.len() >= 200)
+    };
+    let album_capped = capped(&albums);
+    let song_capped = capped(&songs);
+    let empty = || serde_json::json!({ "results": [] });
+    let albums = albums.and_then(|body| artist_catalog(body, empty(), id));
+    let songs = songs.and_then(|body| artist_catalog(empty(), body, id));
+    let mut result = ArtistCatalog::default();
+    let mut error = None;
+    let mut succeeded = false;
+    match albums {
+        Ok(part) => {
+            succeeded = true;
+            result.releases = part.releases;
+            result.album_state = if album_capped { "capped" } else { "exhausted" }.into();
+        }
+        Err(problem) => {
+            result.album_state = "unavailable".into();
+            result.problems.push(problem.to_string());
+            error = Some(problem);
+        }
+    }
+    match songs {
+        Ok(part) => {
+            succeeded = true;
+            for entry in part.releases {
+                if entry.album.source.is_none()
+                    || !result.releases.iter().any(|old| old.album.source == entry.album.source)
+                {
+                    result.releases.push(entry);
+                }
+            }
+            result.songs = part.songs;
+            result.song_state = if song_capped { "capped" } else { "exhausted" }.into();
+        }
+        Err(problem) => {
+            result.song_state = "unavailable".into();
+            result.problems.push(problem.to_string());
+            error = Some(problem);
+        }
+    }
+    if !succeeded && let Some(error) = error {
+        return Err(error);
+    }
+    Ok(result)
 }
 
 /// The two `lookup` answers (`entity=album`, `entity=song`) of the artist `id` as its
@@ -431,6 +517,7 @@ pub fn artist_catalog(albums: Value, songs_body: Value, id: u64) -> Result<Artis
                 own: Some(r.artist_id == Some(id)),
                 explicit: r.collection_explicitness.as_deref() == Some("explicit"),
                 origin: Origin::Itunes,
+                release_mbid: None,
                 album: AlbumHit {
                     title,
                     kind: Some(kind.to_owned()),
@@ -453,6 +540,7 @@ pub fn artist_catalog(albums: Value, songs_body: Value, id: u64) -> Result<Artis
             own: None,
             explicit: false,
             origin: Origin::Itunes,
+            release_mbid: None,
             album: AlbumHit {
                 popularity: 0.0,
                 ..album
@@ -462,6 +550,9 @@ pub fn artist_catalog(albums: Value, songs_body: Value, id: u64) -> Result<Artis
     Ok(ArtistCatalog {
         releases,
         songs: found.songs.into_iter().filter(|s| !is_dj_mix(&s.album)).collect(),
+        problems: Vec::new(),
+        album_state: String::new(),
+        song_state: String::new(),
     })
 }
 
@@ -832,6 +923,36 @@ fn sized(url: &str) -> Option<String> {
     let (base, file) = url.rsplit_once('/')?;
     let ext = file.strip_prefix("100x100bb")?;
     Some(format!("{base}/{{size}}x{{size}}bb{ext}"))
+}
+
+#[cfg(test)]
+mod artist_page_tests {
+    use super::artist_catalog_partial;
+    use lull_core::Error;
+    use serde_json::Value;
+
+    #[test]
+    fn biji_artist_page_keeps_each_apple_response_when_the_other_fails() {
+        // The approved discography plan requires retaining a successful provider response.
+        let albums: Value = serde_json::from_str(include_str!("../artist/fixtures/itunes-artist-albums-biji.json"))
+            .unwrap_or_else(|error| panic!("album fixture: {error}"));
+        let songs: Value = serde_json::from_str(include_str!("../artist/fixtures/itunes-artist-songs-biji.json"))
+            .unwrap_or_else(|error| panic!("song fixture: {error}"));
+        let failed = || Error::unavailable("iTunes", "fixture endpoint unavailable");
+        let albums_only = artist_catalog_partial(Ok(albums), Err(failed()), 1_689_784_894)
+            .unwrap_or_else(|error| panic!("album response: {error}"));
+        assert!(albums_only.releases.iter().any(|entry| entry.album.title == "LEGENDS"));
+        assert_eq!(albums_only.problems.len(), 1);
+        assert_eq!(albums_only.album_state, "exhausted");
+        assert_eq!(albums_only.song_state, "unavailable");
+        let songs_only = artist_catalog_partial(Err(failed()), Ok(songs), 1_689_784_894)
+            .unwrap_or_else(|error| panic!("song response: {error}"));
+        assert!(songs_only.songs.iter().any(|song| song.title == "Zigidi"));
+        assert_eq!(songs_only.problems.len(), 1);
+        assert_eq!(songs_only.album_state, "unavailable");
+        assert_eq!(songs_only.song_state, "exhausted");
+        assert!(artist_catalog_partial(Err(failed()), Err(failed()), 1_689_784_894).is_err());
+    }
 }
 
 #[cfg(test)]

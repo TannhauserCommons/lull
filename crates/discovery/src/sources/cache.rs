@@ -85,6 +85,15 @@ impl Cache {
             .and_then(|(value, _)| serde_json::from_value(value).ok()))
     }
 
+    /// A checkpoint is useful after its freshness window: it holds the last completed scan while
+    /// a new one is fetched.
+    pub async fn stale<T: DeserializeOwned>(&self, key: String) -> Result<Option<T>> {
+        Ok(self
+            .read(key)
+            .await?
+            .and_then(|(value, _)| serde_json::from_value(value).ok()))
+    }
+
     pub async fn put<T: Serialize>(&self, key: String, value: &T) -> Result<()> {
         self.write(key, value).await
     }
