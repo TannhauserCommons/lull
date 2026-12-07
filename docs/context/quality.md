@@ -116,7 +116,7 @@ A branch's checks run on its pull request (`mise run ship <topic>`, Landing a ch
 
 - **Jobs:** `changes` (which path-gated jobs run, from `.github/ci/paths.yml`; each gated job has a key there, and a job added later brings its own), `check`, `privacy`, the path-gated jobs below, and `gate`, the one status the workflow reports (`check / gate`). `gate` fails on any failed or cancelled job and lets a job skip only when the path map left it out.
 - **`check` runs `mise run check`:** fmt, clippy `-D warnings`, `cargo test`, the web's `node --test`, `scripts/release-notes.mjs draft` (a commit scope `scripts/release-areas.tsv` doesn't map fails here, not on main), `cargo update --locked` for `app/`, and the lint of `check.yml`, `main.yml` and `after.yml` (`actionlint` and `.github/ci/lint.py`; the older workflows don't meet its rules, so `mise run ci:lint` is not run).
-- **`privacy` runs `mise run privacy`:** `scripts/privacy-check.sh` over the whole history, with the `PRIVATE_PATTERNS` secret.
+- **`privacy` runs `mise run privacy`:** `scripts/privacy-check.sh` over the whole history, with the `PRIVATE_PATTERNS` secret (Privacy, below).
 - **App and contract jobs** run the app's and the contracts' checks, each as one `mise run <task>` over a script in `scripts/ci/` (POSIX sh; the Windows jobs run it with Git's sh, which the Windows runners have on PATH), so an agent runs the same task locally. Their keys in `paths.yml` hold the paths each reads, plus `.github/**` and the job's own scripts; a job that follows another (`android-compare`, the `package-*` contracts) or shares its paths (`keyring`, `slskd-windows`) has its own key with the same list, because the gate lets only a keyed job skip.
 
   | Job | Task | Needs |
@@ -151,7 +151,9 @@ The `budgets` job (`mise run budgets`, in `check`) is the one home of **shipped 
 
 ## Privacy
 
-`check.yml`'s `privacy` job runs `scripts/privacy-check.sh` (`mise run privacy`) on every pull request and on main. It fails when a commit's time zone isn't UTC, or when a file at HEAD or any commit message matches a line of the `PRIVATE_PATTERNS` secret (extended regexes, case-insensitive). The list lives only in the secret, since a list in the repository would publish what it guards. The output names files and commits, never the words. Without the secret the words check is skipped and says so. To change the list, set the secret again (`gh secret set PRIVATE_PATTERNS`).
+`check.yml`'s `privacy` job runs `scripts/privacy-check.sh` (`mise run privacy`) on every pull request and on main. It fails when a commit's time zone isn't UTC, or when a file at HEAD or any commit message matches a line of the `PRIVATE_PATTERNS` secret (extended regexes, case-insensitive). The list lives only in the secret, since a list in the repository would publish what it guards. The output names files and commits, never the words. Without the secret a pull request's run skips the words check and says so (a pull request from a fork receives no secrets); main's and the nightly's runs fail (`PRIVACY_REQUIRE_PATTERNS`). To set or change the list, set the secret (`gh secret set PRIVATE_PATTERNS`, or the repository's Settings > Secrets and variables > Actions).
+
+A commit with another time zone that is already on main stays in the history: `scripts/privacy-accepted.txt` lists the full ids of those the owner accepted instead of a rewrite, and the time check skips only them. An id there that isn't in the history fails the check. An entry goes in only on the owner's word; the way to keep the list empty is to merge only with `mise run merge` (Landing a change).
 
 ## UI gates
 

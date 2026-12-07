@@ -127,6 +127,9 @@ jobs:
         run: mise run privacy
         env:
           PRIVATE_PATTERNS: ${{ secrets.PRIVATE_PATTERNS }}
+          # Main's and the nightly's runs (a called workflow sees its caller's event) must check the words; a pull
+          # request from a fork gets no secrets, so a pull request's run may skip them.
+          PRIVACY_REQUIRE_PATTERNS: ${{ github.event_name != 'pull_request' }}
 
   # The web UI. `image` builds the hub's image once; `ui` runs the functional tests on it, four shards; `gates` runs
   # the behaviour gates on the fixture hub, seven shards. A UI test that fails runs once more (`retries` in the
