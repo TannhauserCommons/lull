@@ -43,6 +43,7 @@
       if (a.getAttribute('data-act')) {
         act = '[data-act="' + a.getAttribute('data-act') + '"]'; actIndex = $$(act, view).indexOf(a);
         sel = act + (a.getAttribute('data-id') ? '[data-id="' + CSS.escape(a.getAttribute('data-id')) + '"]' : '');
+        if (a.hasAttribute('data-section')) sel += '[data-section="' + CSS.escape(a.getAttribute('data-section')) + '"]';
         if (row) sel = '.trow[data-track-id="' + row.getAttribute('data-track-id') + '"] ' + sel;
       } else if (row) sel = '.trow[data-track-id="' + row.getAttribute('data-track-id') + '"]';
     }
@@ -501,7 +502,7 @@
       /* a name several artists share opens their page (ADR-0035) */
       if (d.named) { setTimeout(function () { App.go('/artists/named/' + encodeURIComponent(d.named), { replace: true }); }); return pageSkeleton(); }
       var ar = pageEntity(d, 'artist', 'artists', M.artist); if (!ar) return null;
-      var view = artistView[ar.id] = artistView[ar.id] || { more: false, group: null };
+      var view = artistView[ar.id] = artistView[ar.id] || { more: false, group: null, releasesOpen: false, appearancesOpen: false, releasesShown: 12, appearancesShown: 12 };
       var pending = d.pending || [], top = resolve(d.topTracks, M.track);
       var disco = d.discography || { albums: d.albums || [] };
       var groups = DISCO_GROUPS.map(function (g) { return { id: g[0], label: g[1], items: resolve(disco[g[0]], M.album) }; })
@@ -517,7 +518,7 @@
         </div>
         ${discographyCard(ar, groups, view, pending.indexOf('albums') >= 0, d, path)}
         ${appears.length ? html`<section class="card lib-card" aria-labelledby="lib-appears-h">${ruleWith('appears on', 'lib-appears-h', html`<span class="t-micro fg-2">${plural(appears.length, 'release')}</span>`)}
-          <div class="shelf">${appears.map(albumTile)}</div></section>` : ''}
+          ${artistReleaseList(ar, appears, view, 'appearances', albumTile)}</section>` : ''}
         ${similar.length || pending.indexOf('similar') >= 0 || sectionError(d, 'similar', path) ? html`<section class="card lib-card" aria-labelledby="lib-similar-h">${ruleWith('fans also like', 'lib-similar-h', html`<span class="t-micro fg-2">via Last.fm similar artists</span>`)}
           ${sectionError(d, 'similar', path) || (similar.length ? html`<div class="shelf">${similar.map(artistTile)}</div>` : shelfSkeleton())}</section>` : ''}
       </div>`;
@@ -577,13 +578,22 @@
     var body = group ? html`${groups.length > 1 ? html`<div class="lib-disco__groups" role="group" aria-label="Show">${groups.map(function (g) {
           return html`<button class="pill-filter" data-act="lib-disco-group" data-id="${ar.id}" data-group="${g.id}" aria-pressed="${g === group ? 'true' : 'false'}">${g.label}<span class="lib-count">${g.items.length}</span></button>`;
         })}</div>` : ''}
-        <div class="shelf" data-key="disco-${group.id}" aria-label="${group.label}">${group.items.map(discoTile)}</div>`
+        ${artistReleaseList(ar, group.items, view, 'releases', discoTile, group.label, 'disco-' + group.id)}`
       : pending ? shelfSkeleton()
       : sectionError(d, 'albums', path) || ui.emptyState({ art: 'moon', title: 'No releases found', text: 'Artist radio still finds their songs on Soulseek.' });
     return html`<section class="card lib-card lib-disco" aria-labelledby="lib-disco-h">
       ${ruleWith('discography', 'lib-disco-h', total ? html`<span class="t-micro fg-2">${plural(total, 'release')}</span>` : '')}
       ${body}
     </section>`;
+  }
+  function artistReleaseList(ar, items, view, section, tile, label, key) {
+    var open = view[section + 'Open'], shown = view[section + 'Shown'];
+    var list = open ? items.slice(0, shown) : items.slice(0, 6);
+    return html`<div class="shelf${open ? ' disc-shelf--grid' : ''}" data-key="${key || 'artist-' + section}" aria-label="${label || 'Appears on'}">${list.map(tile)}</div>
+      ${items.length > 1 ? html`<div class="lib-actions">
+        <button class="btn btn--sm" data-act="lib-disco-toggle" data-id="${ar.id}" data-section="${section}" aria-expanded="${open ? 'true' : 'false'}">${open ? 'Show less' : section === 'releases' ? 'See all releases' : 'See all appearances'}</button>
+        ${open && shown < items.length ? html`<button class="btn btn--sm" data-act="lib-disco-more" data-id="${ar.id}" data-section="${section}">Load more</button>` : ''}
+      </div>` : ''}`;
   }
   /* a release on its artist's page: the year and kind instead of the artist's name */
   function discoTile(a) {
@@ -613,7 +623,21 @@
   });
   App.action('lib-disco-group', function (el) {
     var v = artistView[el.getAttribute('data-id')]; if (!v) return;
-    v.group = el.getAttribute('data-group'); refreshKeepFocus();
+    v.group = el.getAttribute('data-group'); v.releasesShown = 12; refreshKeepFocus();
+  });
+  App.action('lib-disco-toggle', function (el) {
+    var v = artistView[el.getAttribute('data-id')], section = el.getAttribute('data-section'); if (!v) return;
+    v[section + 'Open'] = !v[section + 'Open']; v[section + 'Shown'] = 12; refreshKeepFocus();
+  });
+  App.action('lib-disco-more', function (el) {
+    var v = artistView[el.getAttribute('data-id')], section = el.getAttribute('data-section'); if (!v) return;
+    var firstNew = v[section + 'Shown'];
+    v[section + 'Shown'] += 12; refreshKeepFocus();
+    var lists = $$('.lib-artist .shelf'), list = lists.filter(function (node) {
+      return section === 'releases' ? node.closest('.lib-disco') : node.getAttribute('data-key') === 'artist-appearances';
+    })[0];
+    var link = list && list.children[firstNew] && list.children[firstNew].querySelector('a');
+    if (link) link.focus({ preventScroll: true });
   });
   App.action('lib-shuffle-ids', function (el) {
     var list = (el.getAttribute('data-ids') || '').split(',').filter(Boolean); if (!list.length) return;
