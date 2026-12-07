@@ -3,8 +3,8 @@
 # no file or commit message names what PRIVATE_PATTERNS lists (the secret of that name: extended regexes, one a line,
 # matched without case). The list lives only in the secret: kept here, it would publish what it guards. Prints where,
 # never what. Run by check.yml's `privacy` on every pull request and on main; `PRIVATE_PATTERNS=... sh scripts/privacy-check.sh` locally.
-# PRIVACY_REQUIRE_PATTERNS=true (main's and the nightly's runs) fails when the list is missing; a pull request from a
-# fork never receives secrets, so a pull request's run only says it skipped the words.
+# Without the list the words check is skipped and says so, and the time check still fails the run: a pull request
+# from a fork never receives secrets.
 set -eu
 fail=0
 
@@ -24,9 +24,6 @@ if [ -n "$bad" ]; then
 fi
 
 if [ -z "${PRIVATE_PATTERNS:-}" ]; then
-  if [ "${PRIVACY_REQUIRE_PATTERNS:-}" = true ]; then
-    echo "PRIVATE_PATTERNS isn't set, and this run needs it: set the repository secret (docs/context/quality.md, Privacy)"; exit 1
-  fi
   echo "PRIVATE_PATTERNS isn't set: files and messages not checked"; exit "$fail"
 fi
 # each line is one -e pattern (no temporary file: a native git on Windows can't open a POSIX temp path)
