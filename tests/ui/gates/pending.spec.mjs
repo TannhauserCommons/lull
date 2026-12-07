@@ -49,3 +49,21 @@ test('a discography that failed says so with a retry, never a skeleton', async (
   await expect(disco(page)).toContainText("iTunes didn't answer within 90 s");
   await expect(disco(page).getByRole('button', { name: 'Try again' })).toBeVisible();
 });
+test('the approved artist plan expands and restores the release shelf in place', async ({ page }) => {
+  await openScreen(page, `/artist/${ids.artist}`);
+  const shelf = page.locator('.lib-disco');
+  const toggle = shelf.getByRole('button', { name: 'See all releases' });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await toggle.click();
+  await expect(shelf.getByRole('button', { name: 'Show less' })).toHaveAttribute('aria-expanded', 'true');
+  await expect(shelf.locator('.disc-shelf--grid')).toBeVisible();
+  const release = shelf.locator('.tile__title a').first();
+  const title = await release.textContent();
+  await release.click();
+  await expect(page).toHaveURL(/#\/album\//);
+  await page.goBack();
+  await expect(shelf.getByRole('button', { name: 'Show less' })).toBeVisible();
+  await expect(shelf.locator('.tile__title a').first()).toHaveText(title);
+  await shelf.getByRole('button', { name: 'Show less' }).click();
+  await expect(shelf.getByRole('button', { name: 'See all releases' })).toBeVisible();
+});
