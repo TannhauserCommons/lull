@@ -108,3 +108,48 @@ test('a source that closed its catalog leaves no notice beside the releases', as
   await expect(disco(page)).not.toContainText("couldn't be read");
   await expect(disco(page)).not.toContainText('Still finding');
 });
+
+// The approved plan: a long discography pages, and leaving for a release and coming Back finds the group, the
+// expansion and the place in the list as they were. 40 extra releases make the Singles and EPs group longer than the
+// 24 whose details the page carries, so a tile past them is one the hub's releases route supplied.
+test('a long discography keeps its group, expansion and place when a later release is opened and Back pressed', async ({ page, request }) => {
+  const hub = await own(page, request);
+  await hub.late({ more: 40, window: 24 });
+  await openScreen(page, `/artist/${ids.artist}`);
+  const shelf = disco(page);
+  await shelf.getByRole('button', { name: /^Singles and EPs/ }).click();
+  await shelf.getByRole('button', { name: 'See all releases' }).click();
+  for (let i = 0; i < 2; i++) await shelf.getByRole('button', { name: 'Load more' }).click();
+  const tiles = shelf.locator('.disc-shelf--grid [data-album-id]');
+  await expect(tiles).toHaveCount(36);
+  await expect(shelf.locator('.skel-tile')).toHaveCount(0);
+  const later = tiles.nth(30).locator('.tile__title a');
+  const title = await later.textContent();
+  await later.click();
+  await expect(page).toHaveURL(/#\/album\//);
+  await page.goBack();
+  await expect(shelf.getByRole('button', { name: /^Singles and EPs/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(shelf.getByRole('button', { name: 'Show less' })).toBeVisible();
+  await expect(tiles.nth(30).locator('.tile__title a')).toHaveText(title);
+  await expect(tiles.nth(30).locator('.tile__title a')).toBeInViewport();
+  await expect(tiles.nth(30).locator('.tile__title a')).toBeFocused();
+});
+
+test('a long appearances list opens a release past the first window and keeps its place on Back', async ({ page, request }) => {
+  const hub = await own(page, request);
+  await hub.late({ more: 40, window: 24 });
+  await openScreen(page, `/artist/${ids.artist}`);
+  const appears = page.locator('section', { has: page.getByRole('heading', { name: /appears on/i }) });
+  await appears.getByRole('button', { name: 'See all appearances' }).click();
+  for (let i = 0; i < 2; i++) await appears.getByRole('button', { name: 'Load more' }).click();
+  const tiles = appears.locator('.disc-shelf--grid [data-album-id]');
+  await expect(tiles).toHaveCount(36);
+  await expect(appears.locator('.skel-tile')).toHaveCount(0);
+  const later = tiles.nth(30).locator('.tile__title a');
+  const title = await later.textContent();
+  await later.click();
+  await expect(page).toHaveURL(/#\/album\//);
+  await page.goBack();
+  await expect(appears.getByRole('button', { name: 'Show less' })).toBeVisible();
+  await expect(tiles.nth(30).locator('.tile__title a')).toHaveText(title);
+});
