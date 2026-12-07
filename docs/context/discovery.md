@@ -117,13 +117,13 @@ Code: `lull_core::identity` (the rule and its tables, created only with the swit
 - **The rule:** an artist is a set of anchors (exact ids, its works, the listener's word); two things are the same artist when they share an anchor, or share a name with nothing telling them apart. An artist keeps every name it was called by. A name's id opens the one artist of that name, else the name's page (`GET /api/artists/named`); once a name has several, the artist that had its id gets its own (`ArtistId::own`).
 - **Who feeds it:** search's artist rows and songs that carry their catalogue artist's id (`place_rows`), artist links (`place_link`), the ids `artist::identity` held and the library's MBIDs and albums at each start (`anchor_known`), MusicBrainz's artists of a shared name as candidates that never join by name (`add_musicbrainz`), and the listener's word.
 - **Who reads it:** search (rows kept apart, a line saying which one from MusicBrainz's comment, from the cache only), artist pages and radio (the artist's own anchors, `artist_ids`), taste and picks (`placed`: each signal counts for the artist it is placed on, or nobody), follows and hides (`now_is`: the listener's artist, their pick, or nobody), stats and Subsonic (albums by their placed artist).
-- **Albums:** an album whose title its artist already has under another release group gets its own id (`store::apart`).
 - **What it never does:** rewrite a row outside its own tables (`switching_namesakes_on_rewrites_no_existing_row_on_a_real_shaped_hub`), or let a namesake inherit anything the listener did.
 
 ### Artist pages
 
 Code: `src/artist/` (`mod.rs` the page, `discography.rs`, `popular.rs`, `photo.rs`). Why: [ADR-0031](../adr/0031-artist-pages.md).
 
+- **Same-titled albums** (an album and its title single, Weezer's several "Weezer"s) are told apart by release group whatever the namesakes switch says (`store::split_editions`): the edition already saved under the title's id keeps it, any other group gets its own (`AlbumId::own`).
 - **Who it is:** its [ids](#artist-identity), first (within the 4 s; ids decided later are kept for the next visit). Each section asks the source it has an id for; none is ever found by name.
 - **Namesakes are told apart** by those ids (BIJI shares the name with another Biji on iTunes and on Deezer):
   - Last.fm's profile (by MBID when there is one) gives the bio and listeners; one that comes back with another MBID is another artist's and is left out. Its tags never count.
