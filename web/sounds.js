@@ -347,7 +347,7 @@
 
   /* ---------- the API ---------- */
   /* the credits, which the `credits` egg opens: eggs.js draws them */
-  App.route('/credits', { title: 'Credits', need: function () { return App.eggs ? null : App.needEggs(); }, render: function () { return ''; } });
+  App.route('/credits', { title: 'Credits', under: true, need: function () { return App.eggs ? null : App.needEggs(); }, render: function () { return ''; } });
   App.needEggs = function () {
     return App.eggs ? Promise.resolve() : App.needScript('egg-rules.js', 'the easter eggs').then(function () { return App.needScript('eggs.js', 'the easter eggs'); });
   };

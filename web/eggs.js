@@ -281,7 +281,7 @@
     list: function () { return eggs; }
   };
   /* the credits, the `credits` egg's place */
-  App.route('/credits', { title: 'Credits', render: credits });
+  App.route('/credits', { title: 'Credits', under: true, render: credits });
   function credits() {
     var html = App.html, known = App.sounds.known();
     var packs = Object.keys(known).map(function (k) { return known[k]; });

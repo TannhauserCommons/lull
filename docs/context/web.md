@@ -566,9 +566,9 @@ A bigger window reveals more; nothing is stretched. Layout is CSS: container que
     step in Starlight).
   - What giving way means is the component's (components.css, `!important`, so a design draws it but can't undo it):
     the header drops the "/" hint (1), the tray's long words (2), the full tray for the compact one (4), the nav
-    pills' labels (5: Playlists, Stats; 6: Home, Library), lets the search narrow without its placeholder (7), the
-    compact tray's word (8), and last the day and night switch (9: the T key and Settings, Appearance still switch
-    it); its other buttons never go, for nothing else opens what they open (Settings among them: the topnav shell has
+    pills' labels (5: Playlists, Stats; 6: Home, Library), the compact tray's word (8), the day and night switch
+    (9: the T key and Settings, Appearance still switch it), lets the search narrow without its placeholder (10), and
+    last the wordmark's link (11), the arrow beside it staying; its other buttons never go, for nothing else opens what they open (Settings among them: the topnav shell has
     no rail or tab bar to reach it by). The bar's tools
     leave for the "…" menu: Device view (2), Classic (3), Lyrics (4), Devices (5); the volume slider (1) becomes a
     popover over its button, shown while the pointer is on either or the slider has focus (the button opens it from
@@ -971,9 +971,12 @@ The hub serves every cover and photo at 96, 256, 512, 1024 and 2048 px, scaled d
   outside the render (as library.js `limits` does), give list items one of those attributes, and rewrite the URL in
   place with `history.replaceState(history.state, ...)` so the entry keeps its id.
   When the header's search field took focus from the page (`/`, a click), the control that had it is the one recorded.
-- **Back on a phone** (ADR-0105). A page that is one thing in a section (a route with a `nav` and a required `:param`: an album,
-  an artist, a playlist, a tag) sets `.app[data-back]`, and the phone's header shows `.header__back` in the wordmark's
-  place (the header keeps its width). It calls `App.back()`: the page before it in lull (`history.state.lullAt > 0`),
+- **Back in the header, at every width** (ADR-0105). A page below a section's own page sets `.app[data-back]`, and the header
+  shows `.header__back`: before the wordmark (topnav, dock), alone in the rail's brand slot, and in the wordmark's place on
+  a phone (the header keeps its width). A route says so with `under` (`true`, `false` or `fn(ctx)`); with none it is one
+  thing in a section (a `nav` and a required `:param`: an album, an artist, a playlist, a tag). Liked, History, Downloads,
+  Following, Now Playing, Credits, /open and an open Settings section declare it; a section's own pages (Library's tabs,
+  Search, the Settings list) do not. It calls `App.back()`: the page before it in lull (`history.state.lullAt > 0`),
   or, when lull was opened on this page (a shared link), its section in place of this entry, never a page before lull
   in the tab.
   While it holds, a focused row a redraw replaces is focused again (focus fell to the page).
