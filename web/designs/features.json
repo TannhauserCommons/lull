@@ -5,7 +5,7 @@
     "more-sheet": { "name": "the phone's More sheet", "opens": ["[data-act=\"more-sheet\"]"], "layer": true },
     "shelf": { "name": "Following and playlists", "opens": ["[data-act=\"shelf\"]"], "layer": true },
     "now": { "name": "Now Playing, the player's sheet on a phone", "opens": ["a[href=\"#/now\"]", "[data-act=\"open-now\"]"], "phone": true, "route": "/now" },
-    "settings-list": { "name": "the list of Settings' sections", "opens": ["a[href=\"#/settings\"]"], "route": "/settings" }
+    "settings-list": { "name": "the list of Settings' sections", "opens": ["a[href=\"#/settings\"]", "[data-act=\"back\"]"], "route": "/settings" }
   },
   "features": [
     { "id": "play", "name": "play and pause", "controls": ["[data-act=\"play\"]"], "where": { "wide": "all", "phone": "all" } },
