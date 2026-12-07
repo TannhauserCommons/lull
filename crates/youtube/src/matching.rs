@@ -80,10 +80,10 @@ impl Wanted {
         }
     }
 
-    /// Whether two positive lengths agree within `slack_s`.
+    /// Whether a length (seconds) is the song's, within `slack_s`; any length is, when the song's
+    /// isn't known.
     pub fn length_agrees(&self, length: u32, slack_s: u32) -> bool {
-        self.duration
-            .is_some_and(|d| length > 0 && d.abs_diff(length) <= slack_s)
+        self.duration.is_none_or(|d| d.abs_diff(length) <= slack_s)
     }
 
     /// The song's album, for finding a full-album upload.
@@ -157,9 +157,9 @@ pub fn judge(wanted: &Wanted, c: &Candidate, strictness: Match) -> Option<i32> {
     if !artist_agrees(wanted, c, artist_part.as_deref()) {
         return None;
     }
-    let off = match (wanted.duration, c.duration.filter(|duration| *duration > 0)) {
+    let off = match (wanted.duration, c.duration) {
         (Some(want), Some(have)) => want.abs_diff(have),
-        _ => return None,
+        _ => 0,
     };
     if off > slack_s(strictness) {
         return None;
@@ -198,27 +198,26 @@ fn reading(wanted: &Wanted, (artist_part, title_part): (Option<String>, String))
     }
 }
 
-/// Could the upload be the song? Nothing in its title names another version, it is no live
-/// stream, its length is within a quarter of the song's, and the song's title is in its title (or
-/// its music metadata). `search::consider` still takes such an upload only when `judge` does:
-/// a sound check confirms or refuses an upload the words took and never rescues one they refused.
+/// Could the upload be the song, for its sound to tell (ADR-0016)? Nothing in its title names
+/// another version, it is no live stream, its length is within a quarter of the song's, and the
+/// song's title is in its title (or its music metadata). Who uploaded it and how its title reads
+/// decide nothing more: its sound does. Words still refuse what the sound can't hear (an
+/// instrumental, karaoke) and lengths far off (another cut, a loop).
 pub fn plausible(wanted: &Wanted, c: &Candidate) -> bool {
     if another_version(wanted, c) {
         return false;
     }
-    // An upload listed without a length is plausible by its title: its extraction gives the
-    // length, and `judge` takes it only then.
-    match (wanted.duration, c.duration.filter(|duration| *duration > 0)) {
-        (Some(want), Some(have)) if have.abs_diff(want) <= want / 4 => {}
-        (Some(_), None) => {}
-        _ => return false,
+    if let (Some(want), Some(have)) = (wanted.duration, c.duration)
+        && have.abs_diff(want) * 4 > want
+    {
+        return false;
     }
     let title = c.track.as_deref().map_or_else(|| loose_title(&c.title), loose_title);
     !wanted.title.is_empty() && contains_words(&title, &wanted.title)
 }
 
-/// Uploads to look at in turn: those the words take (best first), then the merely plausible ones
-/// in the search's order, which `search::consider` will not take unless `judge` does.
+/// Uploads to look at in turn: those today's words take (best first), then those only their
+/// sound could take, in the search's order.
 pub fn candidates<'a>(wanted: &Wanted, found: &'a [Candidate], strictness: Match) -> Vec<&'a Candidate> {
     let mut list = ranked(wanted, found, strictness);
     let more: Vec<&Candidate> = found
@@ -330,19 +329,6 @@ pub fn read_upload(
         },
     };
     (!artist.is_empty() && !song.is_empty()).then_some((artist, song, official))
-}
-
-/// Whether the flat listing leaves out what reading the upload as a song needs: its length, or an
-/// artist and title in its title or metadata.
-pub fn lacks_facts(c: &Candidate) -> bool {
-    c.duration.is_none_or(|d| d == 0)
-        || read_upload(
-            &c.title,
-            &c.channel,
-            c.artists.first().map(String::as_str),
-            c.track.as_deref(),
-        )
-        .is_none()
 }
 
 /// The songs among a video search's uploads, for search's last gap-filler: each upload read as a
@@ -588,37 +574,6 @@ mod tests {
             &upload("Glow Tape - Second Light", "Fan", 2400),
             Match::Official
         ));
-    }
-
-    /// A missing or zero length says nothing about which edit an upload holds: only a length
-    /// that agrees with the song's makes the upload the song.
-    #[test]
-    fn an_upload_with_no_length_or_a_zero_one_is_not_the_song() {
-        let wanted = song("Clairo", "mount airy, georgia", "", 252);
-        let mut candidate = upload("Clairo - mount airy, georgia", "Clairo", 252);
-        assert!(judge(&wanted, &candidate, Match::Close).is_some());
-        candidate.duration = None;
-        assert!(judge(&wanted, &candidate, Match::Close).is_none());
-        candidate.duration = Some(0);
-        assert!(judge(&wanted, &candidate, Match::Close).is_none());
-        candidate.duration = Some(238);
-        assert!(judge(&wanted, &candidate, Match::Close).is_none(), "another edit");
-    }
-
-    /// A flat listing leaves out the length and the music metadata: such an upload is extracted
-    /// in full before it is judged, while a listed "Artist - Title" with a length is not.
-    #[test]
-    fn a_flat_listing_without_a_length_or_a_readable_title_is_extracted_in_full() {
-        let mut listed = upload("Clairo - mount airy, georgia", "Clairo", 252);
-        assert!(!lacks_facts(&listed));
-        listed.duration = None;
-        assert!(lacks_facts(&listed));
-        let wanted = song("Clairo", "mount airy, georgia", "", 252);
-        assert!(plausible(&wanted, &listed), "worth extracting for its length");
-        assert!(
-            judge(&wanted, &listed, Match::Close).is_none(),
-            "but not taken unextracted"
-        );
     }
 
     #[test]

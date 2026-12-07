@@ -209,15 +209,6 @@ fn without_extension(path: &str) -> &str {
     }
 }
 
-/// A file's path without its audio extension: "Song Live at Wembley.flac" names the venue
-/// Wembley, not "wembley flac", and "Live in the Moment.flac" is still the song's own title.
-fn without_extension(path: &str) -> &str {
-    match path.rsplit_once('.') {
-        Some((stem, ext)) if (1..=5).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric()) => stem,
-        _ => path,
-    }
-}
-
 /// Each artist of a credit such as "Daft Punk, Pharrell Williams & Nile Rodgers".
 fn credits(artist: &str) -> impl Iterator<Item = String> + '_ {
     artist

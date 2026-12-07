@@ -123,6 +123,14 @@ pub const MIGRATIONS: Migrations = Migrations {
         -- id is asked again. Answers are a cache, so the old ones are dropped.
         ALTER TABLE soulseek_songs ADD COLUMN recording_length INTEGER;
         DELETE FROM soulseek_songs;
+        CREATE TABLE soulseek_match_evidence (
+            track_id TEXT NOT NULL,
+            user TEXT NOT NULL,
+            remote_path TEXT NOT NULL,
+            size INTEGER NOT NULL,
+            recording TEXT NOT NULL,   -- catalog::recording_key: artist, title, album, length
+            PRIMARY KEY (track_id, user, remote_path, size, recording)
+        );
     "#,
         r#"
         -- Whether the file's own listing reported a length that agreed with the recording when it

@@ -27,9 +27,7 @@ impl Fetcher {
     fn bands(&self, f: &Fetch, bar: &Bar) -> Vec<(lull_core::quality::Band, Vec<Ranked>)> {
         let rules = self.rules_of(f);
         let duration = f.track.duration;
-        let known = self
-            .sources
-            .ordered_with(&f.track, &rules, Purpose::Stream, &f.evidence());
+        let known = self.sources.ordered(&f.track, &rules, Purpose::Stream);
         let mut bands: Vec<(lull_core::quality::Band, Vec<Ranked>)> = Vec::new();
         for r in policy::better(&rules.stream, self.sources.preferred(), known, bar, duration) {
             let band = policy::band(&r.source, duration);

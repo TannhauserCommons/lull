@@ -652,7 +652,7 @@ impl Fetcher {
         let rules = self.rules_of(f);
         let held = self.held_elsewhere(f);
         self.sources
-            .ordered_with(&f.track, &rules, f.purpose, &f.evidence())
+            .ordered(&f.track, &rules, f.purpose)
             .into_iter()
             .filter(|r| {
                 !held.iter().any(|h| h.user == r.peer && h.path == r.path)
