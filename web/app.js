@@ -671,17 +671,10 @@
   }
   /* content that grows without a re-render (a screen patching its own part, search results streaming in) settles it
      too, and the "Playing from" reveal below, while they wait */
-  var spotSizes = new ResizeObserver(function () { settleSpot(); settleReveal(); stopWaiting(); });
-  /* a tile fetched after the page is drawn replaces a skeleton of the same size, which no size change reports */
-  var spotChanges = new MutationObserver(function () { settleSpot(); settleReveal(); stopWaiting(); });
-  function stopWaiting() { if (!returnTo && !reveal) { spotSizes.disconnect(); spotChanges.disconnect(); } }
-  function awaitSpot(view) {
-    spotSizes.disconnect(); spotChanges.disconnect();
-    if (!(returnTo || reveal) || !view.firstElementChild) return;
-    spotSizes.observe(view.firstElementChild); spotChanges.observe(view, { childList: true, subtree: true });
-  }
+  var spotSizes = new ResizeObserver(function () { settleSpot(); settleReveal(); if (!returnTo && !reveal) spotSizes.disconnect(); });
+  function awaitSpot(view) { spotSizes.disconnect(); if ((returnTo || reveal) && view.firstElementChild) spotSizes.observe(view.firstElementChild); }
   /* the listener's own scroll, key or click takes over from both */
-  function stopReturning() { returnTo = null; anchorFix = null; reveal = null; spotSizes.disconnect(); spotChanges.disconnect(); }
+  function stopReturning() { returnTo = null; anchorFix = null; reveal = null; spotSizes.disconnect(); }
   document.addEventListener('focusout', function (e) { if (returnTo && returnTo.focus && !e.relatedTarget) setTimeout(settleSpot); });
   ['wheel', 'touchstart', 'keydown', 'pointerdown'].forEach(function (type) { document.addEventListener(type, stopReturning, { capture: true, passive: true }); });
 
