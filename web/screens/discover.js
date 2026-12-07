@@ -72,18 +72,13 @@
 
   /* ---------- a track's Soulseek sources: ranked by the server, asked again until `done` ---------- */
   /* the copies in the order the streaming profile takes them, or with forSave the saving one (ADR-0008) */
-  /* the playing entry's own selected file takes part in its picker (its Ask choices include it); a save's or another
-     song's picker stays ordinary */
-  function sourcesPath(id, forSave, entryPlay) {
-    var play = forSave ? null : entryPlay || (P.currentId() === id && P.currentPlay ? P.currentPlay() : null);
-    return '/api/tracks/' + encodeURIComponent(id) + '/sources' + (forSave ? '?for=save' : play ? '?play=' + encodeURIComponent(play) : '');
-  }
+  function sourcesPath(id, forSave) { return '/api/tracks/' + encodeURIComponent(id) + '/sources' + (forSave ? '?for=save' : ''); }
   /* onUpdate({ sources, youtube, done }) after each answer (youtube: the song's YouTube copy while YouTube is on), or
      onUpdate({ error }); returns stop() */
-  function watchSources(id, onUpdate, forSave, entryPlay) {
+  function watchSources(id, onUpdate, forSave) {
     var timer = null, stopped = false;
     (function ask() {
-      M.api(sourcesPath(id, forSave, entryPlay)).then(function (res) {
+      M.api(sourcesPath(id, forSave)).then(function (res) {
         if (stopped) return;
         onUpdate({ sources: res.sources || [], youtube: res.youtube || null, done: !!res.done, why: res.why || null });
         if (!res.done) timer = setTimeout(ask, SOURCES_POLL_MS);
@@ -1217,7 +1212,7 @@
         if (res.error) pk.error = res.error; else { pk.sources = res.sources; pk.youtube = res.youtube; pk.done = res.done; pk.why = res.why; }
         repaint();
         if (pk.done && !wasDone) App.announce('Search finished: ' + plural(pk.sources.length, 'source'));
-      }, forSave, pk.play);
+      }, forSave);
     };
     sheet = App.openSheet({ title: 'pick a source', wide: true, className: 'disc-sheet disc-picker', body: pickerBody(t, pk),
       foot: html`${choose ? html`<button class="btn" data-act="disc-choose-skip" data-close>${icon('next')}Skip this song</button>` : html`<button class="btn" data-close>Cancel</button>`}<button class="btn btn--primary" data-act="disc-play-best" data-id="${t.id}" data-close>${forSave ? html`${icon('refresh')}Retry with the best source` : html`${icon('play')}Play best source`}</button>`,

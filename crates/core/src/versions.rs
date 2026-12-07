@@ -466,45 +466,6 @@ mod tests {
         ));
     }
 
-    /// A file's title and path, or a chapter and its upload, are read field by field: a parent
-    /// ending "- Live" keeps its marker, and a venue stops at the end of its own field.
-    #[test]
-    fn each_field_of_a_candidate_is_read_on_its_own() {
-        assert!(live_mismatch_in(
-            &["Artist - Album - Live", "Song"],
-            false,
-            "Song",
-            "Album"
-        ));
-        assert!(!live_mismatch_in(
-            &["Artist - Album - Live", "Song"],
-            false,
-            "Song",
-            "Album - Live"
-        ));
-        assert!(!live_mismatch_in(
-            &["Artist - Live at Wembley", "Song"],
-            false,
-            "Song",
-            "Live at Wembley"
-        ));
-        assert!(
-            live_mismatch_in(
-                &["Artist - Live at Wembley", "Song (Live at Hammersmith)"],
-                false,
-                "Song",
-                "Live at Wembley"
-            ),
-            "conflicting annotations in two fields"
-        );
-        assert!(live_mismatch_in(
-            &["Artist - Live at Wembley", "Song"],
-            false,
-            "Song",
-            "Live at Hammersmith"
-        ));
-    }
-
     #[test]
     fn a_run_of_words_needs_all_its_words_in_order() {
         assert!(refused("Song (Sped Up)", false, &["A", "Song", ""]));

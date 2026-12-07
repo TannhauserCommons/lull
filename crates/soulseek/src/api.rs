@@ -74,9 +74,6 @@ async fn search(State(svc): State<Arc<Service>>, Query(q): Query<SearchQuery>) -
 struct For {
     #[serde(rename = "for")]
     purpose: Option<String>,
-    /// The playing queue entry asking (the picker opened from it): its own selected file takes
-    /// part in the list, as it does in the choices that entry's fetch makes.
-    play: Option<String>,
 }
 
 /// Sources in the order the streaming profile (or with `?for=save`, the saving one) takes
@@ -95,11 +92,7 @@ async fn sources(
     };
     let track = svc.track(&TrackId(id)).await?;
     let rules = svc.rules.get().with_stream(&profile);
-    let evidence = match (purpose, q.play.as_deref()) {
-        (Purpose::Stream, Some(play)) => svc.fetcher.evidence_for_play(&track.id, &profile, play),
-        _ => Vec::new(),
-    };
-    let ranked = svc.sources.ordered_with(&track, &rules, purpose, &evidence);
+    let ranked = svc.sources.ordered(&track, &rules, purpose);
     let mut searching = svc.searches.searching_for(&track);
     // Copies other searches came across (an album's folder, another query) don't stand for a
     // search for the song: live, two soundtrack folders' copies kept six more peers' unseen.
@@ -134,9 +127,13 @@ async fn sources(
     ))
 }
 
-/// Why the sources answer is empty once the search for the song has ended: peers whose files
-/// none could be confirmed as this recording, or no peer at all (`Sources::nothing_to_play`).
+/// Why the sources answer is empty once the search for the song has ended: Soulseek not
+/// connected (no search could run), peers whose files none could be confirmed as this recording,
+/// a song with no length, or no peer at all (`Sources::nothing_to_play`).
 fn no_copy(svc: &Service, track: &Track) -> String {
+    if !svc.online.load(Ordering::Relaxed) {
+        return "Soulseek isn't connected, so no copy could be looked for.".into();
+    }
     let mut why = svc.sources.nothing_to_play(track).to_owned();
     if let Some(first) = why.get_mut(..1) {
         first.make_ascii_uppercase();

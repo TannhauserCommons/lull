@@ -248,10 +248,10 @@ impl Sources {
     /// that `matching` takes for it (artist and title loosely, lengths within 6 s, a remix or a
     /// cover another song).
     fn pool(&self, track: &Track) -> Vec<Source> {
-        self.pool_for_result(track, &[])
+        self.pool_inner(track)
     }
 
-    fn pool_for_result(&self, track: &Track, selected: &[SourceRef]) -> Vec<Source> {
+    fn pool_inner(&self, track: &Track) -> Vec<Source> {
         let Ok(map) = self.inner.read() else {
             return Vec::new();
         };
@@ -274,7 +274,9 @@ impl Sources {
         ids.sort_by(|a, b| a.0.cmp(&b.0));
         let others = ids.into_iter().filter_map(|id| map.held.get(id));
         for s in others.flat_map(|h| &h.sources) {
-            if !pool.iter().any(|p| p.user == s.user && p.path == s.path) && !is_wrong(s) && is_song(s) {
+            let is_song =
+                || files::song(&s.path).is_some_and(|f| wanted.matches_named(&f.artist, &f.title, s.length, &s.path));
+            if !pool.iter().any(|p| p.user == s.user && p.path == s.path) && !is_wrong(s) && is_song() {
                 pool.push(s.clone());
             }
         }
@@ -342,18 +344,12 @@ impl Sources {
     /// pass its minimum by its `pick`, then the rest by the same order, then peers whose queue
     /// is too long. `duration` (the song's) judges files whose bitrate the peer didn't report.
     pub fn ordered(&self, track: &Track, rules: &Rules, purpose: Purpose) -> Vec<Ranked> {
-        self.ordered_with(track, rules, purpose, &[])
-    }
-
-    /// `ordered`, with the files search results selected for this song also taking part: each
-    /// competes in the profile's ordinary order, never ahead of it.
-    pub fn ordered_with(&self, track: &Track, rules: &Rules, purpose: Purpose, selected: &[SourceRef]) -> Vec<Ranked> {
         let cap = match purpose {
             Purpose::Stream => rules.stream.max_kbps,
             Purpose::Save => 0,
         };
         let ranked = self
-            .pool_for_result(track, selected)
+            .pool(track)
             .into_iter()
             .map(|s| self.rank_for(s, cap, track.duration))
             .collect();
@@ -373,43 +369,22 @@ impl Sources {
             .find(|s| s.is(r) && (r.size == 0 || s.size == r.size))
     }
 
-    /// An exact item is usable only when the caller carries that result's selection.
+    /// An exact item is usable only when a search result named it for this recording (a request
+    /// that doesn't know the size names it by peer and path, size 0): a peer and
+    /// path a caller invents is no source, even when the pool would hold another file of the song.
     pub fn get_for_result(&self, track: &Track, r: &SourceRef) -> Option<Source> {
-        self.pool_for_result(track, std::slice::from_ref(r))
-            .into_iter()
-            .find(|s| s.is(r))
-    }
-
-    /// Why no copy of the track can play when the pool is empty, in the words the picker and
-    /// the player's error share: peers whose files were found but not confirmed as this
-    /// recording, a song with no length to confirm a copy by, or no peer at all.
-    pub fn nothing_to_play(&self, track: &Track) -> &'static str {
-        let pool = self.pool(track);
-        // Files held under this id or under another folder's id of the same title count: the
-        // pool looks there too, so a copy found only there was found all the same.
-        let found = self
-            .inner
-            .read()
-            .ok()
-            .map(|m| {
-                let ids = m.titled.get(&title_key(&track.title)).into_iter().flatten();
-                std::iter::once(&track.id)
-                    .chain(ids)
-                    .collect::<HashSet<_>>()
-                    .into_iter()
-                    .filter_map(|id| m.held.get(id))
-                    .flat_map(|h| &h.sources)
-                    .filter(|s| !pool.iter().any(|p| p.is(&s.source_ref())))
-                    .count()
+        // The marked item's own size names the file: a replacement of another size under the same
+        // peer and path takes no result identity from the mark.
+        let marked = self.inner.read().ok().and_then(|m| {
+            m.exact.get(&track.id)?.iter().find_map(|(known, item)| {
+                (lull_core::catalog::recording_key(known) == lull_core::catalog::recording_key(track)
+                    && item.user == r.user
+                    && item.path == r.path
+                    && (r.size == 0 || item.size == r.size))
+                    .then(|| item.clone())
             })
-            .unwrap_or(0);
-        if found > 0 {
-            "peers share files for this song, but none could be confirmed as this recording"
-        } else if track.duration.is_none_or(|d| d == 0) {
-            "no copy could be confirmed as this recording: its length isn't known"
-        } else {
-            "no peer shares this song right now"
-        }
+        })?;
+        self.get(track, &marked)
     }
 
     /// Whether any source is known for the track.
@@ -760,6 +735,94 @@ pub(crate) mod tests {
         assert_eq!(
             sources.nothing_to_play(&track),
             "peers share files for this song, but none could be confirmed as this recording"
+        );
+        Ok(())
+    }
+
+    /// Main's cross-folder rule: a title-only match from another artist's folder is no source, with
+    /// or without a reported length.
+    #[tokio::test]
+    async fn another_artists_file_in_another_folder_is_not_a_source_even_without_a_length() -> lull_core::Result<()> {
+        let db = lull_core::db::Db::memory()?;
+        db.migrate(&crate::MIGRATIONS)?;
+        let sources = Sources::new(Peers::load(db).await?, vec!["flac".into()]);
+        let tlc = TrackId::of("TLC", "CrazySexyCool", "Creep");
+        sources.add(HashMap::from([(
+            tlc,
+            vec![listed("tlc-fan", "TLC\\CrazySexyCool\\04 - Creep.flac", None)],
+        )]));
+        let mut radiohead = private_eyes(Some(238));
+        radiohead.title = "Creep".into();
+        radiohead.artist = "Radiohead".into();
+        assert!(sources.pool(&radiohead).is_empty());
+        Ok(())
+    }
+
+    /// A search file the listener selected competes in the ordinary order, only for the recording
+    /// and the exact item that were selected: another file of the song or another length is not it.
+    #[tokio::test]
+    async fn a_selected_file_is_offered_only_as_its_exact_item_for_its_own_recording() -> lull_core::Result<()> {
+        let db = lull_core::db::Db::memory()?;
+        db.migrate(&crate::MIGRATIONS)?;
+        let sources = Sources::new(Peers::load(db).await?, vec!["flac".into()]);
+        let track = private_eyes(Some(309));
+        let dir = "Daryl Hall & John Oates\\Private Eyes\\03 - I Can't Go for That (No Can Do)";
+        let first = listed("first", &format!("{dir}.flac"), None);
+        let second = listed("second", &format!("{dir} .flac"), None);
+        sources.add(HashMap::from([(track.id.clone(), vec![first.clone(), second.clone()])]));
+        sources.mark_exact(&track, &first.source_ref());
+        let found = sources.get_for_result(&track, &first.source_ref());
+        assert_eq!(found.map(|s| s.source_ref()), Some(first.source_ref()));
+        assert!(sources.get_for_result(&track, &second.source_ref()).is_none());
+        let by_name = SourceRef {
+            size: 0,
+            ..first.source_ref()
+        };
+        assert_eq!(
+            sources.get_for_result(&track, &by_name).map(|s| s.source_ref()),
+            Some(first.source_ref()),
+            "the stream route names the file by peer and path, without its size"
+        );
+        assert!(
+            sources
+                .get_for_result(&private_eyes(Some(228)), &first.source_ref())
+                .is_none()
+        );
+        let with = sources.ordered(&track, &Rules::default(), Purpose::Stream);
+        assert!(with.iter().any(|r| r.source.source_ref() == first.source_ref()));
+        Ok(())
+    }
+
+    /// A mark names a file with its size: a replacement the pool later holds under the same peer
+    /// and path but another size takes no result identity from it, and is no source for the
+    /// marked file's reference either.
+    #[tokio::test]
+    async fn a_mark_does_not_carry_to_a_replacement_of_another_size() -> lull_core::Result<()> {
+        let db = lull_core::db::Db::memory()?;
+        db.migrate(&crate::MIGRATIONS)?;
+        let sources = Sources::new(Peers::load(db).await?, vec!["flac".into()]);
+        let track = private_eyes(Some(309));
+        let path = "Daryl Hall & John Oates\\Private Eyes\\03 - I Can't Go for That (No Can Do).flac";
+        let first = listed("peer", path, Some(309));
+        sources.add(HashMap::from([(track.id.clone(), vec![first.clone()])]));
+        sources.mark_exact(&track, &first.source_ref());
+        let mut replacement = first.clone();
+        replacement.size += 1_000;
+        sources.add(HashMap::from([(track.id.clone(), vec![replacement.clone()])]));
+        let by_name = SourceRef {
+            size: 0,
+            ..first.source_ref()
+        };
+        assert!(
+            sources
+                .get_for_result(&track, &by_name)
+                .is_none_or(|s| s.size == first.size),
+            "a size-less request never resolves to a file of another size than the mark"
+        );
+        assert!(
+            sources
+                .get(&track, &first.source_ref())
+                .is_none_or(|s| s.size == first.size)
         );
         Ok(())
     }

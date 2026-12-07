@@ -892,12 +892,7 @@ impl Fetcher {
         let profile = &key.1;
         let first = || {
             let rules = self.rules.get().with_stream(profile);
-            let (copies, _) = usable(self.sources.ordered_with(
-                track,
-                &rules,
-                Purpose::Stream,
-                &evidence.cloned().into_iter().collect::<Vec<_>>(),
-            ));
+            let (copies, _) = usable(self.sources.ordered(track, &rules, Purpose::Stream));
             first_choice(&copies, profile, track.duration).map(|r| r.source.source_ref())
         };
         Self::of_song(&self.live, track).into_iter().find(|f| {
@@ -1332,9 +1327,7 @@ impl Fetcher {
             // for later plays, and out of the way of a better one.
             self.forget(&u);
         }
-        let known = self
-            .sources
-            .ordered_with(&f.track, &rules, Purpose::Stream, &f.evidence());
+        let known = self.sources.ordered(&f.track, &rules, Purpose::Stream);
         let worth = !policy::better(&rules.stream, self.sources.preferred(), known, &bar, duration).is_empty();
         if worth || (p.below && !self.sources.searched_since(&f.track, f.opened)) {
             // One race per play (ADR-0018): it runs once, and the song stays on its copy after.
@@ -2981,13 +2974,6 @@ impl Fetcher {
         Some(f.evidence().first().cloned())
     }
 
-    /// The selected files the running play `play` carries, for the picker that entry opened.
-    pub fn evidence_for_play(&self, track: &TrackId, profile: &StreamProfile, play: &str) -> Vec<SourceRef> {
-        self.by_play(&(track.clone(), profile.clone()), play)
-            .map(|f| f.evidence())
-            .unwrap_or_default()
-    }
-
     /// Whether a pick naming `job` still answers its offer: the better copy on its way for `copy`
     /// is that job's, or the entry's own running fetch already plays `copy` (its later range
     /// requests carry the same pick).
@@ -3595,7 +3581,7 @@ impl Fetcher {
     fn untried(&self, f: &Fetch, tried: &[SourceRef], rules: &Rules) -> (Vec<Ranked>, Skipped) {
         let untried = self
             .sources
-            .ordered_with(&f.track, rules, f.purpose, &f.evidence())
+            .ordered(&f.track, rules, f.purpose)
             .into_iter()
             .filter(|r| !tried.iter().any(|t| t.user == r.source.user));
         usable(untried)
@@ -4781,78 +4767,6 @@ mod tests {
             }
         }
 
-        /// A file only a search result named plays for that selection and is never ordinary
-        /// evidence: its bytes arrive, but a later plain play, a save, or the same selection after
-        /// a restart gets no copy of it.
-        #[tokio::test]
-        async fn a_result_only_file_plays_for_its_selection_and_never_serves_a_replay_a_save_or_a_restart() -> Result<()>
-        {
-            let bytes: Vec<u8> = vec![7u8; 300_000];
-            let peer = Peer {
-                per_tick: 32_768,
-                overwrite: false,
-                reported: None,
-                settles: Duration::ZERO,
-            };
-            let fake = Fake::start(HashMap::from([(REMOTE.to_owned(), bytes.clone())]), peer)
-                .await
-                .map_err(|e| Error::internal(e.to_string()))?;
-            let db = lull_core::db::Db::memory()?;
-            db.migrate(&crate::MIGRATIONS)?;
-            let bus = Bus::new();
-            let cache = Cache::new(db.clone(), Services::new(bus.clone()), fake.root.clone(), u64::MAX / 2);
-            let peers = Peers::load(db.clone()).await?;
-            let hub = || {
-                let sources = Sources::new(peers.clone(), Vec::new());
-                Fetcher::new(
-                    fake.slskd.clone(),
-                    Arc::new(RwLock::new(fake.layout.clone())),
-                    cache.clone(),
-                    peers.clone(),
-                    sources.clone(),
-                    Searches::new(fake.slskd.clone(), bus.clone(), db.clone(), sources),
-                    bus.clone(),
-                    Current::from(Rules::default()),
-                    Arc::new(NoYoutube),
-                )
-            };
-            // Its tags carry no length, so matching cannot vouch for it: only the result names it.
-            let mut file = shared("peer", REMOTE, bytes.len() as u64, "mp3", Some(320), false);
-            file.length = None;
-            let profile = Rules::default().stream;
-            let served = |played: Result<Arc<Fetch>>| async move {
-                match played {
-                    Ok(f) => ended(&f).await.map(|p| p.status == Status::Done).unwrap_or(false),
-                    Err(_) => false,
-                }
-            };
-
-            let before = hub();
-            before.sources.add(HashMap::from([(track().id, vec![file.clone()])]));
-            before.sources.mark_exact(&track(), &file.source_ref());
-            let f = before.stream_result(track(), file.source_ref(), &profile).await?;
-            let (chunk, _) = first_bytes(&f).await?;
-            assert!(chunk.iter().all(|b| *b == 7), "the selected result plays its bytes");
-            assert_eq!(ended(&f).await?.status, Status::Done);
-
-            assert!(
-                before.complete(track(), file.source_ref()).await.is_err(),
-                "a save takes no copy on a result's say alone"
-            );
-
-            assert!(
-                !served(before.stream(track(), None, &profile).await).await,
-                "a plain replay is not served the result's cached file"
-            );
-
-            let after = hub();
-            assert!(
-                !served(after.stream_result(track(), file.source_ref(), &profile).await).await,
-                "after a restart nothing vouches for the file, so the selection plays nothing"
-            );
-            Ok(())
-        }
-
         /// Controls for a song's stream (stop, switch, the answer to "Right song?") act on the
         /// queue entry that owns the live fetch only: another entry of the same song, or the
         /// same entry after a fallback to another attempt, changes nothing.
@@ -4961,9 +4875,9 @@ mod tests {
 
         /// A range request carries its queue entry's selected file and is the play running. A
         /// request without it is another entry (a replay, the song through an album): it is its
-        /// own fetch and is never served the selected file's bytes.
+        /// own fetch.
         #[tokio::test]
-        async fn a_range_request_joins_its_entrys_play_and_another_entry_never_gets_its_bytes() -> Result<()> {
+        async fn a_range_request_joins_its_entrys_play_and_another_entry_is_its_own_fetch() -> Result<()> {
             let bytes: Vec<u8> = vec![7u8; 300_000];
             let peer = Peer {
                 per_tick: 32_768,
@@ -5008,15 +4922,9 @@ mod tests {
             assert!(chunk.iter().all(|b| *b == 7), "and it serves the selected file's bytes");
             assert_eq!(ended(&first).await?.status, Status::Done);
 
-            let other = hub.stream(track(), None, &profile).await;
-            if let Ok(other) = &other {
-                assert!(!Arc::ptr_eq(&first, other), "another entry is its own fetch");
+            if let Ok(other) = hub.stream(track(), None, &profile).await {
+                assert!(!Arc::ptr_eq(&first, &other), "another entry is its own fetch");
             }
-            let served = match other {
-                Ok(f) => ended(&f).await.map(|p| p.status == Status::Done).unwrap_or(false),
-                Err(_) => false,
-            };
-            assert!(!served, "another entry is never served the selected file's bytes");
             Ok(())
         }
 

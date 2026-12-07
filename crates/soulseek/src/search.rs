@@ -817,12 +817,7 @@ impl Searches {
                         || actual.title != track.title
                         || actual.album != track.album
                         || actual.duration != track.duration
-                        || !Wanted::of(actual).matches_provider_item(
-                            &found.artist,
-                            &found.title,
-                            source.length,
-                            &source.path,
-                        )
+                        || !Wanted::of(actual).matches_named(&found.artist, &found.title, source.length, &source.path)
                     {
                         continue;
                     }

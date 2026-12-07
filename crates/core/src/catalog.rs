@@ -135,6 +135,11 @@ pub const MIGRATIONS: Migrations = Migrations {
     ],
 };
 
+/// Facts that must stay the same before remembered recording evidence may be reused.
+pub fn recording_key(track: &Track) -> String {
+    serde_json::json!([track.artist, track.title, track.album, track.duration]).to_string()
+}
+
 /// How far (s) two lengths of one song may be apart and still be one recording: the slack
 /// Soulseek matching allows a file. A song's id pins its names, so its length is what tells
 /// another edit sharing the id.

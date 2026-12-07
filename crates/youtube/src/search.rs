@@ -53,12 +53,12 @@ pub struct Matched {
 /// by playback's own rule (`matching::ranked`: title, artist, length within the strictness's
 /// slack), with no extraction. Remembered apart from playback's matches, which prefer YouTube
 /// Music's official audio and confirm it by extraction when the song is played.
-pub async fn available(svc: &Service, track: &Track, strictness: Match) -> Result<Option<bool>, Problem> {
+pub async fn available(svc: &Service, track: &Track, strictness: Match) -> Result<bool, Problem> {
     let known = remembered(svc, track, strictness)
         .await
         .map_err(|e| Problem::Other(e.to_string()))?;
     if let Some(m) = known {
-        return Ok(Some(m.is_some()));
+        return Ok(m.is_some());
     }
     let (key, length) = (track.id.as_str().to_owned(), catalog::recording_length(track));
     if let Some(found) = checked(svc, &key, length, strictness).await? {
@@ -145,10 +145,6 @@ async fn remember_availability(
 }
 
 /// The remembered answer for the song under this strictness: `Some(None)` = nothing matched.
-fn recording_key(track: &Track) -> String {
-    lull_core::catalog::recording_key(track)
-}
-
 pub async fn remembered(svc: &Service, track: &Track, strictness: Match) -> Result<Option<Option<Matched>>> {
     let (id, how, length) = (
         track.id.as_str().to_owned(),
@@ -292,8 +288,12 @@ async fn album(svc: &Service, track: &Track, wanted: &Wanted, strictness: Match)
     Ok(None)
 }
 
-/// One upload, on its full facts and sound (ADR-0016). A short sound reference cannot establish
-/// which edit an otherwise unproven upload contains; matching must establish the recording first.
+/// One upload, on its full facts (music metadata, exact length) and its sound (ADR-0016):
+/// - official and taken by the words: taken now, checked while it plays;
+/// - otherwise checked first, when the words take it or it could be the song (`plausible`):
+///   the recording is taken however it is titled, another master or mix of it when the words
+///   agree, another recording never;
+/// - no reference to check against (or no checks left): the words decide, as before.
 async fn consider(
     svc: &Service,
     track: &Track,
@@ -328,7 +328,7 @@ async fn consider(
     if judged && official {
         return Ok(Some(matched));
     }
-    if !judged {
+    if !judged && !matching::plausible(wanted, &c) {
         return Ok(None);
     }
     if *checks == 0 {
@@ -357,26 +357,12 @@ async fn consider(
 /// Search's last gap-filler: the songs a YouTube video search for `query` finds, read and judged as
 /// playback reads and judges uploads (`matching::songs_of`). One flat search, no extraction.
 pub async fn songs(svc: &Service, query: &str) -> Result<Vec<FoundSong>, Problem> {
-    let mut found = flat(
+    let found = flat(
         svc,
         &format!("ytsearch{SONG_SEARCH_RESULTS}:{query}"),
         SONG_SEARCH_RESULTS,
     )
     .await?;
-    // The flat listing has no music metadata or perhaps no length: an upload that lacks either is
-    // read from its full extraction, as playback reads it, within playback's extraction budget. A
-    // provider failure is the lookup's, never a song that isn't there.
-    for c in found
-        .iter_mut()
-        .filter(|c| matching::lacks_facts(c))
-        .take(EXTRACT_AT_MOST)
-    {
-        match extract(svc, &format!("https://www.youtube.com/watch?v={}", c.id)).await {
-            Ok(info) => *c = candidate(&info, c.music),
-            Err(Problem::Gone(_)) => {}
-            Err(p) => return Err(p),
-        }
-    }
     Ok(matching::songs_of(&found))
 }
 
