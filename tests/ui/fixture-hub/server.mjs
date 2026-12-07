@@ -30,7 +30,7 @@
 // song's stream, answered (and sent) as that copy's own job's event, naming the job it replaces; 409 when no copy is on
 // its way; 400 without the offer's job (its `upgrade.jobId`), 409 for another job's. POST /api/stream/<id>/not-switched { peer, path, job, why } answers 204 (400 without the job); GET /__fixture/not-switched lists them. POST /__fixture/drop-events ends that client's streams, as a hub restart or a dropped
 // connection does: the browser connects again by itself.
-// POST /__fixture/artist-late { id, pending, errors, coverage, window } (window: only that many releases of each group carry details; GET /api/artists/{id}/releases?ids= serves the rest) makes that artist's page answer with those sections still coming
+// POST /__fixture/artist-late { id, pending, errors, coverage, window, more } (more: that many extra releases, as albums and as appearances; window: only that many releases of each group carry details; GET /api/artists/{id}/releases?ids= serves the rest) makes that artist's page answer with those sections still coming
 // (empty, named in `pending`) and `errors`, for that client; POST /__fixture/artist-in { id } answers it whole again
 // and sends nothing: an `artist.updated` the page never heard.
 // POST /__fixture/album-late { id, ms } makes that album's first read (for that client) answer `partial: true` with no songs,
@@ -404,7 +404,7 @@ const routes = [
   }],
   ['GET', /^\/api\/artists\/([^/]+)\/releases$/, (m, q) => {   // the details of releases the artist page named by id only
     const ar = L.artists[m[1]]; if (!ar) return err(404, 'not_found', 'The page of this artist has not been read yet.');
-    const have = new Set(artistPage(ar).albums), ids = (q.get('ids') || '').split(',').filter((id) => have.has(id));
+    const have = new Set([...artistPage(ar).albums, ...Object.keys(L.albums).filter((id) => id.startsWith('al-long-'))]), ids = (q.get('ids') || '').split(',').filter((id) => have.has(id));
     return { albums: ids, entities: entities({ tracks: [], albums: ids, artists: [] }) };
   }],
   ['GET', /^\/api\/tags\/([^/]+)$/, (m) => {
@@ -540,6 +540,14 @@ function artistPage(ar) {
     similar, entities: entities({ tracks: top, albums, artists: [ar.id, ...similar] }),
   };
 }
+/* `n` more releases of an artist, copies of its first album under new ids (the album route and the releases route serve them) */
+function longReleases(ar, n) {
+  const first = L.albums[L.albumIds.find((x) => L.albums[x].artistId === ar.id)];
+  return Array.from({ length: n }, (_, i) => {
+    const id = `al-long-${i}`;
+    return L.albums[id] ||= { ...first, id, title: `Long release ${String(i + 1).padStart(2, '0')}`, year: 2000 + (i % 24), type: 'album' };
+  });
+}
 /* the page with `late.pending` sections still coming (empty) and `late.errors` failed, as the hub answers a first visit */
 function lateArtist(page, late) {
   const out = { ...page, pending: late.pending || [], errors: late.errors || {}, coverage: late.coverage || page.coverage || [] };
@@ -547,6 +555,11 @@ function lateArtist(page, late) {
   if (gone.has('albums')) { out.albums = []; out.discography = { albums: [], singles: [], compilations: [], appearsOn: [] }; }
   if (gone.has('topTracks')) { out.topTracks = []; out.counts = {}; }
   if (gone.has('similar')) out.similar = [];
+  if (late.more) {   // a long discography: `more` extra releases in Singles and EPs and as appearances, none of them in the library's lists
+    const extra = longReleases(page.artist, late.more);
+    out.discography = { ...out.discography, singles: [...out.discography.singles, ...extra.map((a) => a.id)], appearsOn: extra.map((a) => a.id) };
+    out.entities = { ...out.entities, albums: { ...out.entities.albums, ...Object.fromEntries(extra.map((a) => [a.id, a])) } };
+  }
   if (late.window != null) {   // the page carries details for the first `window` releases of each group, as the hub's overview does
     const shown = new Set(Object.values(out.discography).flatMap((ids) => ids.slice(0, late.window)));
     out.entities = { ...out.entities, albums: Object.fromEntries(Object.entries(out.entities.albums).filter(([id]) => shown.has(id))) };
