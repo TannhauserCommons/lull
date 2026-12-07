@@ -6,6 +6,7 @@
 //! paced (`Http::pace`, Deezer's own window).
 
 pub mod cache;
+pub mod checkpoint;
 pub mod deezer;
 pub mod itunes;
 pub mod lastfm;

@@ -312,39 +312,12 @@ impl Itunes {
     }
 
     /// What the store has of an artist (`artistId`): its releases and the ones it appears on,
-    /// and its songs, most played first as far as Apple's order says. Two `lookup` calls, kept a
-    /// day; they wait for what searches leave spare of the budget (the page shows them late).
+    /// and its songs, most played first as far as Apple's order says. Two `lookup` calls, each
+    /// kept a day by itself, so one failing leaves the other's answer; they wait for what
+    /// searches leave spare of the budget (the page shows them late).
     pub async fn artist_catalog(&self, id: u64) -> Result<ArtistCatalog> {
-        let key = format!("it:artist:{}:{id}", self.country);
-        self.cache
-            .get(key, DAY, || async {
-                let lookup = |entity: &'static str| {
-                    let id = id.to_string();
-                    async move {
-                        self.wait_turn(Need::Spare).await?;
-                        self.http
-                            .json::<Value>(SERVICE, |c| {
-                                c.get(LOOKUP).query(&[
-                                    ("id", id.as_str()),
-                                    ("entity", entity),
-                                    ("limit", "200"),
-                                    ("country", self.country.as_str()),
-                                ])
-                            })
-                            .await
-                    }
-                };
-                let (albums, songs) = tokio::join!(lookup("album"), lookup("song"));
-                artist_catalog(albums?, songs?, id)
-            })
-            .await
-    }
-
-    /// Artist-page lookups are cached separately so one unavailable endpoint does not discard
-    /// the other endpoint's successful response.
-    pub async fn artist_page_catalog(&self, id: u64) -> Result<ArtistCatalog> {
         let lookup = |entity: &'static str| async move {
-            let key = format!("it:artist-page-v2:{}:{id}:{entity}", self.country);
+            let key = format!("it:artist-lookup:{}:{id}:{entity}", self.country);
             self.cache
                 .get(key, DAY, || async {
                     self.wait_turn(Need::Spare).await?;

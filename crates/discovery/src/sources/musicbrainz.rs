@@ -3,7 +3,7 @@
 //! one request per second per IP on average; going over gets every request a 503.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use lull_core::http::{self, Http};
 use lull_core::ids::{loose_title, normalize, normalize_artist};
@@ -12,10 +12,11 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::cache::{Cache, DAY, HOUR};
+use super::checkpoint::{Checkpoint, Claim, Claims, Identified, Page, Scan, Step};
 use super::{ArtistInfo, Breaker, CALL_TIMEOUT, Release, Song, Switch, top_tags, year};
 use crate::search::merge::{AlbumHit, ArtistHit, Found, SongHit, popularity};
 
-const SERVICE: &str = "MusicBrainz";
+pub(super) const SERVICE: &str = "MusicBrainz";
 /// Releases at which a release group (Nirvana's Nevermind has 100) or a recording (Radiohead's
 /// "Creep", 130) scores 1 on `popularity`'s scale. MusicBrainz's search can't sort by fame, but
 /// how often a work was released is a count, not a guess like a catalog's order.
@@ -32,7 +33,7 @@ pub struct MusicBrainz {
     http: Http,
     cache: Cache,
     breaker: Breaker,
-    discography_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    scanners: Claims,
 }
 
 #[derive(Deserialize)]
@@ -74,6 +75,16 @@ struct RawGroup {
 }
 
 impl RawGroup {
+    /// The release a browse lists: spoken word, interviews and broadcasts are not music, and a
+    /// compilation is typed as one.
+    fn into_listed(mut self, fallback_artist: Option<&ArtistInfo>) -> Option<Release> {
+        if is_talk(self.primary_type.as_deref(), &self.secondary_types) {
+            return None;
+        }
+        self.primary_type = release_kind(self.primary_type.as_deref(), &self.secondary_types);
+        Some(self.into_release(fallback_artist))
+    }
+
     fn into_release(self, fallback_artist: Option<&ArtistInfo>) -> Release {
         let (artist, artist_mbid) = match credited(&self.artist_credit) {
             Some(c) => c,
@@ -93,27 +104,6 @@ impl RawGroup {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct DiscographyCheckpoint {
-    published: Vec<Release>,
-    current: Vec<Release>,
-    offset: usize,
-    scanning: bool,
-    completed_at: i64,
-}
-
-impl Default for DiscographyCheckpoint {
-    fn default() -> Self {
-        Self {
-            published: Vec::new(),
-            current: Vec::new(),
-            offset: 0,
-            scanning: true,
-            completed_at: 0,
-        }
-    }
-}
-
 #[derive(Deserialize)]
 struct GroupPage {
     #[serde(rename = "release-groups")]
@@ -124,37 +114,26 @@ struct GroupPage {
     offset: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Appearance {
-    pub release: Release,
-    pub release_mbid: String,
-}
-
-#[derive(Serialize, Deserialize)]
-struct AppearanceCheckpoint {
-    published: Vec<Appearance>,
-    current: Vec<Appearance>,
-    offset: usize,
-    scanning: bool,
-    completed_at: i64,
-}
-
-impl Default for AppearanceCheckpoint {
-    fn default() -> Self {
-        Self {
-            published: Vec::new(),
-            current: Vec::new(),
-            offset: 0,
-            scanning: true,
-            completed_at: 0,
+impl GroupPage {
+    fn into_page(self, artist: &ArtistInfo) -> Page<Release> {
+        Page {
+            offset: self.offset,
+            raw: self.groups.len(),
+            count: self.count,
+            items: self
+                .groups
+                .into_iter()
+                .filter_map(|group| group.into_listed(Some(artist)))
+                .collect(),
         }
     }
 }
 
-pub struct AppearanceScan {
-    pub releases: Vec<Appearance>,
-    pub complete: bool,
-    pub problem: Option<String>,
+/// An official release the artist has a track on, with the release group it belongs to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Appearance {
+    pub release: Release,
+    pub release_mbid: String,
 }
 
 #[derive(Deserialize)]
@@ -175,110 +154,62 @@ struct CreditRelease {
     credit: Vec<Credit>,
 }
 
-impl AppearanceCheckpoint {
-    fn report(&self, problem: Option<String>) -> AppearanceScan {
-        let mut releases = self.published.clone();
-        for appearance in &self.current {
-            if !releases.iter().any(|old| old.release_mbid == appearance.release_mbid) {
-                releases.push(appearance.clone());
-            }
-        }
-        AppearanceScan {
-            releases,
-            complete: !self.scanning,
-            problem,
-        }
-    }
-
-    fn accept(&mut self, page: AppearancePage) -> Result<()> {
-        if page.offset != self.offset || page.offset > page.count {
-            return Err(Error::upstream(SERVICE, "track-credit page has an unexpected offset"));
-        }
-        let next = self.offset.saturating_add(page.releases.len());
-        if next > page.count || (next == self.offset && next < page.count) {
-            return Err(Error::upstream(
-                SERVICE,
-                "track-credit page cannot advance to its count",
-            ));
-        }
-        let mut entries = Vec::new();
-        for row in page.releases {
+impl AppearancePage {
+    fn into_page(self) -> Result<Page<Appearance>> {
+        let raw = self.releases.len();
+        let mut items = Vec::new();
+        for row in self.releases {
             if row.id.is_empty() || row.group.id.is_empty() {
                 return Err(Error::upstream(SERVICE, "track credit has no release identity"));
             }
             let fallback = credited(&row.credit).map(|(name, mbid)| ArtistInfo { name, mbid });
-            let release = row.group.into_release(fallback.as_ref());
+            let Some(release) = row.group.into_listed(fallback.as_ref()) else {
+                continue;
+            };
             if release.artist.is_empty() {
                 return Err(Error::upstream(SERVICE, "track credit has no release artist"));
             }
-            entries.push(Appearance {
+            items.push(Appearance {
                 release,
                 release_mbid: row.id,
             });
         }
-        self.current.extend(entries);
-        self.offset = next;
-        if next == page.count {
-            self.published = std::mem::take(&mut self.current);
-            self.scanning = false;
-            self.completed_at = lull_core::now();
-        }
-        Ok(())
+        Ok(Page {
+            offset: self.offset,
+            raw,
+            count: self.count,
+            items,
+        })
     }
 }
 
-#[derive(Debug)]
-pub struct DiscographyScan {
-    pub releases: Vec<Release>,
-    pub complete: bool,
-    pub problem: Option<String>,
+impl Identified for Release {
+    fn identity(&self) -> Option<&str> {
+        self.mbid.as_deref()
+    }
 }
 
-impl DiscographyCheckpoint {
-    fn accept(&mut self, page: GroupPage, artist: &ArtistInfo) -> Result<()> {
-        if page.offset != self.offset {
-            return Err(Error::upstream(SERVICE, "discography page has an unexpected offset"));
-        }
-        let raw_count = page.groups.len();
-        let next = self
-            .offset
-            .checked_add(raw_count)
-            .ok_or_else(|| Error::upstream(SERVICE, "discography offset overflow"))?;
-        if raw_count == 0 && next < page.count {
-            return Err(Error::upstream(SERVICE, "discography page did not advance"));
-        }
-        self.current.extend(
-            page.groups
-                .into_iter()
-                .filter(|g| !is_talk(g.primary_type.as_deref(), &g.secondary_types))
-                .map(|mut g| {
-                    g.primary_type = release_kind(g.primary_type.as_deref(), &g.secondary_types);
-                    g.into_release(Some(artist))
-                }),
-        );
-        self.offset = next;
-        if next >= page.count {
-            self.published = std::mem::take(&mut self.current);
-            self.scanning = false;
-            self.completed_at = lull_core::now();
-        }
-        Ok(())
+impl Identified for Appearance {
+    fn identity(&self) -> Option<&str> {
+        Some(&self.release_mbid)
     }
+}
 
-    fn report(&self, problem: Option<String>) -> DiscographyScan {
-        let mut releases = self.published.clone();
-        for release in &self.current {
-            if !releases.iter().any(|old| old.mbid == release.mbid) {
-                releases.push(release.clone());
-            }
-        }
-        releases.sort_by(|a, b| b.date.cmp(&a.date));
-        DiscographyScan {
-            releases,
-            complete: !self.scanning,
-            problem,
-        }
-    }
+/// Which browse of an artist a scan reads.
+#[derive(Clone, Copy)]
+pub enum Browse {
+    /// Release groups of the artist.
+    Groups,
+    /// Official releases with a track credit for the artist.
+    Credits,
+}
+
+fn groups_key(mbid: &str) -> String {
+    format!("mb:discography-v2:{mbid}")
+}
+
+fn credits_key(mbid: &str) -> String {
+    format!("mb:appearances-v1:{mbid}")
 }
 
 /// What `artist_links` knows of an artist.
@@ -339,7 +270,7 @@ impl MusicBrainz {
             http,
             cache,
             breaker: Breaker::new(SERVICE),
-            discography_locks: Mutex::new(HashMap::new()),
+            scanners: Claims::default(),
         }
     }
 
@@ -453,95 +384,105 @@ impl MusicBrainz {
             .await
     }
 
-    /// Browse release groups by verified artist id, retaining each advancing page before the
-    /// next request. An interrupted refresh keeps the last completed scan alongside new rows.
-    pub async fn discography(&self, artist: &ArtistInfo) -> Result<DiscographyScan> {
+    /// The release groups found so far for the artist, newest first. Reads what the scan kept,
+    /// never the provider: `scan_step` does that.
+    pub async fn discography(&self, artist: &ArtistInfo) -> Result<Scan<Release>> {
         self.switch.check()?;
         let Some(mbid) = &artist.mbid else {
-            return Ok(DiscographyScan {
-                releases: Vec::new(),
-                complete: true,
-                problem: None,
-            });
+            return Ok(Scan::empty());
         };
-        let lock = {
-            let mut locks = self.discography_locks.lock().unwrap_or_else(PoisonError::into_inner);
-            locks.entry(mbid.clone()).or_default().clone()
-        };
-        let _guard = lock.lock().await;
-        let key = format!("mb:discography-v2:{mbid}");
-        let mut scan: DiscographyCheckpoint = self.cache.stale(key.clone()).await?.unwrap_or_default();
-        if !scan.scanning && lull_core::now() - scan.completed_at >= 7 * DAY {
-            scan.scanning = true;
-            scan.offset = 0;
-            scan.current.clear();
-        }
-        if scan.scanning {
-            let offset = scan.offset.to_string();
-            let page: Result<GroupPage> = self
-                .get(
-                    "release-group",
-                    &[
-                        ("artist", mbid),
-                        ("type", "album|ep|single"),
-                        ("inc", "artist-credits"),
-                        ("limit", "100"),
-                        ("offset", &offset),
-                    ],
-                )
-                .await;
-            let outcome = page.and_then(|page| scan.accept(page, artist));
-            match outcome {
-                Ok(()) => self.cache.put(key.clone(), &scan).await?,
-                Err(error) => return Ok(scan.report(Some(error.to_string()))),
-            }
-        }
-        Ok(scan.report(None))
+        let saved: Checkpoint<Release> = self.cache.stale(groups_key(mbid)).await?.unwrap_or_default();
+        let mut scan = saved.scan();
+        scan.rows.sort_by(|a, b| b.date.cmp(&a.date));
+        Ok(scan)
     }
 
-    /// Browse official releases with a track credit for this artist, by the provider's raw offset.
-    pub async fn appearances(&self, artist: &ArtistInfo) -> Result<AppearanceScan> {
+    /// The official releases with a track credit for the artist found so far.
+    pub async fn appearances(&self, artist: &ArtistInfo) -> Result<Scan<Appearance>> {
         self.switch.check()?;
         let Some(mbid) = &artist.mbid else {
-            return Ok(AppearanceScan {
-                releases: Vec::new(),
+            return Ok(Scan::empty());
+        };
+        let saved: Checkpoint<Appearance> = self.cache.stale(credits_key(mbid)).await?.unwrap_or_default();
+        Ok(saved.scan())
+    }
+
+    /// Takes the right to scan this artist, or `None` when a scan of it is already running.
+    pub fn claim_scan(&self, mbid: &str) -> Option<Claim> {
+        self.scanners.take(mbid)
+    }
+
+    /// Reads the next page of one browse into its checkpoint, saved before anything else is asked.
+    /// A page that fails is kept as the scan's problem, not returned: what came before stays.
+    /// Only the scan's claimant calls this.
+    pub async fn scan_step(&self, artist: &ArtistInfo, browse: Browse) -> Result<Step> {
+        let Some(mbid) = &artist.mbid else {
+            return Ok(Step {
+                changed: false,
                 complete: true,
                 problem: None,
             });
         };
-        let lock = {
-            let mut locks = self.discography_locks.lock().unwrap_or_else(PoisonError::into_inner);
-            locks.entry(format!("appearances:{mbid}")).or_default().clone()
-        };
-        let _guard = lock.lock().await;
-        let key = format!("mb:appearances-v1:{mbid}");
-        let mut scan: AppearanceCheckpoint = self.cache.stale(key.clone()).await?.unwrap_or_default();
-        if !scan.scanning && lull_core::now() - scan.completed_at >= 7 * DAY {
-            scan.scanning = true;
-            scan.offset = 0;
-            scan.current.clear();
-        }
-        if scan.scanning {
-            let offset = scan.offset.to_string();
-            let page: Result<AppearancePage> = self
-                .get(
-                    "release",
-                    &[
-                        ("track_artist", mbid),
-                        ("status", "official"),
-                        ("inc", "release-groups artist-credits"),
-                        ("limit", "100"),
-                        ("offset", &offset),
-                    ],
-                )
-                .await;
-            let outcome = page.and_then(|page| scan.accept(page));
-            match outcome {
-                Ok(()) => self.cache.put(key, &scan).await?,
-                Err(error) => return Ok(scan.report(Some(error.to_string()))),
+        match browse {
+            Browse::Groups => {
+                let query = [
+                    ("artist", mbid.as_str()),
+                    ("type", "album|ep|single"),
+                    ("inc", "artist-credits"),
+                    ("limit", RELEASE_GROUPS),
+                ];
+                self.step(groups_key(mbid), "release-group", &query, |page: GroupPage| {
+                    Ok(page.into_page(artist))
+                })
+                .await
+            }
+            Browse::Credits => {
+                let query = [
+                    ("track_artist", mbid.as_str()),
+                    ("status", "official"),
+                    ("inc", "release-groups artist-credits"),
+                    ("limit", RELEASE_GROUPS),
+                ];
+                self.step(credits_key(mbid), "release", &query, AppearancePage::into_page)
+                    .await
             }
         }
-        Ok(scan.report(None))
+    }
+
+    async fn step<T, P>(
+        &self,
+        key: String,
+        endpoint: &str,
+        query: &[(&str, &str)],
+        to_page: impl FnOnce(P) -> Result<Page<T>>,
+    ) -> Result<Step>
+    where
+        T: Clone + Identified + Serialize + DeserializeOwned,
+        P: DeserializeOwned,
+    {
+        self.switch.check()?;
+        let mut checkpoint: Checkpoint<T> = self.cache.stale(key.clone()).await?.unwrap_or_default();
+        let before = checkpoint.scan();
+        let offset = checkpoint.next_offset();
+        if !checkpoint.complete() {
+            let at = offset.to_string();
+            let mut query = query.to_vec();
+            query.push(("offset", at.as_str()));
+            let page: Result<P> = self.get(endpoint, &query).await;
+            match page.and_then(to_page).and_then(|page| checkpoint.accept(page)) {
+                Ok(()) => checkpoint.recovered(),
+                Err(error) => checkpoint.failed(error.to_string()),
+            }
+            self.cache.put(key, &checkpoint).await?;
+        }
+        let after = checkpoint.scan();
+        Ok(Step {
+            changed: before.rows.len() != after.rows.len()
+                || before.complete != after.complete
+                || before.problem != after.problem,
+            complete: after.complete,
+            problem: after.problem,
+        })
     }
 
     /// The release group `title` by `artist`, when MusicBrainz is sure enough. Version tags
@@ -1045,55 +986,100 @@ pub fn recordings(body: serde_json::Value) -> Result<Found> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppearanceCheckpoint, AppearancePage, ArtistInfo, DiscographyCheckpoint, GroupPage, linked_id};
+    use std::error::Error;
 
-    #[test]
-    fn autechre_discography_continues_after_the_first_hundred_groups() -> Result<(), Box<dyn std::error::Error>> {
-        // The approved discography plan names Autechre's second MusicBrainz page.
-        let artist = ArtistInfo {
+    use super::{AppearancePage, ArtistInfo, GroupPage, Release, linked_id};
+    use crate::sources::checkpoint::Checkpoint;
+    use crate::sources::musicbrainz::Appearance;
+
+    type Outcome = Result<(), Box<dyn Error>>;
+
+    fn autechre() -> ArtistInfo {
+        ArtistInfo {
             name: "Autechre".into(),
             mbid: Some("410c9baf-5469-44f6-9852-826524b80c61".into()),
-        };
-        let first: GroupPage = serde_json::from_str(include_str!("fixtures/musicbrainz-autechre-groups-0.json"))?;
-        let second: GroupPage = serde_json::from_str(include_str!("fixtures/musicbrainz-autechre-groups-100.json"))?;
-        let mut checkpoint = DiscographyCheckpoint::default();
-        checkpoint.accept(first, &artist)?;
-        assert_eq!(checkpoint.offset, 100);
-        assert!(!checkpoint.report(None).complete);
-        let saved = serde_json::to_string(&checkpoint)?;
-        let mut resumed: DiscographyCheckpoint = serde_json::from_str(&saved)?;
-        resumed.accept(second, &artist)?;
-        let result = resumed.report(None);
+        }
+    }
+
+    fn groups(json: &str) -> Result<GroupPage, serde_json::Error> {
+        serde_json::from_str(json)
+    }
+
+    #[test]
+    fn autechre_discography_continues_after_the_first_hundred_groups() -> Outcome {
+        // The approved discography plan names Autechre's second MusicBrainz page.
+        let artist = autechre();
+        let first = groups(include_str!("fixtures/musicbrainz-autechre-groups-0.json"))?;
+        let second = groups(include_str!("fixtures/musicbrainz-autechre-groups-100.json"))?;
+        let mut checkpoint = Checkpoint::<Release>::default();
+        checkpoint.accept(first.into_page(&artist))?;
+        assert_eq!(checkpoint.next_offset(), 100);
+        assert!(!checkpoint.scan().complete);
+        let mut resumed: Checkpoint<Release> = serde_json::from_str(&serde_json::to_string(&checkpoint)?)?;
+        resumed.accept(second.into_page(&artist))?;
+        let result = resumed.scan();
         assert!(result.complete);
-        assert!(
-            result
-                .releases
-                .iter()
-                .any(|release| release.title == "sinistrail sentinel")
-        );
+        assert!(result.rows.iter().any(|release| release.title == "sinistrail sentinel"));
         Ok(())
     }
 
     #[test]
-    fn track_credit_checkpoint_keeps_distinct_official_editions_and_resumes_short_pages()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn a_count_that_shrinks_between_pages_starts_the_scan_over_and_keeps_what_was_found() -> Outcome {
+        // A release merged or deleted at MusicBrainz between two requests must not leave the scan
+        // failing on every read for good.
+        let artist = autechre();
+        let first = groups(include_str!("fixtures/musicbrainz-autechre-groups-0.json"))?;
+        let mut second = groups(include_str!("fixtures/musicbrainz-autechre-groups-100.json"))?;
+        let mut checkpoint = Checkpoint::<Release>::default();
+        checkpoint.accept(first.into_page(&artist))?;
+        second.count = 90;
+        checkpoint.accept(second.into_page(&artist))?;
+        assert_eq!(checkpoint.next_offset(), 0);
+        let again = groups(include_str!("fixtures/musicbrainz-autechre-groups-0.json"))?;
+        checkpoint.accept(again.into_page(&artist))?;
+        assert_eq!(checkpoint.next_offset(), 100);
+        Ok(())
+    }
+
+    #[test]
+    fn track_credit_checkpoint_keeps_distinct_official_editions_and_resumes_short_pages() -> Outcome {
         let first: AppearancePage = serde_json::from_str(include_str!("fixtures/musicbrainz-autechre-credits-0.json"))?;
         let second: AppearancePage =
             serde_json::from_str(include_str!("fixtures/musicbrainz-autechre-credits-2.json"))?;
-        let mut checkpoint = AppearanceCheckpoint::default();
-        checkpoint.accept(first)?;
-        assert_eq!(checkpoint.offset, 2);
-        let result = checkpoint.report(None);
+        let mut checkpoint = Checkpoint::<Appearance>::default();
+        checkpoint.accept(first.into_page()?)?;
+        assert_eq!(checkpoint.next_offset(), 2);
+        let result = checkpoint.scan();
         assert!(!result.complete);
-        assert_eq!(result.releases.len(), 2);
-        assert_eq!(result.releases[0].release.title, "Artificial Intelligence");
-        assert_eq!(result.releases[0].release.mbid, result.releases[1].release.mbid);
-        assert_ne!(result.releases[0].release_mbid, result.releases[1].release_mbid);
-        let saved = serde_json::to_string(&checkpoint)?;
-        let mut resumed: AppearanceCheckpoint = serde_json::from_str(&saved)?;
-        resumed.accept(second)?;
-        assert_eq!(resumed.offset, 4);
-        assert_eq!(resumed.report(None).releases.len(), 4);
+        assert_eq!(result.rows.len(), 2);
+        assert_eq!(result.rows[0].release.title, "Artificial Intelligence");
+        assert_eq!(result.rows[0].release.mbid, result.rows[1].release.mbid);
+        assert_ne!(result.rows[0].release_mbid, result.rows[1].release_mbid);
+        let mut resumed: Checkpoint<Appearance> = serde_json::from_str(&serde_json::to_string(&checkpoint)?)?;
+        resumed.accept(second.into_page()?)?;
+        assert_eq!(resumed.next_offset(), 4);
+        assert_eq!(resumed.scan().rows.len(), 4);
+        Ok(())
+    }
+
+    #[test]
+    fn track_credits_leave_out_interviews_and_type_compilations_as_the_group_scan_does() -> Outcome {
+        let credit = |id: &str, group: &str, secondary: &str| {
+            serde_json::json!({
+                "id": id,
+                "artist-credit": [{ "name": "Autechre", "joinphrase": "", "artist": { "id": "410c9baf-5469-44f6-9852-826524b80c61" } }],
+                "release-group": { "id": group, "title": "Warp20", "primary-type": "Album", "secondary-types": [secondary] },
+            })
+        };
+        let page: AppearancePage = serde_json::from_value(serde_json::json!({
+            "release-count": 2,
+            "release-offset": 0,
+            "releases": [credit("r1", "g1", "Interview"), credit("r2", "g2", "Compilation")],
+        }))?;
+        let page = page.into_page()?;
+        assert_eq!(page.raw, 2);
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].release.kind.as_deref(), Some("compilation"));
         Ok(())
     }
 

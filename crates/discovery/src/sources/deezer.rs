@@ -217,7 +217,9 @@ impl Deezer {
                         &[("limit", ALBUM_PAGE), ("index", index.as_str())],
                     )
                     .await?;
-                let total = body["total"].as_u64().unwrap_or(0);
+                let total = body["total"]
+                    .as_u64()
+                    .ok_or_else(|| Error::upstream(SERVICE, "its albums answer names no total"))?;
                 Ok(ReleasesPage {
                     entries: artist_releases(body)?,
                     total,

@@ -68,6 +68,7 @@ impl Store {
         let (mut albums, members) = self
             .db
             .call(move |c| {
+                let albums = split_editions(albums);
                 let albums = match namesakes {
                     true => apart(c, albums)?,
                     false => albums,
@@ -664,6 +665,31 @@ fn song_album(s: &Song) -> Album {
         duration: None,
         musicbrainz_id: s.album_mbid.clone(),
     }
+}
+
+/// Albums of one artist and title that name different release groups (an album "X" and its title
+/// single "X") are different albums, whatever the namesakes switch says: the first of them in the
+/// batch keeps the title's id, each other group gets its own, so none overwrites another's kind,
+/// group and date in the store.
+fn split_editions(albums: Vec<Album>) -> Vec<Album> {
+    let mut holders: HashMap<AlbumId, String> = HashMap::new();
+    albums
+        .into_iter()
+        .map(|mut a| {
+            if let Some(group) = a.musicbrainz_id.clone() {
+                match holders.get(&a.id) {
+                    Some(holder) if *holder != group => {
+                        a.id = AlbumId::own(&a.artist, &a.title, &format!("rg:{group}"));
+                    }
+                    Some(_) => {}
+                    None => {
+                        holders.insert(a.id.clone(), group);
+                    }
+                }
+            }
+            a
+        })
+        .collect()
 }
 
 /// ADR-0035: an album whose title another album of its artist already has, with another release
@@ -1650,6 +1676,32 @@ mod tests {
             "no release group: the one known"
         );
         Ok(())
+    }
+
+    /// The approved discography plan: distinct editions stay separate. An album and its title
+    /// single are two release groups of one title, and one batch must not make them one row.
+    #[test]
+    fn an_album_and_its_title_single_in_one_batch_get_two_ids() {
+        use lull_core::ids::AlbumId;
+        let release = |group: &str, kind: &str, date: &str| {
+            super::album(crate::sources::Release {
+                mbid: Some(group.into()),
+                title: "Confield".into(),
+                artist: "Autechre".into(),
+                artist_mbid: None,
+                kind: Some(kind.into()),
+                date: Some(date.into()),
+                tags: Vec::new(),
+            })
+        };
+        let split = super::split_editions(vec![
+            release("single-group", "single", "2001-04-02"),
+            release("album-group", "album", "2001-04-23"),
+            release("single-group", "single", "2001-04-02"),
+        ]);
+        assert_eq!(split[0].id, AlbumId::of("Autechre", "Confield"));
+        assert_eq!(split[1].id, AlbumId::own("Autechre", "Confield", "rg:album-group"));
+        assert_eq!(split[2].id, split[0].id, "one group seen twice is one album");
     }
 
     fn song(title: &str, no: u32) -> crate::sources::Song {

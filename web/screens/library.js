@@ -489,13 +489,14 @@
         listeners, play, shuffle, follow, radio), Popular (5 rows, See more for 10, with Last.fm plays), About, the
         discography by group, Appears on, Fans also like.
         (GET /api/artists/{id} -> { artist, topTracks, counts, popularVia, albums, discography: { albums, singles,
-        compilations, appearsOn }, similar, pending, errors }). A section named in `pending` shows its skeleton until
+        compilations, appearsOn }, coverage, similar, pending, errors }; discography lists the ids of every release,
+        entities carry the first RELEASE_WINDOW of each list). A section named in `pending` shows its skeleton until
         `artist.updated`, when the page is read again and patched in place (readAgainWhileComing covers a missed one).
      ===================================================================== */
   var POPULAR_SHOWN = 5;
   var DISCO_GROUPS = [['albums', 'Albums'], ['singles', 'Singles and EPs'], ['compilations', 'Compilations']];
   var POPULAR_VIA = { lastfm: 'by Last.fm plays', deezer: 'by Deezer rank', itunes: 'by Apple Music', listenbrainz: 'by ListenBrainz listens' };
-  var artistView = {};                      // artistId -> { more, group }: See more and the discography group, this session
+  var artistView = {};                      // artistId -> { more, group, releasesOpen, releasesShown, appearancesOpen, appearancesShown }: this session's See more, group and expansions
   function renderArtist(ctx) {
     var path = artistPath(ctx.params.id);
     return entityPage('artist', path, function (d) {
@@ -505,9 +506,9 @@
       var view = artistView[ar.id] = artistView[ar.id] || { more: false, group: null, releasesOpen: false, appearancesOpen: false, releasesShown: 12, appearancesShown: 12 };
       var pending = d.pending || [], top = resolve(d.topTracks, M.track);
       var disco = d.discography || { albums: d.albums || [] };
-      var groups = DISCO_GROUPS.map(function (g) { return { id: g[0], label: g[1], items: resolve(disco[g[0]], M.album) }; })
+      var groups = DISCO_GROUPS.map(function (g) { return { id: g[0], label: g[1], items: idList(disco[g[0]]) }; })
         .filter(function (g) { return g.items.length; });
-      var appears = resolve(disco.appearsOn, M.album);
+      var appears = idList(disco.appearsOn);
       var similar = resolve(d.similar, M.artist).filter(function (x) { return x.id !== ar.id; });
       return html`<div class="view__inner lib lib-artist">
         ${jellyfinNotice(path)}
@@ -596,12 +597,29 @@
         <button class="btn btn--sm" data-act="lib-disco-retry" data-id="${ar.id}">Try again</button></p>`;
     }
     return (d.coverage || []).some(function (c) { return c.state === 'running'; })
-      ? html`<p class="lib-disco__note t-micro fg-2" role="status">Still finding more releases…</p>` : '';
+      ? html`<p class="lib-disco__note t-micro fg-2" role="status">Still finding more releasesâ€¦</p>` : '';
+  }
+  /* `items` are release ids, every one of the group: the page carries the details of the first RELEASE_WINDOW of each
+     group, and the rest are read from the hub as they are shown (GET /api/artists/{id}/releases?ids=), each read of
+     the ids themselves so a list that grew meanwhile cannot shift them. A tile still coming is a skeleton. */
+  var RELEASE_WINDOW = 24;
+  function releasesPath(artistId, ids) { return artistPath(artistId) + '/releases?ids=' + ids.map(encodeURIComponent).join(','); }
+  function releaseTiles(ar, ids, tile) {
+    var missing = ids.filter(function (id) { return !M.album(id); }), failed = '';
+    for (var i = 0; i < missing.length; i += RELEASE_WINDOW) {
+      var path = releasesPath(ar.id, missing.slice(i, i + RELEASE_WINDOW)), read = M.get(path);
+      if (read.error && !failed) failed = readError(read.error, path, 'Couldn\'t load these releases');
+    }
+    var tiles = ids.map(function (id) {
+      var a = M.album(id);
+      return a ? tile(a) : raw('<div class="skel-tile" aria-hidden="true"><div class="skel skel--cover"></div><div class="skel skel--title" style="width:80%"></div><div class="skel skel--text" style="width:55%"></div></div>');
+    });
+    return html`${tiles}${failed}`;
   }
   function artistReleaseList(ar, items, view, section, tile, label, key) {
     var open = view[section + 'Open'], shown = view[section + 'Shown'];
     var list = open ? items.slice(0, shown) : items.slice(0, 6);
-    return html`<div class="shelf${open ? ' disc-shelf--grid' : ''}" data-key="${key || 'artist-' + section}" aria-label="${label || 'Appears on'}">${list.map(tile)}</div>
+    return html`<div class="shelf${open ? ' disc-shelf--grid' : ''}" data-key="${key || 'artist-' + section}" aria-label="${label || 'Appears on'}">${releaseTiles(ar, list, tile)}</div>
       ${items.length > 1 ? html`<div class="lib-actions">
         <button class="btn btn--sm" data-act="lib-disco-toggle" data-id="${ar.id}" data-section="${section}" aria-expanded="${open ? 'true' : 'false'}">${open ? 'Show less' : section === 'releases' ? 'See all releases' : 'See all appearances'}</button>
         ${open && shown < items.length ? html`<button class="btn btn--sm" data-act="lib-disco-more" data-id="${ar.id}" data-section="${section}">Load more</button>` : ''}
