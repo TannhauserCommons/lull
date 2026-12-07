@@ -3,6 +3,8 @@
 //! compilations, and the releases it appears on. The same release from several sources, or in a
 //! clean and an explicit edition, counts once.
 
+use std::collections::HashMap;
+
 use lull_core::ids::{loose_title, normalize_artist};
 use serde::{Deserialize, Serialize};
 
@@ -79,27 +81,45 @@ pub fn merge(artist: &str, mut entries: Vec<Entry>) -> Vec<(Group, AlbumHit)> {
     }
     // The preferred source first; within one, the explicit edition (as Spotify shows it).
     entries.sort_by_key(|e| (e.origin, !e.explicit));
-    let mut merged: Vec<(bool, String, AlbumHit)> = Vec::new();
+    // Entries are matched through two indexes, so a long catalog is not searched row by row: by
+    // release group (two MusicBrainz groups are two releases whatever their titles say; one group
+    // seen twice, as a release group and as a track credit, is one) and by loose title.
+    let mut merged: Vec<(bool, AlbumHit)> = Vec::new();
+    let mut by_group: HashMap<(bool, String), usize> = HashMap::new();
+    let mut by_title: HashMap<(bool, String), Vec<usize>> = HashMap::new();
     for e in entries {
         let own = e.own.unwrap_or(false);
-        let key = loose_title(&e.album.title);
-        let same = merged.iter_mut().find(|(o, k, a)| {
-            *o == own
-                && match (&a.mbid, &e.album.mbid) {
-                    // Two MusicBrainz groups are two releases whatever their titles say; one
-                    // group seen twice (as a release group and as a track credit) is one.
-                    (Some(x), Some(y)) => x == y,
-                    _ => *k == key && near(a.date.as_deref(), e.album.date.as_deref()),
-                }
-        });
-        match same {
-            Some((_, _, kept)) => fill(kept, e.album),
-            None => merged.push((own, key, e.album)),
+        let title = (own, loose_title(&e.album.title));
+        let found = e
+            .album
+            .mbid
+            .as_ref()
+            .and_then(|g| by_group.get(&(own, g.clone())).copied())
+            .or_else(|| {
+                by_title.get(&title)?.iter().copied().find(|&i| {
+                    let kept = &merged[i].1;
+                    let groups = kept.mbid.is_some() && e.album.mbid.is_some();
+                    !groups && near(kept.date.as_deref(), e.album.date.as_deref())
+                })
+            });
+        let index = match found {
+            Some(i) => {
+                fill(&mut merged[i].1, e.album);
+                i
+            }
+            None => {
+                merged.push((own, e.album));
+                by_title.entry(title).or_default().push(merged.len() - 1);
+                merged.len() - 1
+            }
+        };
+        if let Some(g) = merged[index].1.mbid.clone() {
+            by_group.entry((own, g)).or_insert(index);
         }
     }
     let mut out: Vec<(Group, AlbumHit)> = merged
         .into_iter()
-        .map(|(own, _, a)| (group(own, a.kind.as_deref()), a))
+        .map(|(own, a)| (group(own, a.kind.as_deref()), a))
         .collect();
     // Newest first; undated last.
     out.sort_by(|(_, a), (_, b)| {

@@ -23,7 +23,7 @@ pub struct Page<T> {
 }
 
 /// A row that names itself, so a row seen on two pages (or in the last complete scan and the
-/// running one) is one row.
+/// running one) is one row, the first seen.
 pub trait Identified {
     fn identity(&self) -> Option<&str>;
 }
@@ -112,13 +112,13 @@ impl<T: Clone + Identified> Checkpoint<T> {
 
     /// Every row known so far: the last complete scan's, then the new ones of this scan.
     pub fn rows(&self) -> Vec<T> {
-        let mut rows = self.published.clone();
-        for row in &self.current {
-            if row.identity().is_none() || !rows.iter().any(|old| old.identity() == row.identity()) {
-                rows.push(row.clone());
-            }
-        }
-        rows
+        let mut seen = HashSet::new();
+        self.published
+            .iter()
+            .chain(&self.current)
+            .filter(|row| row.identity().is_none_or(|id| seen.insert(id)))
+            .cloned()
+            .collect()
     }
 
     /// Keeps `page` and moves on. A page that does not follow the saved offset, or ends short
