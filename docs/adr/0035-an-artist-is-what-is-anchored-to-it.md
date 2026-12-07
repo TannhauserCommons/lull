@@ -161,7 +161,7 @@ Behind a flag, `namesakes` (ADR-0096), in pieces that each land through the queu
 5. links: anchors at share time and the new keys; the Worker's part with the share session;
 6. library and Subsonic: tag MBIDs and Jellyfin's ids as anchors, `musicBrainzId`;
 7. taste, picks, stats, radio, hiding and follows by artist;
-8. albums: same-titled albums kept apart;
+8. albums: same-titled albums kept apart (this step now runs without the switch, as discographies need it: `store::split_editions`);
 9. the migration suite; then the owner tries it, and the flag is removed.
 
 ## The rule against every case
