@@ -1223,7 +1223,13 @@ textarea.input { height: auto; min-height: 96px; padding: var(--sp-3) var(--sp-4
 /* a placeholder longer than the field ends in an ellipsis instead of being cut */
 .search-field .input { text-overflow: ellipsis; }
 .header__brand { display: none; }
-.header .header__back { display: none; }   /* Back is the phone's (below) */
+.header .header__back { display: none; }   /* a page below a section's own page shows it (next rules) */
+/* every width: Back is the header's first control on a page below a section. The wordmark's link keeps its place in the
+   topnav and dock headers; a rail has no wordmark in its header, so the arrow stands alone. No !important, so a design or
+   theme that restyles or hides .header__back or .header__brand has the last word. */
+.app[data-back] .header .header__back { display: inline-grid; }
+.app[data-back] .header .header__brand { display: flex; align-items: center; gap: var(--sp-2); flex: none; }
+:root:not([data-shell="topnav"]):not([data-shell="dock"]) .app[data-back] .header .header__brand [data-brand] { display: none; }
 .header .spacer { flex: 1; }
 .header__tools { display: flex; align-items: center; gap: var(--sp-2); }
 .header .btn-icon { width: 44px; height: 44px; background: var(--panel); color: var(--fg-panel); border-color: var(--theme-edge); }

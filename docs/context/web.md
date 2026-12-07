@@ -971,9 +971,12 @@ The hub serves every cover and photo at 96, 256, 512, 1024 and 2048 px, scaled d
   outside the render (as library.js `limits` does), give list items one of those attributes, and rewrite the URL in
   place with `history.replaceState(history.state, ...)` so the entry keeps its id.
   When the header's search field took focus from the page (`/`, a click), the control that had it is the one recorded.
-- **Back on a phone** (ADR-0105). A page that is one thing in a section (a route with a `nav` and a required `:param`: an album,
-  an artist, a playlist, a tag) sets `.app[data-back]`, and the phone's header shows `.header__back` in the wordmark's
-  place (the header keeps its width). It calls `App.back()`: the page before it in lull (`history.state.lullAt > 0`),
+- **Back in the header, at every width** (ADR-0105). A page below a section's own page sets `.app[data-back]`, and the header
+  shows `.header__back`: before the wordmark (topnav, dock), alone in the rail's brand slot, and in the wordmark's place on
+  a phone (the header keeps its width). A route says so with `under` (`true`, `false` or `fn(ctx)`); with none it is one
+  thing in a section (a `nav` and a required `:param`: an album, an artist, a playlist, a tag). Liked, History, Downloads,
+  Following, Now Playing, Credits, /open and an open Settings section declare it; a section's own pages (Library's tabs,
+  Search, the Settings list) do not. It calls `App.back()`: the page before it in lull (`history.state.lullAt > 0`),
   or, when lull was opened on this page (a shared link), its section in place of this entry, never a page before lull
   in the tab.
   While it holds, a focused row a redraw replaces is focused again (focus fell to the page).

@@ -953,7 +953,6 @@
           return html`<li><a class="sys-nav__item ${on && !sec ? 'sys-nav__item--default' : ''}" href="#/settings/${x[0]}" ${on && sec ? raw('aria-current="page"') : ''}>${icon(x[2])}<span class="sys-nav__text"><span class="sys-nav__label">${x[1]}</span><span class="sys-nav__desc">${x[3]}</span></span>${icon('chevron-right', null, 'ic-16 sys-nav__chev')}</a></li>`;
         })}</ul></nav>
         <section class="sys-detail" aria-labelledby="sys-sec-title">
-          <a class="btn btn--quiet sys-back" href="#/settings">${icon('chevron-left')}All settings</a>
           <div class="card sys-card sys-section" id="sys-section">${ui.labelRule(s[1].toLowerCase(), { id: 'sys-sec-title' })}${sectionBody(cur)}</div>
         </section>
       </div></div>`;
@@ -995,7 +994,7 @@
     ].filter(Boolean);
     return load.length ? Promise.all(load) : null;
   }
-  App.route('/settings/:section?', { need: settingsNeeds, render: renderSettings, mount: mountSettings, nav: 'settings', title: function (ctx) { var s = sectionOf(ctx.params.section); return s ? s[1] + ' settings' : 'Settings'; } });
+  App.route('/settings/:section?', { need: settingsNeeds, render: renderSettings, mount: mountSettings, nav: 'settings', under: function (ctx) { return !!ctx.params.section; }, title: function (ctx) { var s = sectionOf(ctx.params.section); return s ? s[1] + ' settings' : 'Settings'; } });
 
   /* =====================================================================
      3. Shortcuts overlay (?): grouped keycaps + filter

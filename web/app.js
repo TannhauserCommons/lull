@@ -409,7 +409,7 @@
   App.current = { path: '/home', params: {}, query: {}, route: null };
   var cleanups = [];
 
-  /* App.route('/album/:id', render, opts) or App.route(pattern, { render, mount, title, nav, view }).
+  /* App.route('/album/:id', render, opts) or App.route(pattern, { render, mount, title, nav, view, under }).
      render(ctx) returns markup (Safe or string); mount(ctx) runs after it is in the DOM.
      ctx = { params, query, el (the view), onCleanup(fn) }. ':name?' marks an optional segment.
      need(params, query): code the route's screen loads on first use (docs/context/web.md, Code loads where it is used):
@@ -420,8 +420,11 @@
     var re = new RegExp('^' + pattern.replace(/\/:(\w+)(\?)?/g, function (_, k, opt) {
       keys.push(k); if (!opt) under = true; return opt ? '(?:/([^/]+))?' : '/([^/]+)';
     }) + '/?$');
-    /* under: one thing in a section, named by its id (an album, an artist, a playlist), which has Back on a phone */
-    def.pattern = pattern; def.re = re; def.keys = keys; def.under = under && !!def.nav;
+    /* under: a page below a section's own page, which has Back in the header. Unless the route says (true, false, or
+       fn(ctx) for a route whose page depends on its params), it is one thing in a section named by its id (an album,
+       an artist, a playlist). */
+    def.pattern = pattern; def.re = re; def.keys = keys;
+    if (def.under === undefined) def.under = under && !!def.nav;
     routes = routes.filter(function (r) { return r.pattern !== pattern; });
     routes.push(def);
   };
@@ -738,7 +741,7 @@
 
     $('#app').setAttribute('data-view', (route && route.view) || 'page');
     $('#app').setAttribute('data-route', (route && route.nav) || '');     // design hook: .app[data-route="home"]
-    var under = !!(route && route.under);
+    var under = !!(route && (typeof route.under === 'function' ? route.under(ctx) : route.under));
     $('#app').toggleAttribute('data-back', under); $('.header__back').hidden = !under;
     var title = route && route.title ? (typeof route.title === 'function' ? route.title(ctx) : route.title) : '';
     document.title = (title ? title + ' - ' : '') + App.product;

@@ -45,7 +45,6 @@
 .sys-settings__grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-6); align-items: start; }
 @container sys (min-width: 640px) {
   .sys-settings__grid { grid-template-columns: 232px minmax(0, 1fr); }
-  .sys-back { display: none; }
   .sys-nav__desc, .sys-nav__chev { display: none; }
 }
 @container sys (max-width: 639px) {
@@ -71,7 +70,6 @@
 .sys-nav__label { font: 800 .9375rem/1.25 var(--f-ui); }
 .sys-nav__desc { font: var(--t-micro); color: var(--fg-2); }
 .sys-nav__chev { color: var(--fg-2); }
-.sys-back { margin: 0 0 var(--sp-3) calc(-1 * var(--sp-2)); }
 
 .sys-section { container: sys-card / inline-size; }
 .sys-group { margin: var(--sp-5) 0 0; }
