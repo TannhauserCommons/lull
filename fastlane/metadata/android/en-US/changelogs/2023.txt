@@ -1,0 +1,5 @@
+* Keep the recording-matching code as reviewed after bringing the branch up to date
+* An Ask job refuses a pick only while the play that asked still runs, so a saved pick plays after a reload
+* A fetch passed over for an entry's No moves aside, still tracked for the entries sharing it
+* A stop follows its entry without a bound; a Windows test waits for the finished transfer
+* An entry that said No reopens past the refused copy, never into its fetch
