@@ -27,13 +27,11 @@ const SIGNAL_WINDOW_S: i64 = 365 * 86_400;
 pub struct Store {
     pub db: Db,
     library: Arc<dyn Library>,
-    /// ADR-0035's switch: albums of one artist sharing a title stay apart by their release group.
-    namesakes: bool,
 }
 
 impl Store {
-    pub fn new(db: Db, library: Arc<dyn Library>, namesakes: bool) -> Self {
-        Store { db, library, namesakes }
+    pub fn new(db: Db, library: Arc<dyn Library>) -> Self {
+        Store { db, library }
     }
 
     /// Asks library to fetch these saved albums' covers ahead: they have no catalog picture, so
@@ -64,15 +62,10 @@ impl Store {
 
     /// `albums`, for albums already in the UI's shape.
     pub async fn remember_albums(&self, albums: Vec<Album>) -> Result<Vec<Album>> {
-        let namesakes = self.namesakes;
         let (mut albums, members) = self
             .db
             .call(move |c| {
-                let albums = split_editions(albums);
-                let albums = match namesakes {
-                    true => apart(c, albums)?,
-                    false => albums,
-                };
+                let albums = split_editions(c, albums)?;
                 let artists: Vec<Artist> = albums
                     .iter()
                     .map(|a| {
@@ -668,42 +661,24 @@ fn song_album(s: &Song) -> Album {
 }
 
 /// Albums of one artist and title that name different release groups (an album "X" and its title
-/// single "X") are different albums, whatever the namesakes switch says: the first of them in the
-/// batch keeps the title's id, each other group gets its own, so none overwrites another's kind,
-/// group and date in the store.
-fn split_editions(albums: Vec<Album>) -> Vec<Album> {
+/// single "X"; Weezer's several "Weezer"s) are different albums (ADR-0035), whatever the
+/// namesakes switch says. The title's id belongs to the edition already saved under it, else the
+/// first of the batch; every other group gets its own id, so none overwrites another's tracks,
+/// kind, group and date, and old links and saved songs keep resolving. A release with no group
+/// is the album already known.
+fn split_editions(c: &Connection, albums: Vec<Album>) -> Result<Vec<Album>> {
     let mut holders: HashMap<AlbumId, String> = HashMap::new();
-    albums
-        .into_iter()
-        .map(|mut a| {
-            if let Some(group) = a.musicbrainz_id.clone() {
-                match holders.get(&a.id) {
-                    Some(holder) if *holder != group => {
-                        a.id = AlbumId::own(&a.artist, &a.title, &format!("rg:{group}"));
-                    }
-                    Some(_) => {}
-                    None => {
-                        holders.insert(a.id.clone(), group);
-                    }
-                }
-            }
-            a
-        })
-        .collect()
-}
-
-/// ADR-0035: an album whose title another album of its artist already has, with another release
-/// group, is another album: it gets its own id (Weezer's several "Weezer"s), never the other's
-/// tracks or cover. One with no release group, or the same, is the album already known.
-fn apart(c: &Connection, albums: Vec<Album>) -> Result<Vec<Album>> {
     albums
         .into_iter()
         .map(|mut a| {
             let Some(group) = a.musicbrainz_id.clone() else {
                 return Ok(a);
             };
-            let known = get::<Album>(c, "discovery_albums", &a.id.0)?;
-            if known.is_some_and(|k| k.musicbrainz_id.as_ref().is_some_and(|g| *g != group)) {
+            if !holders.contains_key(&a.id) {
+                let saved = get::<Album>(c, "discovery_albums", &a.id.0)?.and_then(|k| k.musicbrainz_id);
+                holders.insert(a.id.clone(), saved.unwrap_or_else(|| group.clone()));
+            }
+            if holders[&a.id] != group {
                 a.id = AlbumId::own(&a.artist, &a.title, &format!("rg:{group}"));
             }
             Ok(a)
@@ -1408,7 +1383,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_compilation_in_the_library_credits_its_track_artists_never_various_artists() -> Result<()> {
-        let store = Store::new(lull_core::db::Db::memory()?, std::sync::Arc::new(Shelves), false);
+        let store = Store::new(lull_core::db::Db::memory()?, std::sync::Arc::new(Shelves));
         assert_eq!(
             store.library_albums().await?,
             [
@@ -1660,18 +1635,21 @@ mod tests {
                 tags: Vec::new(),
             })
         };
-        let blue = super::apart(&c, vec![weezer(Some("blue-group"))])?;
+        let blue = super::split_editions(&c, vec![weezer(Some("blue-group"))])?;
         super::merge_put(&c, "discovery_albums", blue.clone(), |a| &a.id.0, super::merge_album)?;
         assert_eq!(
             blue[0].id,
             AlbumId::of("Weezer", "Weezer"),
             "the first keeps the title's id"
         );
-        let green = super::apart(&c, vec![weezer(Some("green-group"))])?;
+        let green = super::split_editions(&c, vec![weezer(Some("green-group"))])?;
         assert_eq!(green[0].id, AlbumId::own("Weezer", "Weezer", "rg:green-group"));
-        assert_eq!(super::apart(&c, vec![weezer(Some("blue-group"))])?[0].id, blue[0].id);
         assert_eq!(
-            super::apart(&c, vec![weezer(None)])?[0].id,
+            super::split_editions(&c, vec![weezer(Some("blue-group"))])?[0].id,
+            blue[0].id
+        );
+        assert_eq!(
+            super::split_editions(&c, vec![weezer(None)])?[0].id,
             blue[0].id,
             "no release group: the one known"
         );
@@ -1681,7 +1659,7 @@ mod tests {
     /// The approved discography plan: distinct editions stay separate. An album and its title
     /// single are two release groups of one title, and one batch must not make them one row.
     #[test]
-    fn an_album_and_its_title_single_in_one_batch_get_two_ids() {
+    fn an_album_and_its_title_single_get_two_ids_and_the_saved_one_keeps_the_title_id() -> Result<()> {
         use lull_core::ids::AlbumId;
         let release = |group: &str, kind: &str, date: &str| {
             super::album(crate::sources::Release {
@@ -1694,14 +1672,31 @@ mod tests {
                 tags: Vec::new(),
             })
         };
-        let split = super::split_editions(vec![
-            release("single-group", "single", "2001-04-02"),
-            release("album-group", "album", "2001-04-23"),
-            release("single-group", "single", "2001-04-02"),
-        ]);
+        let c = discovery_db()?;
+        let split = super::split_editions(
+            &c,
+            vec![
+                release("single-group", "single", "2001-04-02"),
+                release("album-group", "album", "2001-04-23"),
+                release("single-group", "single", "2001-04-02"),
+            ],
+        )?;
         assert_eq!(split[0].id, AlbumId::of("Autechre", "Confield"));
         assert_eq!(split[1].id, AlbumId::own("Autechre", "Confield", "rg:album-group"));
         assert_eq!(split[2].id, split[0].id, "one group seen twice is one album");
+        // The album already saved under the title's id keeps it when a newer single comes first.
+        let album = release("album-group", "album", "2001-04-23");
+        super::merge_put(
+            &c,
+            "discovery_albums",
+            vec![album.clone()],
+            |a| &a.id.0,
+            super::merge_album,
+        )?;
+        let again = super::split_editions(&c, vec![release("single-group", "single", "2001-04-02"), album.clone()])?;
+        assert_eq!(again[0].id, AlbumId::own("Autechre", "Confield", "rg:single-group"));
+        assert_eq!(again[1].id, album.id);
+        Ok(())
     }
 
     fn song(title: &str, no: u32) -> crate::sources::Song {
@@ -1754,7 +1749,7 @@ mod tests {
         })
         .await?;
         db.migrate(&crate::MIGRATIONS)?;
-        let store = Store::new(db, std::sync::Arc::new(Shelves), false);
+        let store = Store::new(db, std::sync::Arc::new(Shelves));
         let second = IdRow {
             source: Source::Deezer,
             id: "8000002".into(),
@@ -1776,7 +1771,7 @@ mod tests {
         let db = lull_core::db::Db::memory()?;
         db.migrate(&lull_core::catalog::MIGRATIONS)?;
         db.migrate(&crate::MIGRATIONS)?;
-        let store = Store::new(db, std::sync::Arc::new(Shelves), false);
+        let store = Store::new(db, std::sync::Arc::new(Shelves));
         let release = || crate::sources::Release {
             mbid: None,
             title: "Second Light".into(),

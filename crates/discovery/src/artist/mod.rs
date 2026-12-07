@@ -499,7 +499,7 @@ pub async fn releases(
     Path(id): Path<String>,
     Query(wanted): Query<Wanted>,
 ) -> Result<Json<Releases>> {
-    let id = ArtistId(id);
+    let id = ArtistId(checked(id, ArtistId::PREFIX)?);
     let wanted: Vec<&str> = wanted.ids.split(',').filter(|s| !s.is_empty()).collect();
     if wanted.len() > WINDOW {
         return Err(Error::BadRequest(format!(
@@ -528,7 +528,8 @@ fn scan_releases(svc: &Arc<Service>, info: &ArtistInfo, id: &ArtistId) {
     let (svc, info, id) = (svc.clone(), info.clone(), id.clone());
     svc.ctx.clone().spawn(async move {
         let _claim = claim;
-        let _ = bounded(async {
+        let began = std::time::Instant::now();
+        let ended = bounded(async {
             for browse in [Browse::Groups, Browse::Credits] {
                 loop {
                     let step = svc.mb.scan_step(&info, browse).await?;
@@ -545,6 +546,11 @@ fn scan_releases(svc: &Arc<Service>, info: &ArtistInfo, id: &ArtistId) {
             Ok(())
         })
         .await;
+        // A scan the bound cut off is unfinished with no page told: the page that re-reads takes
+        // the claim and goes on. One that failed at once is not announced, or it would retry in a loop.
+        if ended.is_err() && began.elapsed() >= crate::pages::LATE_LIMIT {
+            svc.ctx.bus.publish("artist.updated", ArtistUpdated { artist_id: id });
+        }
     });
 }
 

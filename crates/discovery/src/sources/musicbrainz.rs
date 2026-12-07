@@ -129,11 +129,11 @@ impl GroupPage {
     }
 }
 
-/// An official release the artist has a track on, with the release group it belongs to.
+/// A release group the artist has a track on. One row per group, however many official
+/// editions of it carry the credit, so a scan's size follows the artist's releases.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Appearance {
     pub release: Release,
-    pub release_mbid: String,
 }
 
 #[derive(Deserialize)]
@@ -169,10 +169,7 @@ impl AppearancePage {
             if release.artist.is_empty() {
                 return Err(Error::upstream(SERVICE, "track credit has no release artist"));
             }
-            items.push(Appearance {
-                release,
-                release_mbid: row.id,
-            });
+            items.push(Appearance { release });
         }
         Ok(Page {
             offset: self.offset,
@@ -191,7 +188,7 @@ impl Identified for Release {
 
 impl Identified for Appearance {
     fn identity(&self) -> Option<&str> {
-        Some(&self.release_mbid)
+        self.release.mbid.as_deref()
     }
 }
 
@@ -209,7 +206,7 @@ fn groups_key(mbid: &str) -> String {
 }
 
 fn credits_key(mbid: &str) -> String {
-    format!("mb:appearances-v1:{mbid}")
+    format!("mb:appearances-v2:{mbid}")
 }
 
 /// What `artist_links` knows of an artist.
@@ -1042,7 +1039,7 @@ mod tests {
     }
 
     #[test]
-    fn track_credit_checkpoint_keeps_distinct_official_editions_and_resumes_short_pages() -> Outcome {
+    fn track_credit_checkpoint_keeps_one_row_per_release_group_and_resumes_short_pages() -> Outcome {
         let first: AppearancePage = serde_json::from_str(include_str!("fixtures/musicbrainz-autechre-credits-0.json"))?;
         let second: AppearancePage =
             serde_json::from_str(include_str!("fixtures/musicbrainz-autechre-credits-2.json"))?;
@@ -1051,14 +1048,12 @@ mod tests {
         assert_eq!(checkpoint.next_offset(), 2);
         let result = checkpoint.scan();
         assert!(!result.complete);
-        assert_eq!(result.rows.len(), 2);
+        assert_eq!(result.rows.len(), 1, "two official editions of one group are one row");
         assert_eq!(result.rows[0].release.title, "Artificial Intelligence");
-        assert_eq!(result.rows[0].release.mbid, result.rows[1].release.mbid);
-        assert_ne!(result.rows[0].release_mbid, result.rows[1].release_mbid);
         let mut resumed: Checkpoint<Appearance> = serde_json::from_str(&serde_json::to_string(&checkpoint)?)?;
         resumed.accept(second.into_page()?)?;
         assert_eq!(resumed.next_offset(), 4);
-        assert_eq!(resumed.scan().rows.len(), 4);
+        assert_eq!(resumed.scan().rows.len(), 2, "four editions of two release groups");
         Ok(())
     }
 
