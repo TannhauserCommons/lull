@@ -6131,6 +6131,60 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn an_edit_with_no_reported_length_plays_only_as_the_edit() -> Result<()> {
+            // A peer's "Song (Edit)" that reports no length shares the song's id (a
+            // search folded it in) and, with nothing to tell the lengths apart, played as the plain
+            // song. Automatic playback of the song never asks for it; the catalog track that names
+            // the edit still plays it.
+            let peer = Peer {
+                per_tick: 32_768,
+                overwrite: false,
+                reported: None,
+                settles: Duration::ZERO,
+            };
+            let files = HashMap::from([
+                (REMOTE.to_owned(), vec![5u8; 300_000]),
+                (EDIT.to_owned(), vec![7u8; 200_000]),
+            ]);
+            let fake = Fake::start(files, peer)
+                .await
+                .map_err(|e| Error::internal(e.to_string()))?;
+            let hub = fetcher(&fake, Rules::default()).await?;
+            let song_copy = shared("song-peer", REMOTE, 300_000, "mp3", Some(320), false);
+            let mut edit_copy = shared("edit-peer", EDIT, 200_000, "mp3", Some(320), false);
+            edit_copy.length = None;
+            let mut lossless_edit = edit_copy.clone();
+            lossless_edit.facts.lossless = true;
+            lossless_edit.facts.format = "FLAC".into();
+            hub.sources.add(HashMap::from([(
+                track().id,
+                vec![song_copy.clone(), lossless_edit.clone()],
+            )]));
+            hub.sources.add(HashMap::from([(edit().id, vec![edit_copy.clone()])]));
+
+            let f = hub.play(track(), None).await?;
+            let (chunk, _) = first_bytes(&f).await?;
+            assert!(
+                chunk.iter().all(|b| *b == 5),
+                "the plain song plays the song's own file"
+            );
+            assert!(
+                fake.starts_of("edit-peer").is_empty(),
+                "the edit's file is never requested for the plain song"
+            );
+
+            let pick = hub
+                .picked(&edit(), &edit_copy.source_ref())
+                .await?
+                .ok_or_else(|| Error::internal("the named edit lost its own file"))?;
+            let f = hub.play(edit(), Some(pick)).await?;
+            let (chunk, _) = first_bytes(&f).await?;
+            assert!(chunk.iter().all(|b| *b == 7), "the edit's own bytes play for the edit");
+            assert_eq!(fake.starts_of("edit-peer").len(), 1, "one transfer, of the edit's file");
+            Ok(())
+        }
+
+        #[tokio::test]
         async fn a_pick_kept_past_its_search_plays_its_finished_copy() -> Result<()> {
             // Live (2026-11-12): a copy of TLC's "No Scrubs" picked the day before, all of it in
             // the cache, was refused ("not a known source for this song"): the search that found

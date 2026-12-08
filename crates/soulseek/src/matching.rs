@@ -4,7 +4,7 @@
 //! (ADR-0008, docs/context/soulseek.md#matching).
 
 use lull_core::catalog::LENGTH_SLACK_S;
-use lull_core::ids::{loose_artist, loose_title};
+use lull_core::ids::{loose_artist, loose_title, normalize};
 use lull_core::model::Track;
 use lull_core::versions;
 
@@ -140,7 +140,9 @@ impl Wanted {
 
     /// `matches`, for a file its path names as `artist` and `title`.
     pub fn matches_named(&self, artist: &str, title: &str, length: Option<u32>, path: &str) -> bool {
-        self.matches_exact(artist, title, path) && self.length_matches(length)
+        self.matches_exact(artist, title, path)
+            && self.length_matches(length)
+            && !self.unconfirmed_edit(title, length, path)
     }
 
     /// A file a search listed for this very recording (held under its id): the id already vouches
@@ -148,7 +150,22 @@ impl Wanted {
     /// read as no other version of the song: a file shares the id through a folder tag the path
     /// reader drops, or through a search's matches, so a live or remixed file can hold it.
     pub fn matches_listed(&self, title: &str, length: Option<u32>, path: &str) -> bool {
-        !self.length_disagrees(length) && !self.another_version(title, path)
+        !self.length_disagrees(length)
+            && !self.another_version(title, path)
+            && !self.unconfirmed_edit(title, length, path)
+    }
+
+    /// A file that names itself an edit ("Song (Radio Edit).mp3") and reports no length: nothing
+    /// tells it from the plain song but its name, and the name says it is not. The catalog track
+    /// that names the edit (its words have "edit") is the one that plays it, and a length that
+    /// agrees is the proof the name alone lacks.
+    fn unconfirmed_edit(&self, title: &str, length: Option<u32>, path: &str) -> bool {
+        if length.is_some_and(|value| value > 0) || self.words.iter().any(|word| word == "edit") {
+            return false;
+        }
+        let file_name = path.rsplit(['\\', '/']).next().unwrap_or(path);
+        let says_edit = |text: &str| normalize(text).split(' ').any(|word| word == "edit");
+        says_edit(title) || says_edit(without_extension(file_name))
     }
 
     /// Whether a reported length is known on both sides and apart: another edit.
