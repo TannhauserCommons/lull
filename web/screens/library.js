@@ -898,7 +898,7 @@
         ${ruleWith('artists you follow', 'lib-fa-h', artists.length ? html`<span class="lib-count">${artists.length}</span>` : '')}
         ${artists.length ? html`<ul class="lib-flist">${artists.map(function (ar) {
           return html`<li class="lib-frow">${ui.cover(ar, 48, { round: true })}
-            <div class="lib-frow__main"><a class="lib-frow__name" href="#/artist/${ar.id}">${ar.name}</a><span class="lib-frow__meta">${unsure.indexOf(ar.id) >= 0 ? 'Which one? Several artists are called ' + ar.name : ar.tags.join(', ')}</span></div>
+            <div class="lib-frow__main">${ui.metadataLink('artist', ar.id, ar.name, { cls: 'lib-frow__name' })}<span class="lib-frow__meta">${unsure.indexOf(ar.id) >= 0 ? 'Which one? Several artists are called ' + ar.name : ar.tags.join(', ')}</span></div>
             ${ui.iconButton('radio', 'Start ' + ar.name + ' radio', { 'data-act': 'start-radio', 'data-kind': 'artist', 'data-id': ar.id, cls: 'btn-icon--bare' })}
             ${followButton(ar.id)}</li>`;
         })}</ul>` : ui.emptyState({ art: 'moon', title: 'No artists followed', text: 'Follow an artist and their new releases appear on Home first.', action: { label: 'Browse artists', href: '#/library/artists' } })}
@@ -1977,7 +1977,7 @@
     } else {
       acts = html`<button class="btn btn--sm btn--quiet" type="button" data-rev-choose="none" data-pos="${s.pos}">Undo</button>`;
     }
-    var found = t && s.status !== 'unmatched' ? html`<small>${LINK_STATUS[s.status]}: ${t.artist}, ${t.title}${t.album ? ' (' + t.album + ')' : ''}</small>` : html`<small>${LINK_STATUS[s.status]}</small>`;
+    var found = t && s.status !== 'unmatched' ? html`<small>${LINK_STATUS[s.status]}: ${ui.metadataLink('artist', t.artistId, t.artist, { close: true })}, ${t.title}${t.album ? html` (${ui.metadataLink('album', t.albumId, t.album, { close: true })})` : ''}</small>` : html`<small>${LINK_STATUS[s.status]}</small>`;
     /* the row being matched by hand is always drawn: its search box and results are in it */
     return ui.row(html`<li class="lib-imp__row lib-linkrev__row" data-status="${s.status}"`, function () {
       return html`
@@ -2062,9 +2062,10 @@
       { label: 'Add to playlist', icon: 'playlists', run: function () {
         App.albumTracks(id).then(function (list) { openPicker(list, a.title); }, function (err) { App.toast('Couldn\'t read ' + a.title + ': ' + err.message, { kind: 'error' }); });
       } },
-      { label: 'Go to artist', icon: 'peer', run: function () { App.go('/artist/' + a.artistId); } },
       App.coverItem('album', a.id)
     ];
+    var artist = App.destination({ kind: 'artist', id: a.artistId });
+    if (artist) items.splice(items.length - 1, 0, { label: 'Go to artist', icon: 'peer', run: function () { App.go(artist.path); } });
     if (a.trackIds[0]) items.push({ label: 'Show sources for track 1', icon: 'soulseek', run: function () { App.hooks.sourcePicker(a.trackIds[0]); } });
     if (App.flag('namesakes')) items.push({ label: 'Not by ' + a.artist + '?', icon: 'peer', run: function () { needNamesakes().then(function () { App.namesakes.album(a); }); } });
     items.push('sep', { label: 'Copy link', icon: 'link', run: function () { App.copyShareLink('album', a.id); } });

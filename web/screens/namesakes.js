@@ -54,7 +54,7 @@
         ${rule('who they are', 'ns-list-h')}
         <ul class="lib-flist">${artists.map(function (ar) {
           return html`<li class="lib-frow">${ui.cover(ar, 48, { round: true })}
-            <div class="lib-frow__main"><a class="lib-frow__name" href="#/artist/${ar.id}">${ar.name}</a><span class="lib-frow__meta">${line(d, ar.id)}</span></div>
+            <div class="lib-frow__main">${ui.metadataLink('artist', ar.id, ar.name, { cls: 'lib-frow__name' })}<span class="lib-frow__meta">${line(d, ar.id)}</span></div>
             ${ui.iconButton('radio', 'Start radio of this ' + ar.name, { 'data-act': 'start-radio', 'data-kind': 'artist', 'data-id': ar.id, cls: 'btn-icon--bare' })}</li>`;
         })}</ul>
       </section>

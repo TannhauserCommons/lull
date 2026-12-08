@@ -709,7 +709,7 @@
         <div class="sys-row__ctl">${tagIds.length ? html`<div class="cluster sys-chips">${tagIds.map(function (id) { return followChip(id, M.tag(id).name); })}</div>` : html`<p class="sys-row__help">No tags followed yet.</p>`}</div></div>
       <div class="sys-row sys-row--stack"><div class="sys-row__text"><span class="sys-row__label">Artists</span><span class="sys-row__help">${artistIds.length} followed. New releases from them show first on Home.</span></div>
         <div class="sys-row__ctl"><ul class="sys-follows">${arts.map(function (a) {
-          return html`<li>${ui.cover(a, 36, { round: true })}<a href="#/artist/${a.id}">${a.name}</a><button class="btn btn--sm" data-act="sys-follow" data-id="${a.id}" aria-pressed="true">Following</button></li>`;
+          return html`<li>${ui.cover(a, 36, { round: true })}${ui.metadataLink('artist', a.id, a.name)}<button class="btn btn--sm" data-act="sys-follow" data-id="${a.id}" aria-pressed="true">Following</button></li>`;
         })}</ul><a class="btn btn--quiet btn--sm" href="#/following">See everything you follow</a></div></div>`;
   }
   App.action('sys-follow', function (el) { App.toggleFollow(el.getAttribute('data-id')); });
@@ -1099,8 +1099,8 @@
     var songs = k.tracks.filter(function (t) { return hit(t.title + ' ' + t.artist); }).slice(0, 4).map(function (t) {
       return { label: t.title, sub: t.artist, cover: t, run: function () { P.playTrack(t.id); App.toast('Playing ' + t.title, { confirms: true, group: 'play', icon: 'play' }); } };
     });
-    var albums = k.albums.filter(function (a) { return hit(a.title + ' ' + a.artist); }).slice(0, 3).map(function (a) { return { label: a.title, sub: 'Album by ' + a.artist, cover: a, run: go('/album/' + a.id) }; });
-    var artists = k.artists.filter(function (a) { return hit(a.name); }).slice(0, 3).map(function (a) { return { label: a.name, sub: 'Artist', cover: a, round: true, run: go('/artist/' + a.id) }; });
+    var albums = k.albums.filter(function (a) { return hit(a.title + ' ' + a.artist); }).slice(0, 3).map(function (a) { return { label: a.title, sub: 'Album by ' + a.artist, cover: a, run: go(App.destination({ kind: 'album', id: a.id }).path) }; });
+    var artists = k.artists.filter(function (a) { return hit(a.name); }).slice(0, 3).map(function (a) { return { label: a.name, sub: 'Artist', cover: a, round: true, run: go(App.destination({ kind: 'artist', id: a.id }).path) }; });
     var playlists = k.playlists.filter(function (p) { return hit(p.name); }).slice(0, 3).map(function (p) { return { label: p.name, sub: 'Playlist', icon: 'playlists', run: go('/playlist/' + p.id) }; });
     var tags = k.tags.filter(function (t) { return hit(t.name); }).slice(0, 3).map(function (t) { return { label: t.name, sub: 'Tag', icon: 'tag', run: go('/tag/' + encodeURIComponent(t.id)) }; });
     if (cmds.length) groups.push({ label: 'commands', items: cmds });

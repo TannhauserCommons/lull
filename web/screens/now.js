@@ -124,7 +124,7 @@
     if (!t) return html`<p class="now-dev__note">nothing to save</p>`;
     var s = App.saves.get(t.id);
     if (s) return html`<div class="now-dev__pipe">${ui.pipeline(s.step, s.status, s.error)}</div>`;
-    if (App.isSaved(t.id)) return html`<p class="now-dev__note">${icon('saved')}in your library</p>${screenBtn('show album', 'go-album', t.id)}`;
+    if (App.isSaved(t.id)) return html`<p class="now-dev__note">${icon('saved')}in your library</p>${App.destination({ kind: 'album', id: t.albumId }) ? screenBtn('show album', 'go-album', t.id) : ''}`;
     return html`<p class="now-dev__note">not saved yet</p>${screenBtn('save', 'save', t.id)}`;
   }
   function factsLine() { var t = cur(); return t ? String(ui.sourceBadge(t)) + String(nowFacts(t)) + (ps.belowMinimum ? String(ui.belowBadge()) : '') : ''; }
@@ -848,10 +848,10 @@
     }
   }
   function saveParts(j, st) {
-    var acts;
+    var acts, t = M.track(j.trackId);
     if (st === 'failed') acts = html`${App.discover ? actBtn('info', 'What went wrong', 'now-job-fix', j) : ''}${actBtn('refresh', 'Retry save', 'now-job-retry', j)}${actBtn('close', 'Remove this save', 'now-job-cancel', j)}`;
     else if (j.status === 'waiting') acts = actBtn('close', 'Stop waiting', 'now-job-cancel', j);
-    else if (st === 'done') acts = actBtn('library', 'Show album', 'go-album', j, 'data-id="' + App.esc(j.trackId) + '"');
+    else if (st === 'done' && t && App.destination({ kind: 'album', id: t.albumId })) acts = actBtn('library', 'Show album', 'go-album', j, 'data-id="' + App.esc(j.trackId) + '"');
     return { meta: j.belowMinimum ? ui.belowBadge() : '', extra: ui.pipeline(j.step || 1, j.status, j.error), acts: acts || '' };
   }
   function otherParts(j, st) {

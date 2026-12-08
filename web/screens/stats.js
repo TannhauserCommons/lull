@@ -91,13 +91,13 @@
           <ol class="sys-bars">${artists.map(function (x, i) {
             var a = M.artist(x[0]);
             return html`<li class="sys-bars__row"><span class="sys-bars__n num">${i + 1}</span>${ui.cover(a, 40, { round: true })}
-              <span class="sys-bars__main"><a class="sys-bars__name" href="#/artist/${a.id}">${a.name}</a>${bar(x[1], maxA)}</span><span class="sys-bars__val num">${num(x[1])}<span class="fg-2"> plays</span></span></li>`;
+              <span class="sys-bars__main">${ui.metadataLink('artist', a.id, a.name, { cls: 'sys-bars__name' })}${bar(x[1], maxA)}</span><span class="sys-bars__val num">${num(x[1])}<span class="fg-2"> plays</span></span></li>`;
           })}</ol></section>
         <section class="card sys-card" aria-labelledby="sys-h-tracks">${ui.labelRule('top songs', { id: 'sys-h-tracks', action: tracks.length ? { label: 'Play all', act: 'sys-play-top' } : null })}
           <ol class="sys-bars" data-ids="${tracks.map(function (x) { return x[0]; }).join(',')}">${tracks.map(function (x, i) {
             var t = M.track(x[0]);
             return html`<li class="sys-bars__row"><span class="sys-bars__n num">${i + 1}</span>${ui.cover(t, 40)}
-              <span class="sys-bars__main"><button class="sys-bars__name" data-act="play-track" data-id="${t.id}" aria-label="Play ${t.title} by ${t.artist}">${t.title}</button><span class="sys-bars__by"><a href="#/artist/${t.artistId}">${t.artist}</a></span>${bar(x[1], maxT)}</span><span class="sys-bars__val num">${num(x[1])}<span class="fg-2"> plays</span></span></li>`;
+              <span class="sys-bars__main"><button class="sys-bars__name" data-act="play-track" data-id="${t.id}" aria-label="Play ${t.title} by ${t.artist}">${t.title}</button><span class="sys-bars__by">${ui.metadataLink('artist', t.artistId, t.artist)}</span>${bar(x[1], maxT)}</span><span class="sys-bars__val num">${num(x[1])}<span class="fg-2"> plays</span></span></li>`;
           })}</ol></section>
         <section class="card sys-card sys-span" aria-labelledby="sys-h-clock">${ui.labelRule('listening clock', { id: 'sys-h-clock' })}
           <p class="sys-card__lede">When you listen, by hour of the day. Darker squares mean more plays.</p>
@@ -139,8 +139,9 @@
     function col(title, list, kind) {
       return html`<div class="sys-taste__col">${ui.labelRule(title, { level: 'h3', sm: true })}<ol class="sys-bars sys-bars--taste">${list.map(function (x) {
         var name = kind === 'artist' ? M.artist(x[0]).name : x[0], w = Math.round(x[1] * 100);
-        var href = kind === 'artist' ? '#/artist/' + x[0] : '#/tag/' + encodeURIComponent(x[0]);
-        return html`<li class="sys-bars__row"><span class="sys-bars__main"><a class="sys-bars__name" href="${href}">${name}</a>${bar(x[1], 1)}</span>
+        var destination = kind === 'artist' ? ui.metadataLink('artist', x[0], name, { cls: 'sys-bars__name' })
+          : html`<a class="sys-bars__name" href="#/tag/${encodeURIComponent(x[0])}">${name}</a>`;
+        return html`<li class="sys-bars__row"><span class="sys-bars__main">${destination}${bar(x[1], 1)}</span>
           <span class="sys-bars__val num">${w}<span class="vh"> out of 100</span></span>
           <button class="btn-icon btn-icon--bare btn-icon--sm" data-act="sys-taste-why" data-kind="${kind}" data-id="${x[0]}" data-weight="${w}" aria-haspopup="dialog" aria-label="Why ${name} weighs ${w}" data-tip="Why this weight">${icon('info', null, 'ic-16')}</button></li>`;
       })}</ol></div>`;
@@ -190,7 +191,7 @@
       text = (tagShare ? tagShare + '% of your plays ' + per[2] + ' are tagged ' + id + '. ' : '') + (App.isFollowed(id) ? 'You follow the tag. ' : '') + 'Home adds fresh releases and picks from this tag.';
     }
     App.popover(el, html`<div class="popover__head">${name}: ${w}</div><div class="popover__body"><p>${text}</p><p class="t-micro fg-2" style="margin-top:6px">via your listening history</p></div>
-      <div class="popover__actions"><button class="btn btn--sm" data-act="sys-taste-less" data-id="${id}" data-name="${name}">${icon('minus')}Less of this</button><a class="btn btn--sm" href="${kind === 'artist' ? '#/artist/' + id : '#/tag/' + encodeURIComponent(id)}">Open ${kind}</a></div>`, { label: 'Why ' + name + ' has this weight' });
+      <div class="popover__actions"><button class="btn btn--sm" data-act="sys-taste-less" data-id="${id}" data-name="${name}">${icon('minus')}Less of this</button>${kind === 'artist' ? ui.metadataLink('artist', id, 'Open artist', { cls: 'btn btn--sm' }) : html`<a class="btn btn--sm" href="#/tag/${encodeURIComponent(id)}">Open tag</a>`}</div>`, { label: 'Why ' + name + ' has this weight' });
   });
   /* "less of this" is the same feedback Home sends; the new weight comes back with the taste read */
   App.action('sys-taste-less', function (el) {
