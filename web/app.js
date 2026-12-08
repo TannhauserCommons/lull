@@ -702,7 +702,7 @@
     setTimeout(function () { row.classList.remove('is-revealed'); }, 1800);
   }
 
-  var lastPath = null;
+  var lastPath = null, visit = new AbortController();
   function renderRoute(isRefresh) {
     var loc = parseHash(), route = null, params = {};
     var entry = isRefresh ? shownEntry : entryId(), arrived = !isRefresh && entry !== shownEntry;
@@ -727,9 +727,13 @@
 
     cleanups.forEach(function (fn) { try { fn(); } catch (e) { console.error(e); } }); cleanups = [];
     var view = $('#view'), same = isRefresh && lastPath === loc.path;
+    /* ctx.signal: the visit, from arriving on this page until it is left (a refresh of the page showing keeps it). Work a
+       page starts that ends later (an answer it waits for, a read that follows) checks it, so a page the listener has left
+       never moves them, plays or queues anything */
+    if (!same) { visit.abort(); visit = new AbortController(); }
     /* ctx.refresh: this render updates the page already showing (mount runs again on the same elements, so one-off
        effects check it); ctx.on(target, type, fn, opts) listens until the next render */
-    var ctx = { params: params, query: loc.query, el: view, route: route, refresh: same,
+    var ctx = { params: params, query: loc.query, el: view, route: route, refresh: same, signal: visit.signal,
       onCleanup: function (fn) { cleanups.push(fn); },
       on: function (target, type, fn, opts) {
         target.addEventListener(type, fn, opts);

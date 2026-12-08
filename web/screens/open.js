@@ -15,11 +15,12 @@
   var html = App.html, ui = App.ui, M = App.data, P = App.player;
 
   var PLAYLIST_LINK = /[?&]list=|\/playlist\/|\/sets\/|open\.spotify\.com\/album\//;
-  function openLink(link, how) {
+  /* visit: the router's ctx.signal, which Back (or any other way off this page) ends */
+  function openLink(link, how, visit) {
     if (PLAYLIST_LINK.test(link) && link.indexOf('#lull?') < 0) { App.go('/outside/' + encodeURIComponent(link), { replace: true }); return; }
-    M.api('/api/open?link=' + encodeURIComponent(link)).then(function (r) {
+    during(visit, M.api('/api/open?link=' + encodeURIComponent(link))).then(function (r) {
       M.absorb(r.entities);
-      if (how === 'queue' && r.kind !== 'artist') return enqueueOpened(r);
+      if (how === 'queue' && r.kind !== 'artist') return enqueueOpened(r, visit);
       if (r.kind === 'artist') return App.go('/artist/' + r.id, { replace: true });
       if (r.kind === 'album') return App.go('/album/' + r.id, { replace: true });
       var t = M.track(r.id);
@@ -29,14 +30,21 @@
       if (asked) P.playTrack(t.id, [t.id]);
       else App.toast(t.title + ', ' + t.artist, { icon: 'link', action: 'Play', onAction: function () { P.playTrack(t.id, [t.id]); } });
     }).catch(function (err) {
+      if (err === visit.reason) return;   // the listener left: a late answer says nothing
       App.go('/search', { replace: true });
       App.toast('Couldn\'t open that link: ' + err.message, { kind: 'error', icon: 'link' });
     });
   }
 
-  function enqueueOpened(r) {
+  /* a read's answer or failure while the visit lasts; once it has ended, the visit's own AbortError instead, so a read
+     that answers after the listener left opens, plays and adds nothing */
+  function during(visit, read) {
+    return read.then(function (x) { visit.throwIfAborted(); return x; }, function (err) { visit.throwIfAborted(); throw err; });
+  }
+
+  function enqueueOpened(r, visit) {
     var ids = r.kind === 'album' ? App.albumTracks(r.id) : Promise.resolve([r.id]);
-    return ids.then(function (list) {
+    return during(visit, ids).then(function (list) {
       leaveOpen();
       if (!list.length) return App.toast('That album has no songs to add yet', { icon: 'info' });
       var there = !P.state.playing && playingElsewhere();
@@ -67,9 +75,10 @@
     return html`<div class="view__inner"><section class="card disc-card" aria-busy="true">${ui.labelRule('opening the link')}${ui.skeleton('row', 3)}</section></div>`;
   }
   function mountOpen(ctx) {
+    if (ctx.refresh) return;   // the same visit: its link is already opening
     var link = (ctx.query.link || '').trim();
     openedFirst = App.current.first;
-    if (link) openLink(link, ctx.query.do); else App.go('/search', { replace: true });
+    if (link) openLink(link, ctx.query.do, ctx.signal); else App.go('/search', { replace: true });
   }
   App.route('/open', { under: true, render: renderOpen, mount: mountOpen, nav: 'search', title: 'Opening a link' });
 })();
