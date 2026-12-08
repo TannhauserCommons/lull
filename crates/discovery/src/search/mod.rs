@@ -18,6 +18,7 @@
 pub mod catalog;
 #[cfg(test)]
 mod eval;
+pub mod groups;
 mod matching;
 pub mod merge;
 pub mod personal;

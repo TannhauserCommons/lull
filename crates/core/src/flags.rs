@@ -52,12 +52,20 @@ pub const SECRETS: Flag = Flag {
     area: "hub",
 };
 
+/// Search shows one row per song, with its versions and pooled sources (discovery.md#song-groups).
+pub const SONG_GROUPS: Flag = Flag {
+    name: "song-groups",
+    about: "Search shows one row per song, with Versions, pooled Sources and a Play that picks the best copy",
+    owner: "discovery",
+    area: "search",
+};
+
 /// Switches whose work is finished: their names are still accepted in `LULL_FLAGS` and turn
 /// nothing on, so a hub that had one on keeps starting after the release that removes it.
 const FINISHED: &[&str] = &["personal-search"];
 
 /// Every switch there is. Empty while nothing is unfinished.
-pub const FLAGS: &[&Flag] = &[&HUB_SELF_UPDATE, &KEEP_RUNNING, &NAMESAKES, &SECRETS];
+pub const FLAGS: &[&Flag] = &[&HUB_SELF_UPDATE, &KEEP_RUNNING, &NAMESAKES, &SECRETS, &SONG_GROUPS];
 
 /// The switches that are on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

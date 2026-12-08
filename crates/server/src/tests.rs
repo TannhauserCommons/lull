@@ -914,6 +914,29 @@ async fn the_namesakes_tables_exist_only_with_their_switch_on() -> Result<(), Bo
     Ok(())
 }
 
+/// Song groups (ADR-0096): the grouping endpoint exists only with the switch on, and leaves out
+/// ids the catalog doesn't hold.
+#[tokio::test]
+async fn song_groups_answer_only_with_the_switch_on() -> Result<(), BoxError> {
+    async fn ask(hub: &Arc<Hub>) -> Result<(StatusCode, serde_json::Value), BoxError> {
+        let claim = json!({ "code": SETUP_CODE, "name": "Laptop" });
+        let (_, cookie, _) = call(hub, send("POST", "/api/setup/claim", Auth::None, claim)?).await?;
+        let laptop = cookie_token(cookie);
+        let body = json!({ "trackIds": ["t-0123456789abcdef"] });
+        let (status, _, answer) = call(hub, send("POST", "/api/search/groups", Auth::Cookie(&laptop), body)?).await?;
+        Ok((status, answer))
+    }
+    let (off, _) = test_hub().await?;
+    assert_eq!(ask(&off).await?.0, StatusCode::NOT_FOUND, "off: no such endpoint");
+    off.stop().await;
+
+    let (on, _) = test_hub_with(&[("LULL_FLAGS", "song-groups")]).await?;
+    let (status, answer) = ask(&on).await?;
+    assert_eq!((status, answer), (StatusCode::OK, json!({ "groups": [] })));
+    on.stop().await;
+    Ok(())
+}
+
 /// ADR-0035 end to end: the name's page and the listener's word answer only with the switch on;
 /// "This is another Nirvana" makes a second artist of the name, and the name's id then opens the
 /// name's page.

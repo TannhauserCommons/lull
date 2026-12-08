@@ -134,6 +134,8 @@ export default defineConfig({
     { name: 'import-metadata', testMatch: 'import-metadata.spec.mjs', use: { viewport: { width: 1440, height: 900 } } },
     // ADR-0035's name page and the listener's word, with the namesakes switch on (its own fixture hub).
     { name: 'namesakes', testMatch: 'namesakes.spec.mjs', use: { viewport: { width: 1440, height: 900 } } },
+    // ADR-0037's song groups, with the song-groups switch on (its own fixture hub).
+    { name: 'song-groups', testMatch: 'song-groups.spec.mjs', use: { viewport: { width: 1440, height: 900 } } },
     // Theme Studio and import: a loop with no rate named, its rate added, the loop paced
     { name: 'theme-loops', testMatch: 'theme-loops.spec.mjs', use: { viewport: { width: 1440, height: 900 } } },
     // a theme's card shows a picture lull drew of it (ADR-0080), in Chromium and in WebKit (the Linux app's engine)
