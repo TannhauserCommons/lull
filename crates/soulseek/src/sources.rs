@@ -147,6 +147,7 @@ pub struct Ranked {
     pub above_max: bool,
     /// In a format the streaming profile switched off (`policy::allowed`): listed last, never
     /// streamed unless the listener picks it. Always false in the saving order.
+    #[serde(skip)]
     pub left_out: bool,
     #[serde(skip)]
     pub source: Source,
