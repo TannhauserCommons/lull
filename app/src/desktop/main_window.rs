@@ -12,7 +12,7 @@ use crate::desktop::recovery;
 use crate::desktop::settings::HubChoice;
 use crate::desktop::state::{Desktop, lock};
 use crate::hub;
-use crate::pages::{self, Unreachable};
+use crate::pages::{self, Return, Unreachable};
 use crate::reconnect;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::ipc::CapabilityBuilder;
@@ -75,7 +75,9 @@ const CLASSIC_PERMISSIONS: &[&str] = &[
 pub fn launch(app: &AppHandle) {
     let settings = app.state::<Desktop>().settings();
     if settings.hub.is_none() {
-        return report(pages::welcome(&settings.appearance).and_then(|url| create(app, url).map(drop)));
+        return report(
+            pages::welcome(Return::Nowhere, &settings.appearance).and_then(|url| create(app, url).map(drop)),
+        );
     }
     report(open_chosen(app));
 }
@@ -95,7 +97,7 @@ fn resolve(app: &AppHandle) -> tauri::Result<()> {
     let desktop = app.state::<Desktop>();
     let settings = desktop.settings();
     match settings.hub {
-        None => navigate(app, pages::welcome(&settings.appearance)?),
+        None => navigate(app, pages::welcome(Return::Nowhere, &settings.appearance)?),
         Some(HubChoice::Local) => {
             let _starting = lock(&desktop.starting);
             if let Some(local) = desktop.local_hub() {
@@ -146,7 +148,7 @@ fn reached(app: &AppHandle, origin: &Url, token: &str, paired: bool) -> tauri::R
         return open_hub(app, origin, token);
     }
     let appearance = app.state::<Desktop>().settings().appearance;
-    navigate(app, pages::connect(Some(origin), true, &appearance)?)
+    navigate(app, pages::connect(Some(origin), true, Return::Nowhere, &appearance)?)
 }
 
 fn create(app: &AppHandle, url: Url) -> tauri::Result<WebviewWindow> {

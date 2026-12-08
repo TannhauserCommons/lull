@@ -86,6 +86,8 @@ The Tauri v2 project in `app/` (its own Cargo workspace; ADR-0006) shows the hub
 4. `main` shows once its page has loaded, unless **Start in the tray** is on and a tray exists, or **Keep lull running when closed** is on and lull started at login. It starts at `about:blank` when the cookie has to go in first; that page never shows.
 5. The app switches between its pages by changing the page's hash, so `desktop.js` re-renders on `hashchange`.
 
+**Changing the hub** (Settings › App's **Change server…**, the unreachable page's **Change hub**, the hub-error page's **Use another hub**) opens the welcome page with **Cancel**, and the connect page shows it between **Back** (the welcome page) and **Pair**. Cancel (`window_action {cancel}`) opens the chosen hub again as `main` would at launch: the stored hub and token change only once another hub is picked or paired. First run, and the connect page for a hub that unpaired this app, have no hub to go back to, so no Cancel (`pages::Return`, `cancel` in the page's hash).
+
 **Pairing** (connect page): the page lists hubs found by mDNS for 3 s (**Search again**), each with its most reachable IPv4 address (home LAN ranges first, Tailscale's 100.64/10 next, link-local last), or takes an address (`192.168.1.20:8484` means http, a dotted name like `hub.example.ts.net` means https). With a 6-character pair code from a paired device, `find_hub` checks the address, then `window_action {pair}` posts `/api/pair { code, name: "lull on <computer>", kind: app }` and keeps the token. Choosing a remote hub while this computer's hub runs restarts the app, because the hub can't stop under its open connections.
 
 **The device token** (ADR-0002): the app keeps one token for the hub it uses, in `settings.json` (written 0600 on Linux). Once that hub's `/health` lists the `secrets` switch (ADR-0091), the token moves into the system keyring (`token.rs`, entry `app.token` under the app's identifier) and `settings.json` keeps only `tokenInKeyring`; a keyring that refuses leaves it in the file, and one an older lull wrote there wins. At each launch it goes into the webview as the session cookie `lull_device` for the hub's host (HttpOnly, SameSite Lax, Secure on https). Rust sends it as `Authorization: Bearer`. Changing the hub forgets it.
@@ -166,7 +168,7 @@ The web UI never calls Tauri directly. It uses `window.LullDesktop` from `deskto
 
 | Command | Args | Who may call |
 |---|---|---|
-| `window_action` | `{ request: { action, … } }`, where `action` is one of `full`, `mini-close`, `mini`, `this-computer`, `connect`, `pair {url, code}`, `change-server`, `retry`, `close-choice {keep, remember}`, `media-keys`, `classic-done`, `restart` (Settings, after a change that takes a restart) | bundled page, hub origin |
+| `window_action` | `{ request: { action, … } }`, where `action` is one of `full`, `mini-close`, `mini`, `this-computer`, `connect`, `pair {url, code}`, `change-server`, `cancel`, `retry`, `close-choice {keep, remember}`, `media-keys`, `classic-done`, `restart` (Settings, after a change that takes a restart) | bundled page, hub origin |
 | `discover_hubs` | → `[{ name, url }]`, the hubs that answered mDNS within 3 s | bundled page |
 | `find_hub` | `{ url }` → `{ state: ok, url, health } \| { state: unreachable, error }`, or an error for an invalid address | bundled page |
 | `set_now_playing` | `{ now: { title, artist, playing, liked, saved, connected, id, album, position, duration } }` (the last four optional; seconds) | hub origin |

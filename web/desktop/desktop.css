@@ -95,6 +95,8 @@
 .dk-form .field__error[hidden] { display: none; }
 .dk-form .switch-row { min-height: 44px; }
 .dk-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-3); }
+/* a phone's connect page: its buttons share the row, and one that wraps takes the next row whole, not a corner of it */
+.dk-actions[data-dk-fill] > .btn { flex: 1 1 auto; }
 
 /* welcome: two big choices, then the status line once one is picked */
 .dk-choices { display: grid; gap: var(--sp-3); margin: var(--sp-5) 0 var(--sp-4); }
