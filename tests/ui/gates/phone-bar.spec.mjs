@@ -92,6 +92,19 @@ for (const design of designs) {
         await expect.poll(() => current(page)).toBe(queue[1]);
       });
 
+      /* the playing bar's link lines take room for a 24px target and its words sit lower (components.css, at no
+         specificity): a theme's own rule, or its own --mini-words-drop, replaces each */
+      test('a theme can take back the room the link lines of the bar take and the drop of its words', async ({ page }) => {
+        await playOnBar(page, design, width);
+        const read = () => page.evaluate(() => { const t = document.querySelector('#mini-title'), w = document.querySelector('#mini .mini__text'); return { title: t.getBoundingClientRect().height, drop: parseFloat(getComputedStyle(w).top) }; });
+        const own = await read();
+        expect(own.title, 'the title line is a 24px target').toBeGreaterThanOrEqual(24);
+        await page.addStyleTag({ content: ':root { --mini-words-drop: 0px; } .mini__title { padding-block: 0; }' });
+        const taken = await read();
+        expect(taken.drop, "a theme's own drop replaces lull's").toBe(0);
+        expect(taken.title, "a theme's own padding replaces lull's").toBeLessThan(own.title);
+      });
+
       test('the progress line seeks by touch, and a swipe still skips', async ({ page }) => {
         const queue = await playOnBar(page, design, width);
         const line = await page.evaluate(() => {
