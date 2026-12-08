@@ -724,6 +724,7 @@
   function syncGroups() {
     if (!groupsOn() || !S.cat) return;
     var mine = S.seq, ids = S.cat.tracks.concat(S.onlySoulseek);
+    M.get('/api/sources/presets');
     App.needScript('screens/song-groups.js', 'song groups').then(function () {
       App.songGroups.attach(groupDeps);
       return mine === S.seq ? App.songGroups.sync(ids) : false;
@@ -731,7 +732,7 @@
       function (err) { console.warn('Song groups could not load:', err.message); });
   }
   var groupDeps = {
-    paint: paint, watchSources: function (id, on) { return watchSources(id, on); },
+    paint: paint, quality: quality, streamable: streamable, watchSources: function (id, on) { return watchSources(id, on); },
     /* the copy search already found for a song: its best peer file, no lookup */
     copyOf: function (id) { var b = S.peerSongs[id] && S.peerSongs[id].best; return b && b.peer && b.path ? b : null; },
     /* a copy the listener picked from the pooled list plays as the picker's pick does */
@@ -744,6 +745,21 @@
     },
     srcRow: srcRow, youtubeRow: youtubeRow, srcTable: srcTable, failedNotes: failedNotes
   };
+  /* The device's streaming profile (GET /api/sources/presets, the preset this device uses), or null while unknown. A search row's
+     copy is ranked with no device rules (its meets, aboveMax and leftOut are never set), so a song's versions are judged here:
+     format on, under the cap, passing the minimum. Unknown means allowed, and the hub's own rules still decide at play. */
+  function streamProfile() {
+    var r = M.peek('/api/sources/presets'), p = r && r.device && (r.presets || []).filter(function (x) { return x.id === r.device.preset; })[0];
+    return p ? p.stream : null;
+  }
+  function streamable(copy) {
+    var st = streamProfile(); if (!st) return true;
+    var f = fmt(copy.format), m = st.minimum || {};
+    if (m.formats && m.formats.length && m.formats.indexOf(String(f.codec || '').toLowerCase()) < 0) return false;
+    if (st.maxKbps && (f.lossless || (f.kbps || 0) > st.maxKbps)) return false;
+    if (m.losslessOnly && !f.lossless) return false;
+    return !(m.kbps && !f.lossless && (f.kbps || 0) < m.kbps);
+  }
   /* the rows of a list: a song with several takes once, at its first row */
   function listed(ids) {
     return groupsOn() && App.songGroups ? App.songGroups.collapse(ids) : ids.map(function (id) { return { id: id, group: null }; });
