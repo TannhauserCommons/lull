@@ -1228,12 +1228,12 @@ mod tests {
 
     #[tokio::test]
     async fn the_largest_size_wanted_is_fetched_once_and_scaled_for_the_rest() -> Result<()> {
-        let served = Arc::new(AtomicUsize::new(0));
-        let counter = served.clone();
+        let served = Arc::new(Mutex::new(Vec::<u32>::new()));
+        let log = served.clone();
         let app = axum::Router::new().route(
             "/pic/{size}",
-            axum::routing::get(move || {
-                counter.fetch_add(1, Ordering::SeqCst);
+            axum::routing::get(move |axum::extract::Path(size): axum::extract::Path<u32>| {
+                log.lock().unwrap_or_else(PoisonError::into_inner).push(size);
                 async { png(1200) }
             }),
         );
@@ -1246,17 +1246,24 @@ mod tests {
             .port();
         tokio::spawn(async move { axum::serve(listener, app).await });
         let (p, _) = pictures("largest", &format!("http://127.0.0.1:{port}/pic/{{size}}"));
-        let Answer::Image(hero) = p.get("al-0b", 1024).await? else {
-            unreachable!("the source answers at once");
-        };
-        assert_eq!(art::dimensions(&hero), Some((1024, 1024)));
-        for size in [96, 256, 512] {
-            let Answer::Image(smaller) = p.get("al-0b", size).await? else {
+        // Wait for the job to end rather than for `get`'s deadline: encoding, decoding and scaling a
+        // 1200 px picture can outlast it on a busy machine, and `NotYet` is then a valid answer.
+        let start = p.source("al-0b").await?;
+        let (mut done, _asker) = p.ask("al-0b", 1024, start, true);
+        let ended = tokio::time::timeout(Duration::from_secs(60), done.wait_for(|d| *d)).await;
+        assert!(ended.is_ok(), "the job ended");
+        for size in [1024, 512, 256, 96] {
+            let Answer::Image(image) = p.get("al-0b", size).await? else {
                 unreachable!("scaled from the fetched picture");
             };
-            assert_eq!(art::dimensions(&smaller), Some((size, size)));
+            assert_eq!(art::dimensions(&image), Some((size, size)));
         }
-        assert_eq!(served.load(Ordering::SeqCst), 1, "one outside fetch for every size");
+        let asked = served.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(
+            asked,
+            [1024],
+            "one outside fetch, for the largest size, serves every size"
+        );
         let _ = tokio::fs::remove_dir_all(&p.0.dir).await;
         Ok(())
     }
