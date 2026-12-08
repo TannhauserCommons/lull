@@ -305,7 +305,7 @@ const routes = [
   // A trickling song has two copies (ADR-0015): one the peer says is fast that lull never measured, one lull measured
   // yesterday; any other song has none, so the gates' screens stay as they are.
   ['GET', /^\/api\/tracks\/([^/]+)\/sources$/, (m) => {
-    const sources = trickles.has(m[1]) ? trickledSources(m[1]) : [], youtube = youtubeCopy(m[1]);
+    const sources = trickles.has(m[1]) ? trickledSources(m[1]) : turningFiles(m[1]), youtube = youtubeCopy(m[1]);
     // the hub's own sentence for an empty answer (soulseek api.rs, NO_PEER)
     return { sources, youtube, done: true, why: !sources.length && !youtube ? 'No Soulseek peer shares this song right now.' : null };
   }],
@@ -781,6 +781,17 @@ async function audioFile(req, res, t) {
 function youtubeCopy(id) {
   if (state.settings.sources.youtube.mode === 'off' || !L.tracks[id]) return null;
   return { peer: 'YouTube', path: `youtube:fixture${id.replace(/[^A-Za-z0-9]/g, '')}:251.webm`, sizeBytes: 4_100_000, format: 'YouTube · Opus 160', official: true };
+}
+// The song groups gate's song, "Turning" (two releases): each release's copy is held by a peer of its own, so a source
+// list that merges the copies shows two peers.
+function turningFiles(id) {
+  const t = L.tracks[id];
+  if (!t || t.title !== 'Turning') return [];
+  return [{
+    peer: 'peer-' + id, path: `@@music\${t.artist}\${t.album}\${t.title}.flac`, format: 'FLAC 16/44.1', sizeBytes: 31_000_000, speed: 2, speedMeasured: true,
+    measuredAt: L.NOW - 86400, expectedSpeed: 2, freeSlot: true, queue: 0, score: 80, factors: { format: 40, speed: 25, slot: 15, queue: 0, stalled: 0 },
+    preferred: false, stalledBefore: false, meets: true, queueTooLong: false, aboveMax: false,
+  }];
 }
 function trickledSources(id) {
   const t = L.tracks[id], size = trickles.get(id).size;
