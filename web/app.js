@@ -4445,8 +4445,6 @@
   /* menus by what they're for, opened by id at an anchor: track here, album / artist / playlist from library.js; a
      right-click on an item without its own "…" opens these (section 11) */
   App.itemMenus = {};
-  /* a song's sources: the pooled list of its versions on a grouped search row (song-groups.js), else its own */
-  function showSources(id, el) { if (!(App.songGroups && App.songGroups.sources(id, el))) App.hooks.sourcePicker(id); }
   /* a song's menu (its "…" in any list, a right-click on it) */
   function trackMenu(id, anchor) {
     var t = M.track(id); if (!t) return;
@@ -4462,8 +4460,8 @@
       { label: 'Go to album', icon: 'library', run: function () { App.go('/album/' + t.albumId); } },
       { label: 'Go to artist', icon: 'peer', run: function () { App.go('/artist/' + t.artistId); } },
       App.coverItem('track', id),
-      { label: 'Show sources', icon: 'soulseek', run: function () { showSources(id, anchor); } }
-    ].concat(App.hooks.trackVersions ? App.hooks.trackVersions(id, anchor) : []), { label: 'Actions for ' + t.title });
+      { label: 'Show sources', icon: 'soulseek', run: function () { App.hooks.sourcePicker(id); } }
+    ], { label: 'Actions for ' + t.title });
   }
   App.itemMenus.track = trackMenu;
   /* several selected songs (section 11, selecting rows): their "…" and right-click act on all of them */
@@ -4543,7 +4541,7 @@
     'start-radio': function (el) { startRadio({ kind: el.getAttribute('data-kind') || 'track', id: el.getAttribute('data-id') }); },
     'start-radio-current': function () { var t = P.current(); if (t) startRadio({ kind: 'track', id: t.id }); },
     'add-to-playlist': function (el) { var l = songIds(el); if (l.length) App.hooks.addToPlaylist(l, el); },
-    'show-sources': function (el) { showSources(el.getAttribute('data-id'), el); },
+    'show-sources': function (el) { App.hooks.sourcePicker(el.getAttribute('data-id')); },
     'pick-source': function () { var t = P.current(); if (t) App.hooks.sourcePicker(t.id); },
     /* "Right song?" for a YouTube copy no reference could check (ADR-0016): no plays the next copy */
     'verify': function (el) {

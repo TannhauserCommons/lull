@@ -798,7 +798,6 @@ Every class lull's CSS styles and every `data-*` attribute lull's markup sets, e
 - **Search:**
   - the page: `.disc-search`, `.disc-q` (the search field on phones), `.disc-tabs`, `.disc-filters`, `.disc-recents`, `.disc-recent`;
   - results: `.disc-duo` (catalog and Soulseek), `.disc-splitview` (side by side) and its switch `.disc-split`, `.disc-top` (the top result), `.disc-songs`, `.disc-scan` (Soulseek's live count);
-  - song groups (the `song-groups` switch, ADR-0037): `.sg-open` (the "N versions" control on a song row; `data-song-group`, and as a plain `.btn` beside the top result's actions), `.sg-versions` and `.sg-version` (the versions sheet's list; `data-version` is the version's track id), `.sg-status` (a version's waiting, no match or service failure line in the pooled Sources sheet);
   - Soulseek: `.disc-folder` and `.disc-folder-tile` (a Soulseek folder), `.disc-dup` (a saved copy beside a Soulseek one), `.disc-kv` (source details);
   - sheets: `.disc-src` (the source picker sheet), `.disc-step` (a save step).
 
@@ -854,6 +853,7 @@ lull's plumbing: these may change in any release.
 - **A scrolling list's wiring:** `data-reveal-current`, on a list that scrolls within itself (the Library's tabs), whose current item lull brings into view on arrival.
 - **A list part's rows:** `data-entry`, what the list adds to a row's item (its queue place, a play's time), for the parts in the row.
 - **Home and Search parts:** `.disc-agg`, `.disc-aggl`, `.disc-alt`, `.disc-alts`, `.disc-cat`, `.disc-cloud`, `.disc-col`, `.disc-fallback`, `.disc-issue`, `.disc-more`, `.disc-note`, `.disc-pending`, `.disc-picker`, `.disc-recover`, `.disc-shead`, `.disc-sheet`, `.disc-steps`, `.disc-sugg`, `.disc-tile-open`, `.disc-why`, `.disc-why-pop`, `.is-all`, `.is-better`, `.is-down`, `.is-nosource`, `.is-stale`, `.is-wait`.
+- **Song groups (the `song-groups` switch, ADR-0037):** a song with several copies is one ordinary song row and its source list is the ordinary source picker (`.disc-picker`), each extra copy's file noted with the copy it came from; there is no hook, class or element of its own, so a theme shows, hides or restyles them with the hooks above.
 - **Now Playing parts:** `.now-act`, `.now-fade`, `.is-in`, `.is-lifted`, `.is-ready`, `.is-sorting`.
 - **Library parts:** `.lib-adddesc`, `.lib-chips`, `.lib-cover`, `.lib-dl-storage`, `.lib-dropzone`, `.lib-facts`, `.lib-flist`, `.lib-foot`, `.lib-form`, `.lib-frow`, `.lib-help`, `.lib-hist`, `.lib-imp`, `.lib-import`, `.lib-kept`, `.lib-legend`, `.lib-link`, `.lib-link-card`, `.lib-linkrev`, `.lib-m3u`, `.lib-more`, `.lib-out`, `.lib-status`, `.lib-suggest`, `.lib-tagcard`, `.lib-tags`, `.lib-textarea`, `.lib-title`, `.lib-toggle`.
 - **Settings and hub parts:**

@@ -87,6 +87,27 @@
     })();
     return function stop() { stopped = true; clearTimeout(timer); };
   }
+  /* The sources of a song, and of the other copies folded into its search row (song-groups.js) while the switch is on: each
+     answer replaces what that copy gave, and `onUpdate` gets the files merged, the other copies' marked with where they came from. */
+  function watchSongSources(id, onUpdate, forSave) {
+    var rest = !forSave && App.flag('song-groups') && App.songGroups ? App.songGroups.others(id) : [];
+    if (!rest.length) return watchSources(id, onUpdate, forSave);
+    var own = null, answers = rest.map(function (c) { return { copy: c.label, sources: [], youtube: null, done: false }; });
+    function emit() {
+      var m = App.songGroups.merge(own.sources, own.youtube, answers);
+      onUpdate({ sources: m.sources, youtube: m.youtube, done: own.done && answers.every(function (a) { return a.done; }), why: own.why });
+    }
+    var stops = [watchSources(id, function (res) {
+      if (res.error) return onUpdate(res);
+      own = res; emit();
+    })].concat(rest.map(function (c, i) {
+      return watchSources(c.id, function (res) {
+        if (res.error) answers[i].done = true; else { answers[i].sources = res.sources; answers[i].youtube = res.youtube; answers[i].done = res.done; }
+        if (own) emit();
+      });
+    }));
+    return function stop() { stops.forEach(function (f) { f(); }); };
+  }
   /* peers that failed this track before: the server's stalledBefore (unix time), plus the player's own fallbacks */
   function failedNotes(trackId, sources) {
     var notes = {};
@@ -718,53 +739,22 @@
       : top.kind === 'playlist' ? S.cat.playlists.filter(function (p) { return p.id === top.id; })[0] : null);
     return item ? { kind: top.kind, item: item } : null;
   }
-  /* ---------- song groups (switch song-groups, ADR-0096): one row per song, its takes under it ---------- */
+  /* ---------- song groups (switch song-groups, ADR-0096): one row per song ---------- */
   function groupsOn() { return App.flag('song-groups'); }
   /* the hub groups what the page shows; the page repaints when its answer changes a row */
   function syncGroups() {
     if (!groupsOn() || !S.cat) return;
     var mine = S.seq, ids = S.cat.tracks.concat(S.onlySoulseek);
-    M.get('/api/sources/presets');
     App.needScript('screens/song-groups.js', 'song groups').then(function () {
-      App.songGroups.attach(groupDeps);
+      App.songGroups.attach({ watchSources: function (id, on) { return watchSources(id, on); } });
       return mine === S.seq ? App.songGroups.sync(ids) : false;
     }).then(function (changed) { if (changed && mine === S.seq) paint('results', resultsBody()); },
       function (err) { console.warn('Song groups could not load:', err.message); });
   }
-  var groupDeps = {
-    paint: paint, quality: quality, streamable: streamable, watchSources: function (id, on) { return watchSources(id, on); },
-    /* the copy search already found for a song: its best peer file, no lookup */
-    copyOf: function (id) { var b = S.peerSongs[id] && S.peerSongs[id].best; return b && b.peer && b.path ? b : null; },
-    /* a copy the listener picked from the pooled list plays as the picker's pick does */
-    pick: function (id, s) { useSource({ trackId: id }, s); },
-    /* a version search chose: it plays by the device's rules, the copy found being its evidence as in a row's own Play */
-    playFound: function (id, b) {
-      var from = !App.isSaved(id) && b ? {} : null;
-      if (from) from[id] = { peer: b.peer, path: b.path, result: true };
-      P.playTrack(id, [id], from ? { sources: from } : undefined);
-    },
-    srcRow: srcRow, youtubeRow: youtubeRow, srcTable: srcTable, failedNotes: failedNotes
-  };
-  /* The device's streaming profile (GET /api/sources/presets, the preset this device uses), or null while unknown. A search row's
-     copy is ranked with no device rules (its meets, aboveMax and leftOut are never set), so a song's versions are judged here:
-     format on, under the cap, passing the minimum. Unknown means allowed, and the hub's own rules still decide at play. */
-  function streamProfile() {
-    var r = M.peek('/api/sources/presets'), p = r && r.device && (r.presets || []).filter(function (x) { return x.id === r.device.preset; })[0];
-    return p ? p.stream : null;
-  }
-  function streamable(copy) {
-    var st = streamProfile(); if (!st) return true;
-    var f = fmt(copy.format), m = st.minimum || {};
-    if (m.formats && m.formats.length && m.formats.indexOf(String(f.codec || '').toLowerCase()) < 0) return false;
-    if (st.maxKbps && (f.lossless || (f.kbps || 0) > st.maxKbps)) return false;
-    if (m.losslessOnly && !f.lossless) return false;
-    return !(m.kbps && !f.lossless && (f.kbps || 0) < m.kbps);
-  }
-  /* the rows of a list: a song with several takes once, at its first row */
+  /* the rows of a list: a song with several copies once, at its first row */
   function listed(ids) {
     return groupsOn() && App.songGroups ? App.songGroups.collapse(ids) : ids.map(function (id) { return { id: id, group: null }; });
   }
-  function groupOpener(id, button) { return groupsOn() && App.songGroups ? App.songGroups.opener(App.songGroups.group(id), button) : ''; }
 
   /* the catalogs' answer: top result and songs side by side when there is room, then artists, then releases */
   function catalogBody() {
@@ -820,7 +810,7 @@
     /* a Soulseek row carries its peer count ("N sources") and, for a song not saved, the best file's format */
     var shownTrack = row ? Object.assign({}, t, { sources: row.sources }, !saved && row.best ? { format: row.best.format } : {}) : t;
     /* the "better than saved" marker goes on the artist line, so badges never squeeze the title */
-    return ui.trackRow(shownTrack, { dense: true, showSources: true, index: i + 1, artistEnd: dup ? ui.dupBetter() : '', badges: groupOpener(t.id), lazy: ui.lazyRow(i, list.length) });
+    return ui.trackRow(shownTrack, { dense: true, showSources: true, index: i + 1, artistEnd: dup ? ui.dupBetter() : '', lazy: ui.lazyRow(i, list.length) });
   }
   /* the file each of these songs was found as (peer and path of its search row's best copy): the evidence that plays the
      song the listener picked, the hub checking it against the device's rules; it travels with the row, never the song */
@@ -922,7 +912,6 @@
           <button class="btn btn--primary" data-act="play-track" data-id="${t.id}">${icon('play')}${saved ? 'Play' : 'Play best source'}</button>
           ${saved ? '' : html`<button class="btn" data-act="show-sources" data-id="${t.id}">${icon('soulseek')}Pick a source</button>`}
           ${better ? html`<button class="btn" data-act="disc-save-version" data-id="${t.id}">${icon('arrow-up')}Save the better copy</button>` : ui.saveButton(t.id)}
-          ${groupOpener(t.id, true)}
           ${ui.iconButton('radio', 'Start radio from ' + t.title, { 'data-act': 'disc-radio', 'data-kind': 'track', 'data-id': t.id })}
         </div>
         <div data-issue="${t.id}">${saveIssue(t.id)}</div>`;
@@ -1176,15 +1165,15 @@
     }[pk.sort];
     return rows.sort(by);
   }
-  /* o.act and o.tag: the pooled list of a song's versions (song-groups.js) acts through its own action and names the version */
-  function srcRow(t, s, i, failed, first, o) {
+  function srcRow(t, s, i, failed, first) {
     var f = fmt(s.format), x = s.factors;
-    /* what the profile says about the copy: below its minimum, or a peer queue longer than the limit (never auto-picked) */
-    var note = [o && o.tag, failed, s.meets === false ? 'below minimum' : '', s.queueTooLong ? 'long queue' : ''].filter(Boolean).join(', ');
+    /* what the profile says about the copy: below its minimum, or a peer queue longer than the limit (never auto-picked);
+       s.copy, for a song with several copies in one row: the copy this file was found for */
+    var note = [s.copy, failed, s.meets === false ? 'below minimum' : '', s.queueTooLong ? 'long queue' : ''].filter(Boolean).join(', ');
     var tip = x ? 'format ' + x.format + ' + speed ' + x.speed + ' + free slot ' + x.slot + ' + queue ' + x.queue +
       (x.stalled ? ' - stalled ' + Math.abs(x.stalled) : '') + ' = ' + s.score : 'score ' + s.score;
     return html`<div class="src-row${failed ? ' is-failed' : ''}${s.meets === false ? ' is-below' : ''}${s.preferred ? ' is-preferred' : ''}" role="row">
-      <span class="disc-src__peer" role="cell"><button class="src-row__peer" data-act="${o ? o.act : 'disc-use-source'}" data-id="${t.id}" data-i="${i}" ${first ? raw('autofocus') : ''}
+      <span class="disc-src__peer" role="cell"><button class="src-row__peer" data-act="disc-use-source" data-id="${t.id}" data-i="${i}" ${first ? raw('autofocus') : ''}
         aria-label="Play from ${s.peer}, ${f.label}, score ${s.score}${note ? ', ' + note : ''}${s.preferred ? ', preferred format' : ''}">${icon('peer')}<span class="ellipsis">${s.peer}</span></button>
         ${note ? html`<span class="disc-src__note">${note}</span>` : ''}</span>
       <span role="cell">${ui.qualityChip(s.format)}</span>
@@ -1197,14 +1186,14 @@
   }
   /* the song's YouTube copy (docs/context/youtube.md): after the peers whatever the sort, as it is lossy and has no
      score; "below minimum" as any peer's copy (meets) */
-  function youtubeRow(t, y, first, o, i) {
+  function youtubeRow(t, y, first) {
     /* a song cut from a full-album upload says where in the album it is; word joiners keep the range on one line */
     var f = fmt(y.format), cut = y.section ? ', from the full album, ' + App.fmt.time(y.section[0]) + '\u2060–\u2060' + App.fmt.time(y.section[1]) : '';
-    var below = y.meets === false ? ', below minimum' : '', tag = o && o.tag ? o.tag + ', ' : '';
+    var below = y.meets === false ? ', below minimum' : '', from = y.copy ? y.copy + ', ' : '';
     return html`<div class="src-row disc-src__youtube${below ? ' is-below' : ''}" role="row">
-      <span class="disc-src__peer" role="cell"><button class="src-row__peer" data-act="${o ? o.act : 'disc-use-youtube'}" data-id="${t.id}" ${o ? raw('data-i="' + i + '"') : ''} ${first ? raw('autofocus') : ''}
-        aria-label="Play from YouTube, ${f.label}, ${tag}lossy${below}${cut}">${icon('globe')}<span class="ellipsis">YouTube</span></button>
-        <span class="disc-src__note">${tag}lossy${y.official ? ', official upload' : ''}${below}${cut}</span></span>
+      <span class="disc-src__peer" role="cell"><button class="src-row__peer" data-act="disc-use-youtube" data-id="${t.id}" ${first ? raw('autofocus') : ''}
+        aria-label="Play from YouTube, ${f.label}, ${from}lossy${below}${cut}">${icon('globe')}<span class="ellipsis">YouTube</span></button>
+        <span class="disc-src__note">${from}lossy${y.official ? ', official upload' : ''}${below}${cut}</span></span>
       <span role="cell">${ui.qualityChip(y.format)}</span>
       <span class="src-row__opt" role="cell">${y.sizeBytes ? size(y.sizeBytes / 1e6) : ''}</span>
       <span class="src-row__opt" role="cell"></span><span class="src-row__opt" role="cell"></span><span class="src-row__opt" role="cell"></span>
@@ -1221,19 +1210,15 @@
         action: { label: 'Search again', act: 'disc-src-retry' } });
     }
     var notes = failedNotes(t.id, pk.sources);
-    return srcTable('Sources for ' + t.title, html`${sortedSources(t, pk).map(function (r, n) { return srcRow(t, r.s, r.i, notes[r.s.peer], n === 0); })}
-      ${pk.youtube ? youtubeRow(t, pk.youtube, !pk.sources.length) : ''}
-      ${pk.error ? html`<div class="src-row disc-src__more" role="row"><span role="cell">${icon('warning', null, 'ic-16')}Stopped asking peers: ${pk.error.message}
-          <button class="btn btn--quiet btn--sm" data-act="disc-src-retry">Ask again</button></span></div>`
-        : !pk.done ? html`<div class="src-row disc-src__more" role="row"><span role="cell"><span class="spin-ring" aria-hidden="true"></span>Still searching: more peers may answer</span></div>` : ''}`);
-  }
-  /* the table of copies, its header and label: the picker's, and the pooled list of a song's versions */
-  function srcTable(label, rows) {
-    return html`<div class="src-table disc-src" role="table" aria-label="${label}">
+    return html`<div class="src-table disc-src" role="table" aria-label="Sources for ${t.title}">
       <div class="src-row src-row--head" role="row"><span role="columnheader">peer</span><span role="columnheader">quality</span>
         <span class="src-row__opt" role="columnheader">size</span><span class="src-row__opt" role="columnheader">speed</span>
         <span class="src-row__opt" role="columnheader">slot</span><span class="src-row__opt" role="columnheader">queue</span><span role="columnheader">score</span></div>
-      ${rows}
+      ${sortedSources(t, pk).map(function (r, n) { return srcRow(t, r.s, r.i, notes[r.s.peer], n === 0); })}
+      ${pk.youtube ? youtubeRow(t, pk.youtube, !pk.sources.length) : ''}
+      ${pk.error ? html`<div class="src-row disc-src__more" role="row"><span role="cell">${icon('warning', null, 'ic-16')}Stopped asking peers: ${pk.error.message}
+          <button class="btn btn--quiet btn--sm" data-act="disc-src-retry">Ask again</button></span></div>`
+        : !pk.done ? html`<div class="src-row disc-src__more" role="row"><span role="cell"><span class="spin-ring" aria-hidden="true"></span>Still searching: more peers may answer</span></div>` : ''}
     </div>`;
   }
   function pickerMeta(pk) {
@@ -1269,7 +1254,7 @@
     pk.watch = function () {
       if (pk.stop) pk.stop();
       pk.error = null; repaint();
-      pk.stop = watchSources(trackId, function (res) {
+      pk.stop = watchSongSources(trackId, function (res) {
         var wasDone = pk.done;
         if (res.error) pk.error = res.error; else { pk.sources = res.sources; pk.youtube = res.youtube; pk.done = res.done; pk.why = res.why; }
         repaint();
