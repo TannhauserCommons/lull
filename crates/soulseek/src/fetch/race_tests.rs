@@ -1433,6 +1433,14 @@ async fn r29_a_songs_start_never_takes_a_copy_a_race_holds() -> Result<()> {
     Ok(())
 }
 
+/// R30. The song resumes a copy whose first bytes an earlier play left, so no other peer is
+/// asked beside it (ADR-0019) and this request's own 6 s decide. Its peer is silent, and halfway
+/// through those 6 s the listener seeks far ahead.
+///
+/// The restart and the byte are read from the stand-in's log and the file, never timed. The
+/// window is judged by order: one measured from the seek ends at least 6 s after the seek, the
+/// request's own 3 s before that, so a slow machine has 3 s to make the seek and 3 s to let the
+/// request go before either reads wrong.
 #[tokio::test]
 async fn r30_a_seek_before_the_first_byte_keeps_the_six_second_rule() -> Result<()> {
     let s = [mp3("Song")];
@@ -1446,34 +1454,78 @@ async fn r30_a_seek_before_the_first_byte_keeps_the_six_second_rule() -> Result<
         ],
     )
     .await?;
-    let f = h.fetcher.play(track("Song"), None).await?;
-    on(&f, "silent", SECS(15)).await?;
-    let t0 = h
-        .began(&["silent"])
-        .ok_or_else(|| Error::internal("R30 silent never asked"))?;
-    // The listener seeks to three quarters before any byte came.
-    let byte = (SIZE * 3 / 4) as u64;
-    let _seek = f.ask_for(byte);
-    let deadline = t0 + SECS(20);
-    while !(f.now().source.is_some_and(|s| s.user == "ripfast") && f.now().received() > 0) {
+    let t = track("Song");
+    let here = 100_000;
+    let copy = the("silent", &mp3("Song"));
+    let path = h.fetcher.cache.copy_file(&copy).await?;
+    let bytes = bytes_of("silent", &mp3("Song"), SIZE);
+    std::fs::write(&path, &bytes[..here as usize]).map_err(|e| Error::internal(e.to_string()))?;
+    h.fetcher
+        .cache
+        .record(crate::cache::Entry {
+            track: t.id.clone(),
+            source: copy,
+            path,
+            complete: false,
+            used_at: lull_core::now(),
+            ranges: Some(crate::ranges::Ranges::front(here)),
+        })
+        .await?;
+    let window = h.fetcher.rules.get().first_byte_timeout();
+    let f = h.fetcher.play(t, None).await?;
+    let deadline = Instant::now() + SECS(15);
+    let asked = loop {
+        if let Some(r) = h.fake.requests_of("silent").first() {
+            break r.at;
+        }
         if Instant::now() > deadline {
-            break;
+            return Err(Error::internal("R30 silent was never asked"));
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let at = since(t0, Instant::now());
-    let silent = h.fake.requests_of("silent");
-    let mut from: Vec<u64> = silent.iter().map(|r| r.offset).collect();
-    from.dedup();
+    };
+    // The listener seeks to three quarters, halfway through silent's window.
+    tokio::time::sleep_until(asked + window / 2).await;
+    let byte = (SIZE * 3 / 4) as u64;
+    let sought = Instant::now();
+    let _seek = f.ask_for(byte);
     assert!(
-        at <= 8.5,
-        "R30 the next peer's bytes after {at:.1} s, over 8.5 (silent asked {} times, from {from:?})",
-        silent.len()
+        sought < asked + window,
+        "R30 the seek came {:.1} s after silent was asked, past its window: nothing was tested",
+        since(asked, sought)
     );
-    // ripfast's leg reaches the byte well within the same peer's jump limit: it runs on.
-    let p = ended(&f, SECS(40)).await?;
-    assert!(p.ranges.has(byte), "R30 the seek's byte never arrived");
-    let from: Vec<u64> = h.fake.requests_of("ripfast").iter().map(|r| r.offset).collect();
-    assert_eq!(from, [0], "R30 ripfast's sending leg was not restarted at the seek");
+    // Until the fetch ends, or silent is asked again: a restarted silent peer would hold it here.
+    let deadline = sought + SECS(90);
+    while !f.now().ended() && h.asked("silent") < 2 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let silent = h.fake.requests_of("silent");
+    let from: Vec<u64> = silent.iter().map(|r| r.offset).collect();
+    assert_eq!(from, [here], "R30 the seek asked silent again");
+    let let_go = silent[0]
+        .ended
+        .ok_or_else(|| Error::internal("R30 silent's request was never let go"))?;
+    assert!(
+        let_go < sought + window,
+        "R30 silent was let go {:.1} s after the seek: its window ran from the seek, made {:.1} s into it",
+        since(sought, let_go),
+        since(asked, sought)
+    );
+    let p = ended(&f, SECS(90)).await?;
+    let user = p.source.as_ref().map(|s| s.user.clone()).unwrap_or_default();
+    assert_eq!(
+        (p.status, user.as_str()),
+        (Status::Done, "ripfast"),
+        "R30 the fallback: {:?}",
+        p.error
+    );
+    let file = std::fs::read(p.path.as_ref().ok_or_else(|| Error::internal("R30 no file"))?)
+        .map_err(|e| Error::internal(e.to_string()))?;
+    let theirs = bytes_of("ripfast", &mp3("Song"), size_of("ripfast"));
+    let at = byte as usize..byte as usize + FAST;
+    assert!(
+        file.get(at.clone()) == theirs.get(at),
+        "R30 the sought byte isn't ripfast's ({} bytes in the file)",
+        file.len()
+    );
     Ok(())
 }
