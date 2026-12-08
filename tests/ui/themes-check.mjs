@@ -32,6 +32,7 @@ import { chrome, contrast, holders, overflow, plainScrollbars, squeezed, unclipp
 import { designs as BUILT_IN, ids, openScreen, ownHub, screens } from './gates/lib.mjs';
 import { fireView } from './gates/player-windows.mjs';
 import { mockupUrl, outDir, parseArgs, USAGE, UsageError } from './themes-check-args.mjs';
+import { onRoute, splitRoute } from './route-match.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const BRIDGE = join(here, 'gates', 'desktop-bridge.js');
@@ -130,7 +131,7 @@ async function playFirst(page, look, errors) {
 const hasView = (page) => page.evaluate(() => typeof App.player.view === 'function');
 async function settled(page, path, errors) {
   if (!(await hasView(page))) await page.waitForTimeout(400);
-  else await page.waitForFunction((p) => App.current && App.current.path === p && App.player.view().activity === 'playing', path, { timeout: 10000 })
+  else await page.waitForFunction(`(${onRoute})(App.current, ${JSON.stringify(splitRoute(path))}) && App.player.view().activity === 'playing'`, null, { timeout: 10000 })
     .catch(() => errors.push('the song never played on ' + path));
   await page.evaluate(() => Promise.race([
     Promise.all(document.getAnimations().filter((a) => a.effect && a.effect.getComputedTiming().endTime !== Infinity).map((a) => a.finished.catch(() => {}))),
