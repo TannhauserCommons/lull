@@ -238,6 +238,13 @@ const routes = [
   // With the namesakes switch, the follow of Soft Choir is one from before that nothing says which of (ADR-0035).
   ['GET', /^\/api\/follows$/, () => ({ ...state.follows, entities: entities({ artists: state.follows.artists }),
     ...(FLAGS.includes('namesakes') ? { unsure: state.follows.artists.filter((id) => L.artists[id].name === 'Soft Choir') } : {}) })],
+  ['GET', /^\/api\/import\/links\/fixture$/, () => {
+    const p = L.playlists[1], ids = p.items.slice(0, 2).map((item) => item.trackId);
+    return { id: 'fixture', site: 'deezer', url: 'https://www.deezer.com/playlist/123456', name: p.name, playlistId: p.id,
+      running: false, counts: { matched: ids.length, fixed: 0, skipped: 0, unmatched: 0 },
+      songs: ids.map((id, pos) => ({ pos, status: 'matched', trackId: id, title: L.tracks[id].title, artist: L.tracks[id].artist })),
+      entities: entities({ tracks: ids, albums: albumsOf(ids) }) };
+  }],
   ['GET', /^\/api\/playlists$/, () => ({ items: state.playlists, total: state.playlists.length, entities: entities({ tracks: state.playlists.flatMap((p) => p.items.slice(0, 4).map((i) => i.trackId)), albums: albumsOf(state.playlists.flatMap((p) => p.items.slice(0, 4).map((i) => i.trackId))) }) })],
   ['GET', /^\/api\/playlists\/(pl-[^/]+)$/, (m) => { const p = state.playlists.find((x) => x.id === m[1]); return p ? playlistBody(p) : err(404, 'not_found', 'No such playlist.'); }],
   ['PUT', /^\/api\/playlists\/(pl-[^/]+)\/tracks$/, (m, q, body) => {

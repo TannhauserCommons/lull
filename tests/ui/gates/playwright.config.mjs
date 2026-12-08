@@ -129,6 +129,9 @@ export default defineConfig({
     // the desktop app's own pages in the listener's theme, handed over by main (no hub beside them)
     { name: 'app-pages', testMatch: 'app-pages.spec.mjs', use: { viewport: { width: 1000, height: 700 } } },
     { name: 'mini-metadata', testMatch: 'mini-metadata.spec.mjs', use: { viewport: { width: 1000, height: 700 } } },
+    { name: 'metadata-views', testMatch: 'metadata-views.spec.mjs', use: { viewport: { width: 1440, height: 900 } } },
+    { name: 'catalog-metadata', testMatch: 'catalog-metadata.spec.mjs' },
+    { name: 'import-metadata', testMatch: 'import-metadata.spec.mjs', use: { viewport: { width: 1440, height: 900 } } },
     // ADR-0035's name page and the listener's word, with the namesakes switch on (its own fixture hub).
     { name: 'namesakes', testMatch: 'namesakes.spec.mjs', use: { viewport: { width: 1440, height: 900 } } },
     // Theme Studio and import: a loop with no rate named, its rate added, the loop paced

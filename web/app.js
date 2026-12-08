@@ -4558,7 +4558,7 @@
     'like': function (el) { var id = el.getAttribute('data-id') || P.currentId(); if (id) App.toggleLike(id); },
     'save': function (el) { var id = el.getAttribute('data-id') || P.currentId(), s = state.saves[id]; if (s && s.status === 'failed') App.saves.retry(id); else if (id || ids(el).length) App.saves.start(songIds(el)); },
     'save-album': function (el) { withAlbum(el.getAttribute('data-id'), App.saves.start); },
-    'go-album': function (el) { var t = M.track(el.getAttribute('data-id')); App.go('/album/' + (t ? t.albumId : el.getAttribute('data-id'))); },
+    'go-album': function (el) { var t = M.track(el.getAttribute('data-id')), d = t && App.destination({ kind: 'album', id: t.albumId }); if (d) App.go(d.path); },
     'follow': function (el) { App.toggleFollow(el.getAttribute('data-id')); },
     'follow-tag': function (el) {
       var id = el.getAttribute('data-id'); App.toggleFollow(id);

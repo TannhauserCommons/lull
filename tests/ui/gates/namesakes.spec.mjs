@@ -41,6 +41,18 @@ test('the artists of a shared name are told apart, and the listener says whose a
   expect(body.tracks).toHaveLength(1);
 });
 
+test('approved metadata navigation opens the selected namesake by its catalog identity', async ({ page }) => {
+  await page.goto(`${hub.url}/#/artists/named/Soft%20Choir`);
+  await page.waitForFunction(() => window.App && App.server && App.server.checked);
+  const named = await (await page.request.get(`${hub.url}/api/artists/named?name=Soft%20Choir`)).json();
+  const id = Object.keys(named.about).find((key) => named.about[key] === '1970s Welsh male voice choir');
+  expect(id).toBeTruthy();
+  const second = page.locator('[aria-labelledby="ns-list-h"] .lib-frow').filter({ hasText: named.about[id] }).locator('.lib-frow__name');
+  await expect(second).toHaveAttribute('href', `#/artist/${encodeURIComponent(id)}`);
+  await second.click();
+  await expect(page).toHaveURL(new RegExp(`#/artist/${encodeURIComponent(id)}$`));
+});
+
 test('artists sharing a name are separate search results, each saying which one it is', async ({ page }) => {
   await page.goto(`${hub.url}/#/search?q=soft%20choir`);
   await page.waitForFunction(() => window.App && App.server && App.server.checked);
