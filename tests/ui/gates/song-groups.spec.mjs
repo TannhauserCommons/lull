@@ -54,11 +54,63 @@ test('a version\'s Sources stay on that recording, and the pooled Sources ask ev
 
 test('right-click on a grouped row opens the track menu with Go to artist, as on any row', async ({ page }) => {
   await search(page);
-  await page.locator('.disc-songs .trow').first().click({ button: 'right' });
+  await page.locator('.disc-songs .trow', { hasText: 'Turning' }).click({ button: 'right' });
   const goTo = page.getByRole('menuitem', { name: /go to artist/i });
   await expect(goTo).toBeVisible();
   await goTo.click();
   await expect(page).toHaveURL(/#\/artist\//);
+});
+
+test('Go to album from a grouped row, and Back shows the group again', async ({ page }) => {
+  await search(page);
+  await page.locator('.disc-songs .trow', { hasText: 'Turning' }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: /go to album/i }).click();
+  await expect(page).toHaveURL(/#\/album\//);
+  await page.goBack();
+  await settle(page);
+  await expect(page.locator('.disc-songs .trow', { hasText: 'Turning' }).locator('.sg-open')).toHaveText('2 versions');
+});
+
+test('Add to queue on a grouped row queues the track shown, not a version', async ({ page }) => {
+  await search(page);
+  const row = page.locator('.disc-songs .trow', { hasText: 'Turning' });
+  const shown = await row.getAttribute('data-track-id');
+  await row.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: /add to queue/i }).click();
+  await expect.poll(() => page.evaluate(() => App.player.state.queue.map((q) => q.trackId))).toEqual([shown]);
+});
+
+test('Show sources on a grouped row opens the pooled list of every version', async ({ page }) => {
+  await search(page);
+  const pooled = [];
+  page.on('request', (r) => { const m = r.url().match(/\/api\/tracks\/([^/]+)\/sources/); if (m) pooled.push(m[1]); });
+  await page.locator('.disc-songs .trow', { hasText: 'Turning' }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: /show sources/i }).click();
+  await expect(page.locator('.disc-picker [data-act="sg-filter"]')).toHaveCount(3);
+  await expect.poll(() => new Set(pooled).size).toBe(2);
+});
+
+test('a song menu on a page that is not search offers no versions', async ({ page }) => {
+  await search(page);
+  await page.locator('.disc-songs .trow', { hasText: 'Turning' }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: /go to album/i }).click();
+  await expect(page).toHaveURL(/#\/album\//);
+  await page.locator('.trow[data-track-id]').first().click({ button: 'right' });
+  await expect(page.getByRole('menuitem', { name: /go to artist/i })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /\d+ versions/ })).toHaveCount(0);
+});
+
+test('on a phone the row control is hidden and the menu offers the versions', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${hub.url}/#/search?q=the%20distant%20forest`);
+  await page.waitForFunction(() => window.App && App.server && App.server.checked);
+  await settle(page);
+  const row = page.locator('.disc-songs .trow', { hasText: 'Turning' });
+  await expect(row).toBeVisible();
+  await expect(row.locator('.sg-open')).toBeHidden();
+  await row.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '2 versions' }).click();
+  await expect(page.locator('.sg-version')).toHaveCount(2);
 });
 
 test('the song\'s menu offers its versions where the row\'s own control is hidden, and the menu keeps its other items', async ({ page }) => {
