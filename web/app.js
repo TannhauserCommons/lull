@@ -4461,7 +4461,7 @@
       { label: 'Go to artist', icon: 'peer', run: function () { App.go('/artist/' + t.artistId); } },
       App.coverItem('track', id),
       { label: 'Show sources', icon: 'soulseek', run: function () { App.hooks.sourcePicker(id); } }
-    ], { label: 'Actions for ' + t.title });
+    ].concat(App.hooks.trackVersions ? App.hooks.trackVersions(id) : []), { label: 'Actions for ' + t.title });
   }
   App.itemMenus.track = trackMenu;
   /* several selected songs (section 11, selecting rows): their "…" and right-click act on all of them */

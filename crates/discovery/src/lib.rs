@@ -292,6 +292,7 @@ pub fn attach_collection(svc: &Arc<Service>, collection: Arc<dyn Collection>) {
 pub fn router(svc: Arc<Service>) -> Router {
     Router::new()
         .route("/api/search", get(search::search))
+        .route("/api/search/groups", post(search::groups::post))
         .route("/api/catalog/art/{id}", get(art::get))
         .route("/api/catalog/resolve", axum::routing::post(search::resolve::post))
         .route("/api/feed", get(feed::get))

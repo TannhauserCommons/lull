@@ -798,6 +798,7 @@ Every class lull's CSS styles and every `data-*` attribute lull's markup sets, e
 - **Search:**
   - the page: `.disc-search`, `.disc-q` (the search field on phones), `.disc-tabs`, `.disc-filters`, `.disc-recents`, `.disc-recent`;
   - results: `.disc-duo` (catalog and Soulseek), `.disc-splitview` (side by side) and its switch `.disc-split`, `.disc-top` (the top result), `.disc-songs`, `.disc-scan` (Soulseek's live count);
+  - song groups (the `song-groups` switch, ADR-0037): `.sg-open` (the "N versions" control on a song row; `data-song-group`, and as a plain `.btn` beside the top result's actions), `.sg-versions` and `.sg-version` (the versions sheet's list; `data-version` is the version's track id), `.sg-status` (a version's waiting, no match or service failure line in the pooled Sources sheet);
   - Soulseek: `.disc-folder` and `.disc-folder-tile` (a Soulseek folder), `.disc-dup` (a saved copy beside a Soulseek one), `.disc-kv` (source details);
   - sheets: `.disc-src` (the source picker sheet), `.disc-step` (a save step).
 

@@ -345,6 +345,19 @@ const routes = [
     }
     return feed;
   }],
+  // Song groups (ADR-0037; the hub's rule is search/groups.rs): the fixture's own, by artist and base title, one version
+  // per length within three seconds, in the order of each group's first row. 404 while the switch is off, as the hub.
+  ['POST', /^\/api\/search\/groups$/, (m, q, body) => {
+    if (!FLAGS.includes('song-groups')) return err(404, 'not_found', 'Song groups are not on.');
+    const groups = new Map();
+    for (const id of body.trackIds.filter((i) => L.tracks[i])) {
+      const t = L.tracks[id], key = t.artistId + '|' + t.title.replace(/ \(.*\)/, '').toLowerCase();
+      if (!groups.has(key)) groups.set(key, { id: 'sg-' + createHash('md5').update(key).digest('hex').slice(0, 16), track: id, versions: [] });
+      const g = groups.get(key), same = g.versions.find((v) => Math.abs(v.duration - t.duration) <= 3);
+      if (same) same.releases.push(id); else g.versions.push({ track: id, releases: [], tags: [], live: false, duration: t.duration });
+    }
+    return { groups: [...groups.values()] };
+  }],
   ['GET', /^\/api\/search$/, (m, q) => {
     const w = words(q.get('q'));
     if (!w) return err(400, 'bad_request', 'Search for some words.');
