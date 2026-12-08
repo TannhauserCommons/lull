@@ -4,8 +4,11 @@
      still names a concrete track (the one shown, or the version picked), never the group.
    - A row with more than one version gets one quiet control, "N versions", which opens a sheet: Play best copy, Sources
      (the copies of every version, pooled) and each version with its own Play and Sources.
-   - Plain "Play best copy" picks among the copies search already holds (no lookups): the best format of the studio
-     versions. A version's own Play and Sources stay on that recording.
+   - Play best copy chooses among the studio versions of the shown take's own kind, by the copies search already holds (no
+     lookups) that are within the device's limits, and plays that version as a row's own Play does (the device's format,
+     minimum, cap and fallback rules apply). A search that names an edit stays on it. A version's own Play and Sources stay
+     on that recording.
+   - Only rows of the search page offer any of it: the control, the menu item and the pooled Sources.
    Built from lull's row, sheet, chip and pill components, so every design and theme dresses it as it dresses those. */
 (function () {
   'use strict';
@@ -42,8 +45,8 @@
   }
   function reset() { G.byTrack = {}; G.groups = {}; G.key = ''; G.asking = null; }
 
-  /* the rows to draw for these ids: a group stands at its first row, as its display track (the first of its tracks the list has when that one is absent); an id the hub didn't group
-     stands as it is */
+  /* the rows to draw for these ids: a group stands at its first row, which is its shown track (the best match search listed first,
+     an edit when the query named it); an id the hub didn't group stands as it is */
   function collapse(ids) {
     var seen = {};
     return ids.reduce(function (rows, id) {
@@ -51,7 +54,7 @@
       if (!g) { rows.push({ id: id, group: null }); return rows; }
       if (seen[g.id]) return rows;
       seen[g.id] = true;
-      rows.push({ id: ids.indexOf(g.track) >= 0 ? g.track : id, group: g });
+      rows.push({ id: id, group: g });
       return rows;
     }, []);
   }
@@ -80,16 +83,23 @@
       })}</ul>`;
   }
 
-  /* the studio version holding the best copy search already has; the shown track when none is known */
-  function bestTrack(g, copyOf) {
+  /* a copy within the device's limits: the format on, under the cap, meeting the minimum and the queue limit */
+  function withinLimits(c) { return !c.leftOut && !c.aboveMax && c.meets !== false && !c.queueTooLong; }
+  function sameTags(a, b) { return a.length === b.length && a.every(function (t, i) { return t === b[i]; }); }
+  /* The version to play: among the studio versions of the shown take's own kind (a searched edit stays on its edits, a live
+     take on itself), the one whose copy search found scores best within the limits; else the shown track itself. */
+  function bestFound(g) {
+    var shown = g.versions.filter(function (v) { return v.track === g.track || v.releases.indexOf(g.track) >= 0; })[0];
+    var found = { id: g.track, copy: D.copyOf(g.track) };
+    if (!shown || shown.live) return found;
     var best = null;
-    g.versions.filter(function (v) { return !v.live; }).forEach(function (v) {
+    g.versions.filter(function (v) { return !v.live && sameTags(v.tags, shown.tags); }).forEach(function (v) {
       [v.track].concat(v.releases).forEach(function (id) {
-        var c = copyOf(id);
-        if (c && (!best || D.quality(c.format) > D.quality(best.copy.format))) best = { id: id, copy: c };
+        var c = D.copyOf(id);
+        if (c && withinLimits(c) && (!best || c.score > best.copy.score)) best = { id: id, copy: c };
       });
     });
-    return best;
+    return best || found;
   }
 
   /* --- pooled sources: every version's copies in one list --- */
@@ -120,29 +130,31 @@
       onClose: function () { pk.closed = true; pk.stops.forEach(function (s) { s(); }); } });
     next();
   }
-  /* distinct copies: a peer's file once, a YouTube upload once per section and format */
+  /* a version's peer copies the device may stream (a format switched off is not offered) */
+  function usable(st) { return (st.sources || []).filter(function (s) { return !s.leftOut; }); }
+  /* distinct copies: a peer's file once, a YouTube upload once per section and format. Peers in the hub's own order of
+     eligibility (within the queue limit, under the cap, meeting the minimum) then by score, then YouTube's copies, which have none */
   function copies(pk) {
-    var seen = {}, out = [];
+    var seen = {}, peers = [], youtube = [];
     pk.versions.forEach(function (v) {
       var st = pk.state[v.track];
-      (st.sources || []).forEach(function (s) {
-        var k = 's|' + s.peer + '|' + s.path;
-        if (!seen[k]) { seen[k] = 1; out.push({ v: v, s: s, yt: false }); }
+      usable(st).forEach(function (s) {
+        var k = s.peer + '|' + s.path;
+        if (!seen[k]) { seen[k] = 1; peers.push({ v: v, s: s, yt: false, i: peers.length }); }
       });
       if (st.youtube) {
         var y = st.youtube, k = 'y|' + (y.path || '') + '|' + (y.section || '') + '|' + y.format;
-        if (!seen[k]) { seen[k] = 1; out.push({ v: v, s: y, yt: true }); }
+        if (!seen[k]) { seen[k] = 1; youtube.push({ v: v, s: y, yt: true }); }
       }
     });
-    /* quality first, then the hub's own order (its score) */
-    return out.map(function (c, i) { return { c: c, i: i }; }).sort(function (a, b) {
-      return D.quality(b.c.s.format) - D.quality(a.c.s.format) || (b.c.s.score || 0) - (a.c.s.score || 0) || a.i - b.i;
-    }).map(function (x) { return x.c; });
+    function flag(c) { return (c.s.queueTooLong ? 4 : 0) + (c.s.aboveMax ? 2 : 0) + (c.s.meets === false ? 1 : 0); }
+    peers.sort(function (a, b) { return flag(a) - flag(b) || (b.s.score || 0) - (a.s.score || 0) || a.i - b.i; });
+    return peers.concat(youtube);
   }
   function statusOf(st) {
     if (st.error) return 'service failure';
     if (!st.done) return 'waiting';
-    return (st.sources && st.sources.length) || st.youtube ? 'found' : 'no match';
+    return usable(st).length || st.youtube ? 'found' : 'no match';
   }
   function body(pk) { return html`${bar(pk)}${rows(pk)}`; }
   function bar(pk) {
@@ -154,34 +166,42 @@
   }
   function rows(pk) {
     var shown = copies(pk).filter(function (c) { return !pk.filter || c.v.track === pk.filter; });
+    var failed = {};
+    pk.versions.forEach(function (v) { failed[v.track] = D.failedNotes(v.track, usable(pk.state[v.track])); });
     var notes = pk.versions.filter(function (v) { return !pk.filter || v.track === pk.filter; }).map(function (v) {
       var s = statusOf(pk.state[v.track]);
       return s === 'found' ? '' : html`<p class="disc-note sg-status" role="status">${versionName(v)}: ${s === 'waiting' ? 'asking peers and YouTube' : s === 'no match' ? 'no copy matched this recording' : 'could not be checked just now, so a copy may exist'}</p>`;
     });
-    return html`<div class="src-table disc-src" role="table" aria-label="Sources for ${title(pk.group.track)}">
-      <div class="src-row src-row--head" role="row"><span role="columnheader">source</span><span role="columnheader">quality</span><span role="columnheader">version</span></div>
-      ${shown.map(function (c, n) {
-        var who = c.yt ? 'YouTube' : c.s.peer;
-        return html`<div class="src-row" role="row"><span class="disc-src__peer" role="cell"><button class="src-row__peer" data-act="sg-use" data-song-group="${pk.group.id}" data-version="${c.v.track}" data-i="${n}"
-          aria-label="Play from ${who}, ${D.fmt(c.s.format).label}, ${versionName(c.v)}">${icon(c.yt ? 'globe' : 'peer')}<span class="ellipsis">${who}</span></button></span>
-          <span role="cell">${ui.qualityChip(c.s.format)}</span><span class="ellipsis" role="cell">${versionName(c.v)}</span></div>`;
-      })}${notes}</div>`;
+    return html`${D.srcTable('Sources for ' + title(pk.group.track), shown.map(function (c, n) {
+      var o = { act: 'sg-use', tag: versionName(c.v) }, t = { id: c.v.track };
+      return c.yt ? D.youtubeRow(t, c.s, false, o, n) : D.srcRow(t, c.s, n, failed[c.v.track][c.s.peer], n === 0, o);
+    }))}${notes}`;
   }
 
+  /* groups belong to the search page: a row of an album, a playlist or the queue never offers them */
+  function inSearch(el) { return !!(el && el.closest && el.closest('[data-region="results"]')); }
+  /* the pooled list for a search row's Sources (its menu item, its "N sources" badge, the top result's Pick a source); false
+     where it is not a grouped search row, so the track's own list opens */
+  function sourcesOf(id, el) {
+    var g = inSearch(el) && G.byTrack[id];
+    if (!g || g.versions.length < 2) return false;
+    pooled(g);
+    return true;
+  }
   function openVersions(g) {
     App.openSheet({ title: 'versions of ' + title(g.track), className: 'disc-sheet', body: versionsBody(g), foot: html`<button class="btn" data-close>Close</button>` });
   }
   App.action('sg-open', function (el) { var g = G.groups[el.getAttribute('data-song-group')]; if (g) openVersions(g); });
   /* a song's menu (its "…", right-click, long press) offers the same sheet where the row's own control is hidden (phones) */
-  App.hooks.trackVersions = function (id) {
-    var g = G.byTrack[id];
+  App.hooks.trackVersions = function (id, anchor) {
+    var g = inSearch(anchor) && G.byTrack[id];
     return g && g.versions.length > 1 ? [{ label: plural(g.versions.length, 'version'), icon: 'queue', run: function () { openVersions(g); } }] : [];
   };
   App.action('sg-version-sources', function (el) { App.closeTop(); App.hooks.sourcePicker(el.getAttribute('data-id')); });
   App.action('sg-play', function (el) {
     var g = G.groups[el.getAttribute('data-song-group')]; if (!g) return;
-    var best = bestTrack(g, D.copyOf);
-    if (best && best.id !== g.track) D.playCopy(best.id, best.copy); else D.play(g.track);
+    var best = bestFound(g);
+    D.playFound(best.id, best.copy);
   });
   App.action('sg-sources', function (el) { var g = G.groups[el.getAttribute('data-song-group')]; if (!g) return; App.closeTop(); pooled(g); });
   App.action('sg-filter', function (el) {
@@ -194,8 +214,8 @@
     var shown = copies(pk).filter(function (c) { return !pk.filter || c.v.track === pk.filter; })[+el.getAttribute('data-i')];
     if (!shown) return;
     App.closeTop();
-    D.playCopy(shown.v.track, shown.s);
+    D.pick(shown.v.track, shown.s);
   });
 
-  App.songGroups = { attach: function (deps) { D = deps; }, sync: sync, reset: reset, collapse: collapse, opener: opener, group: function (id) { return G.byTrack[id] || null; } };
+  App.songGroups = { attach: function (deps) { D = deps; }, sync: sync, reset: reset, collapse: collapse, opener: opener, sources: sourcesOf, group: function (id) { return G.byTrack[id] || null; } };
 })();

@@ -39,7 +39,7 @@ const MAX_IDS: usize = 400;
 pub struct SongGroup {
     /// `sg-…`, the same for the same artist and song whatever order rows arrive in.
     pub id: String,
-    /// The track the row shows and plain actions use: the song itself before its edits.
+    /// The track the row shows and plain actions use: the row search listed first (search already puts the best match first), so late rows never change it.
     pub track: TrackId,
     pub versions: Vec<Version>,
 }
@@ -60,14 +60,14 @@ pub struct Version {
 /// The tracks in groups, in the order of their first row.
 pub fn group(tracks: &[Track]) -> Vec<SongGroup> {
     let mut groups: Vec<SongGroup> = Vec::new();
-    let mut at: HashMap<String, usize> = HashMap::new();
+    let mut at: HashMap<Key, usize> = HashMap::new();
     for t in tracks {
         let (base, tags) = without_versions(&t.title);
         let live = tags.iter().any(|w| w == "live");
         let key = key(t, &base, live);
         let i = *at.entry(key.clone()).or_insert_with(|| {
             groups.push(SongGroup {
-                id: format!("sg-{}", &TrackId::of(&key, "", "").0[2..]),
+                id: format!("sg-{}", &TrackId::of(&key.0, &key.1, &key.2).0[2..]),
                 track: t.id.clone(),
                 versions: Vec::new(),
             });
@@ -87,19 +87,15 @@ pub fn group(tracks: &[Track]) -> Vec<SongGroup> {
                 duration: t.duration,
             }),
         }
-        g.track = g
-            .versions
-            .iter()
-            .find(|v| v.tags.is_empty() && !v.live)
-            .unwrap_or(&g.versions[0])
-            .track
-            .clone();
     }
     groups
 }
 
-/// A live take's key holds its own id: a concert's recording is never the song.
-fn key(t: &Track, base: &str, live: bool) -> String {
+/// What makes a group: the artist, the song, and for a live take its own id (a concert's recording is never the song). Kept in
+/// parts so the group id never reads one split of the words as another ("A B" / "C" and "A" / "B C").
+type Key = (String, String, String);
+
+fn key(t: &Track, base: &str, live: bool) -> Key {
     let artist = if t.artist_id == ArtistId::of(&t.artist) {
         artist_aliases(&t.artist)
             .first()
@@ -108,11 +104,7 @@ fn key(t: &Track, base: &str, live: bool) -> String {
         t.artist_id.0.clone()
     };
     let title = loose_title(base);
-    if live {
-        format!("{artist}\u{1f}{title}\u{1f}live {}", t.id.0)
-    } else {
-        format!("{artist}\u{1f}{title}")
-    }
+    (artist, title, if live { t.id.0.clone() } else { String::new() })
 }
 
 fn same_recording(v: &Version, tags: &[String], live: bool, t: &Track) -> bool {
@@ -249,8 +241,7 @@ mod tests {
         assert!(groups[1].versions[0].live && groups[1].versions.len() == 1);
         assert!(groups[2].versions[0].live && groups[2].versions.len() == 1);
         assert_eq!(groups[3].track, rows[6].id);
-        let mut all: Vec<_> = groups.iter().map(|g| &g.id).collect();
-        all.dedup();
+        let all: std::collections::HashSet<_> = groups.iter().map(|g| &g.id).collect();
         assert_eq!(all.len(), 4);
     }
 
@@ -313,5 +304,27 @@ mod tests {
         assert_eq!(late[0].versions[0], early[0].versions[0]);
         assert_eq!(late[0].versions.len(), 2);
         assert_eq!(late[1].track, arrived[2].id);
+    }
+
+    /// "Neon Garden" by "Plains" and "Neon" by "Garden Plains" are two songs, so two ids.
+    #[test]
+    fn the_same_words_split_differently_are_different_groups() {
+        let a = group(&[track("Neon Garden", "Plains", "X", Some(200))]);
+        let b = group(&[track("Neon", "Garden Plains", "X", Some(200))]);
+        assert_ne!(a[0].id, b[0].id);
+    }
+
+    /// The search lists the best match first: a query naming the edit lists the edit first, and a plain row arriving
+    /// after it never takes its place as the shown track.
+    #[test]
+    fn the_shown_track_is_the_first_row_so_a_searched_edit_stays_and_a_late_plain_row_changes_nothing() {
+        let edit = track("Sade", "Smooth Operator (Single Version)", "Diamond Life", Some(258));
+        let plain = track("Sade", "Smooth Operator", "Diamond Life", Some(300));
+        let first = group(std::slice::from_ref(&edit));
+        let later = group(&[edit.clone(), plain.clone()]);
+        assert_eq!(first[0].track, edit.id);
+        assert_eq!(later[0].track, edit.id);
+        assert_eq!(later[0].versions.len(), 2);
+        assert_eq!(group(&[plain.clone(), edit])[0].track, plain.id);
     }
 }

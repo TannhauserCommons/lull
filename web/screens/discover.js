@@ -541,6 +541,7 @@
       if (!Array.isArray(res.tracks) || !Array.isArray(res.artists) || !Array.isArray(res.albums)) {
         S.error = { status: 0, message: 'This hub still searches the old way. Update lull on the server for catalog search.' };
       } else {
+        if (App.songGroups) App.songGroups.reset();
         S.cat = { top: res.top || null, artists: res.artists.slice(), albums: res.albums.slice(), tracks: res.tracks.slice(), playlists: (res.playlists || []).slice(),
           pending: [], errors: {} };
         mergeCatalog(res); setPending(res.pending, mine);
@@ -730,12 +731,18 @@
       function (err) { console.warn('Song groups could not load:', err.message); });
   }
   var groupDeps = {
-    quality: quality, fmt: fmt, paint: paint, watchSources: function (id, on) { return watchSources(id, on); },
-    repaint: function () { paint('results', resultsBody()); },
+    paint: paint, watchSources: function (id, on) { return watchSources(id, on); },
     /* the copy search already found for a song: its best peer file, no lookup */
     copyOf: function (id) { var b = S.peerSongs[id] && S.peerSongs[id].best; return b && b.peer && b.path ? b : null; },
-    playCopy: function (id, s) { if (P.useSource(id, sourceFor(s)) === false) stale(); },
-    play: function (id) { P.playTrack(id); }
+    /* a copy the listener picked from the pooled list plays as the picker's pick does */
+    pick: function (id, s) { useSource({ trackId: id }, s); },
+    /* a version search chose: it plays by the device's rules, the copy found being its evidence as in a row's own Play */
+    playFound: function (id, b) {
+      var from = !App.isSaved(id) && b ? {} : null;
+      if (from) from[id] = { peer: b.peer, path: b.path, result: true };
+      P.playTrack(id, [id], from ? { sources: from } : undefined);
+    },
+    srcRow: srcRow, youtubeRow: youtubeRow, srcTable: srcTable, failedNotes: failedNotes
   };
   /* the rows of a list: a song with several takes once, at its first row */
   function listed(ids) {
@@ -1153,14 +1160,15 @@
     }[pk.sort];
     return rows.sort(by);
   }
-  function srcRow(t, s, i, failed, first) {
+  /* o.act and o.tag: the pooled list of a song's versions (song-groups.js) acts through its own action and names the version */
+  function srcRow(t, s, i, failed, first, o) {
     var f = fmt(s.format), x = s.factors;
     /* what the profile says about the copy: below its minimum, or a peer queue longer than the limit (never auto-picked) */
-    var note = [failed, s.meets === false ? 'below minimum' : '', s.queueTooLong ? 'long queue' : ''].filter(Boolean).join(', ');
+    var note = [o && o.tag, failed, s.meets === false ? 'below minimum' : '', s.queueTooLong ? 'long queue' : ''].filter(Boolean).join(', ');
     var tip = x ? 'format ' + x.format + ' + speed ' + x.speed + ' + free slot ' + x.slot + ' + queue ' + x.queue +
       (x.stalled ? ' - stalled ' + Math.abs(x.stalled) : '') + ' = ' + s.score : 'score ' + s.score;
     return html`<div class="src-row${failed ? ' is-failed' : ''}${s.meets === false ? ' is-below' : ''}${s.preferred ? ' is-preferred' : ''}" role="row">
-      <span class="disc-src__peer" role="cell"><button class="src-row__peer" data-act="disc-use-source" data-id="${t.id}" data-i="${i}" ${first ? raw('autofocus') : ''}
+      <span class="disc-src__peer" role="cell"><button class="src-row__peer" data-act="${o ? o.act : 'disc-use-source'}" data-id="${t.id}" data-i="${i}" ${first ? raw('autofocus') : ''}
         aria-label="Play from ${s.peer}, ${f.label}, score ${s.score}${note ? ', ' + note : ''}${s.preferred ? ', preferred format' : ''}">${icon('peer')}<span class="ellipsis">${s.peer}</span></button>
         ${note ? html`<span class="disc-src__note">${note}</span>` : ''}</span>
       <span role="cell">${ui.qualityChip(s.format)}</span>
@@ -1173,14 +1181,14 @@
   }
   /* the song's YouTube copy (docs/context/youtube.md): after the peers whatever the sort, as it is lossy and has no
      score; "below minimum" as any peer's copy (meets) */
-  function youtubeRow(t, y, first) {
+  function youtubeRow(t, y, first, o, i) {
     /* a song cut from a full-album upload says where in the album it is; word joiners keep the range on one line */
     var f = fmt(y.format), cut = y.section ? ', from the full album, ' + App.fmt.time(y.section[0]) + '\u2060–\u2060' + App.fmt.time(y.section[1]) : '';
-    var below = y.meets === false ? ', below minimum' : '';
+    var below = y.meets === false ? ', below minimum' : '', tag = o && o.tag ? o.tag + ', ' : '';
     return html`<div class="src-row disc-src__youtube${below ? ' is-below' : ''}" role="row">
-      <span class="disc-src__peer" role="cell"><button class="src-row__peer" data-act="disc-use-youtube" data-id="${t.id}" ${first ? raw('autofocus') : ''}
-        aria-label="Play from YouTube, ${f.label}, lossy${below}${cut}">${icon('globe')}<span class="ellipsis">YouTube</span></button>
-        <span class="disc-src__note">lossy${y.official ? ', official upload' : ''}${below}${cut}</span></span>
+      <span class="disc-src__peer" role="cell"><button class="src-row__peer" data-act="${o ? o.act : 'disc-use-youtube'}" data-id="${t.id}" ${o ? raw('data-i="' + i + '"') : ''} ${first ? raw('autofocus') : ''}
+        aria-label="Play from YouTube, ${f.label}, ${tag}lossy${below}${cut}">${icon('globe')}<span class="ellipsis">YouTube</span></button>
+        <span class="disc-src__note">${tag}lossy${y.official ? ', official upload' : ''}${below}${cut}</span></span>
       <span role="cell">${ui.qualityChip(y.format)}</span>
       <span class="src-row__opt" role="cell">${y.sizeBytes ? size(y.sizeBytes / 1e6) : ''}</span>
       <span class="src-row__opt" role="cell"></span><span class="src-row__opt" role="cell"></span><span class="src-row__opt" role="cell"></span>
@@ -1197,15 +1205,19 @@
         action: { label: 'Search again', act: 'disc-src-retry' } });
     }
     var notes = failedNotes(t.id, pk.sources);
-    return html`<div class="src-table disc-src" role="table" aria-label="Sources for ${t.title}">
-      <div class="src-row src-row--head" role="row"><span role="columnheader">peer</span><span role="columnheader">quality</span>
-        <span class="src-row__opt" role="columnheader">size</span><span class="src-row__opt" role="columnheader">speed</span>
-        <span class="src-row__opt" role="columnheader">slot</span><span class="src-row__opt" role="columnheader">queue</span><span role="columnheader">score</span></div>
-      ${sortedSources(t, pk).map(function (r, n) { return srcRow(t, r.s, r.i, notes[r.s.peer], n === 0); })}
+    return srcTable('Sources for ' + t.title, html`${sortedSources(t, pk).map(function (r, n) { return srcRow(t, r.s, r.i, notes[r.s.peer], n === 0); })}
       ${pk.youtube ? youtubeRow(t, pk.youtube, !pk.sources.length) : ''}
       ${pk.error ? html`<div class="src-row disc-src__more" role="row"><span role="cell">${icon('warning', null, 'ic-16')}Stopped asking peers: ${pk.error.message}
           <button class="btn btn--quiet btn--sm" data-act="disc-src-retry">Ask again</button></span></div>`
-        : !pk.done ? html`<div class="src-row disc-src__more" role="row"><span role="cell"><span class="spin-ring" aria-hidden="true"></span>Still searching: more peers may answer</span></div>` : ''}
+        : !pk.done ? html`<div class="src-row disc-src__more" role="row"><span role="cell"><span class="spin-ring" aria-hidden="true"></span>Still searching: more peers may answer</span></div>` : ''}`);
+  }
+  /* the table of copies, its header and label: the picker's, and the pooled list of a song's versions */
+  function srcTable(label, rows) {
+    return html`<div class="src-table disc-src" role="table" aria-label="${label}">
+      <div class="src-row src-row--head" role="row"><span role="columnheader">peer</span><span role="columnheader">quality</span>
+        <span class="src-row__opt" role="columnheader">size</span><span class="src-row__opt" role="columnheader">speed</span>
+        <span class="src-row__opt" role="columnheader">slot</span><span class="src-row__opt" role="columnheader">queue</span><span role="columnheader">score</span></div>
+      ${rows}
     </div>`;
   }
   function pickerMeta(pk) {

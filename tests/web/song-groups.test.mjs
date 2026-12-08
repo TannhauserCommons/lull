@@ -1,5 +1,6 @@
-// Search's song groups (web/screens/song-groups.js, switch song-groups, ADR-0096): the rows a list shows, and what
-// "Play best copy" may pick. The group is the hub's answer for the Hall & Oates song (docs/context/discovery.md).
+// Search's song groups (web/screens/song-groups.js, switch song-groups, ADR-0096): the rows a list shows, what
+// "Play best copy" may pick, and where the controls appear. The group is the hub's answer for the Hall & Oates song
+// (docs/context/discovery.md); a search lists the best match first, which the group's shown track is.
 // Run: node --test tests/web
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -28,22 +29,23 @@ function load(answer) {
   };
   const sandbox = { App, document: { createElement: () => ({}), head: { appendChild() {} } }, console };
   vm.runInNewContext(source, sandbox);
-  const rank = { 'FLAC 16/44.1': 1e4, 'MP3 320': 320 };
   const copies = {};
   App.songGroups.attach({
-    quality: (f) => rank[f] || 0, fmt: (l) => ({ label: l }), copyOf: (id) => copies[id] || null,
-    playCopy: (id, s) => played.push(['copy', id, s.format]), play: (id) => played.push(['play', id]), paint() {}, repaint() {}
+    copyOf: (id) => copies[id] || null, playFound: (id, c) => played.push([id, c && c.peer]), pick() {}, paint() {}
   });
-  return { G: App.songGroups, actions, played, copies };
+  return { App, G: App.songGroups, actions, played, copies };
 }
 const click = (id) => ({ getAttribute: () => id });
+const copy = (peer, score, over = {}) => ({ peer, path: peer + '.flac', score, meets: true, aboveMax: false, queueTooLong: false, leftOut: false, ...over });
+const inResults = { closest: (sel) => (sel === '[data-region="results"]' ? {} : null) };
+const elsewhere = { closest: () => null };
+const plays = (t) => Array.from(t.played, (p) => Array.from(p));
 
-test('a group stands once at its first row, and ids no group holds stand as they are', async () => {
+test('a group stands once at its first row, which is its shown track, and ids no group holds stand as they are', async () => {
   const { G } = load({ groups: [group] });
   await G.sync(['t-song-2', 't-other', 't-edit', 't-song']);
-  assert.deepEqual(Array.from(G.collapse(['t-song-2', 't-other', 't-edit', 't-song']), (r) => r.id), ['t-song', 't-other']);
-  assert.deepEqual(Array.from(G.collapse(['t-song-2', 't-edit']), (r) => r.id), ['t-song-2']);
-  assert.deepEqual(Array.from(G.collapse(['t-song', 't-edit']), (r) => r.id), ['t-song']);
+  assert.deepEqual(Array.from(G.collapse(['t-song-2', 't-other', 't-edit', 't-song']), (r) => r.id), ['t-song-2', 't-other']);
+  assert.deepEqual(Array.from(G.collapse(['t-edit', 't-song']), (r) => r.id), ['t-edit']);
 });
 
 test('a song with one version has no control, one with several has "N versions"', async () => {
@@ -54,20 +56,47 @@ test('a song with one version has no control, one with several has "N versions"'
   assert.ok(control.includes('data-act="sg-open"') && control.includes('3 versions'));
 });
 
-test('Play best copy takes the best studio copy found and never a live take', async () => {
+test('Play best copy takes the best copy within the limits among the studio versions and never a live take or an edit', async () => {
   const t = load({ groups: [group] });
   await t.G.sync(['t-song']);
-  t.copies['t-song-2'] = { format: 'MP3 320' };
-  t.copies['t-edit'] = { format: 'FLAC 16/44.1' };
-  t.copies['t-live'] = { format: 'FLAC 16/44.1' };
+  t.copies['t-song'] = copy('over-cap', 90, { aboveMax: true });
+  t.copies['t-song-2'] = copy('within', 60);
+  t.copies['t-edit'] = copy('edit', 99);
+  t.copies['t-live'] = copy('live', 99);
   t.actions['sg-play'](click('sg-1'));
-  assert.deepEqual(Array.from(t.played, (p) => Array.from(p)), [['copy', 't-edit', 'FLAC 16/44.1']]);
+  assert.deepEqual(plays(t), [['t-song-2', 'within']]);
 });
 
-test('Play best copy with only a live copy found plays the shown track', async () => {
+test('Play best copy stays on the version a search named', async () => {
+  const t = load({ groups: [{ ...group, track: 't-edit' }] });
+  await t.G.sync(['t-edit']);
+  t.copies['t-edit'] = copy('edit', 10);
+  t.copies['t-song'] = copy('plain', 99);
+  t.actions['sg-play'](click('sg-1'));
+  assert.deepEqual(plays(t), [['t-edit', 'edit']]);
+});
+
+test('Play best copy with every copy outside the limits plays the shown track as its own Play does', async () => {
   const t = load({ groups: [group] });
   await t.G.sync(['t-song']);
-  t.copies['t-live'] = { format: 'FLAC 16/44.1' };
+  t.copies['t-song'] = copy('shown', 50, { leftOut: true });
+  t.copies['t-song-2'] = copy('queued', 90, { queueTooLong: true });
+  t.copies['t-live'] = copy('live', 99);
   t.actions['sg-play'](click('sg-1'));
-  assert.deepEqual(Array.from(t.played, (p) => Array.from(p)), [['play', 't-song']]);
+  assert.deepEqual(plays(t), [['t-song', 'shown']]);
+});
+
+test('versions and pooled sources are offered on search rows only', async () => {
+  const t = load({ groups: [group] });
+  await t.G.sync(['t-song']);
+  assert.equal(t.App.hooks.trackVersions('t-song', elsewhere).length, 0);
+  assert.equal(t.App.hooks.trackVersions('t-song', inResults).length, 1);
+  assert.equal(t.G.sources('t-song', elsewhere), false);
+});
+
+test('a new search starts without the last one\'s groups', async () => {
+  const t = load({ groups: [group] });
+  await t.G.sync(['t-song']);
+  t.G.reset();
+  assert.equal(t.G.group('t-song'), null);
 });
