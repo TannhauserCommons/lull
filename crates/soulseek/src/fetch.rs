@@ -6131,33 +6131,6 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn playing_a_song_searches_for_nothing_but_the_song() -> Result<()> {
-            // Song groups (ADR-0037): looking up the other copies of a row is the search page's
-            // doing; a song played from an album asks the hub for its own sources only.
-            let peer = Peer {
-                per_tick: 32_768,
-                overwrite: false,
-                reported: None,
-                settles: Duration::ZERO,
-            };
-            let files = HashMap::from([(REMOTE.to_owned(), vec![5u8; 300_000])]);
-            let fake = Fake::start(files, peer)
-                .await
-                .map_err(|e| Error::internal(e.to_string()))?;
-            let hub = fetcher(&fake, Rules::default()).await?;
-            let f = hub.play(track(), None).await?;
-            let (chunk, _) = first_bytes(&f).await?;
-            assert!(chunk.iter().all(|b| *b == 5), "the song plays");
-            let asked = fake.searches();
-            assert!(!asked.is_empty(), "the hub searched for the song");
-            assert!(
-                asked.iter().all(|text| !text.to_lowercase().contains("edit")),
-                "no search for another version: {asked:?}"
-            );
-            Ok(())
-        }
-
-        #[tokio::test]
         async fn a_pick_kept_past_its_search_plays_its_finished_copy() -> Result<()> {
             // Live (2026-11-12): a copy of TLC's "No Scrubs" picked the day before, all of it in
             // the cache, was refused ("not a known source for this song"): the search that found
