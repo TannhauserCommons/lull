@@ -121,10 +121,17 @@ test('the song\'s menu offers its versions where the row\'s own control is hidde
   await expect(page.locator('.sg-version')).toHaveCount(2);
 });
 
-test('a right-click on the top result opens its menu', async ({ page }) => {
-  await search(page);
-  await page.locator('.disc-top').click({ button: 'right' });
-  await expect(page.locator('.menu, [role="menu"]').first()).toBeVisible();
+test('a right-click on a grouped song as the top result offers its versions and acts on the track shown', async ({ page }) => {
+  await page.goto(`${hub.url}/#/search?q=turning%20the%20distant%20forest`);
+  await page.waitForFunction(() => window.App && App.server && App.server.checked);
+  await settle(page);
+  const top = page.locator('.disc-top');
+  await expect(top.locator('.disc-top__kind')).toHaveText('song');
+  const shown = await top.locator('[data-act="play-track"]').getAttribute('data-id');
+  await top.click({ button: 'right' });
+  await expect(page.getByRole('menuitem', { name: '2 versions' })).toBeVisible();
+  await page.getByRole('menuitem', { name: /add to queue/i }).click();
+  await expect.poll(() => page.evaluate(() => App.player.state.queue.map((q) => q.trackId))).toEqual([shown]);
 });
 
 test('the keyboard reaches the versions control, and Enter on a grouped row plays the track shown', async ({ page }) => {
