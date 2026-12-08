@@ -89,8 +89,8 @@
   }
   /* The sources of a song, and of the other copies folded into its search row (song-groups.js) while the switch is on: each
      answer replaces what that copy gave, and `onUpdate` gets the files merged, the other copies' marked with where they came from. */
-  function watchSongSources(id, onUpdate, forSave) {
-    var rest = !forSave && App.flag('song-groups') && App.songGroups ? App.songGroups.others(id) : [];
+  function watchSongSources(id, onUpdate, forSave, asked) {
+    var rest = !forSave && !asked && App.flag('song-groups') && App.songGroups ? App.songGroups.others(id) : [];
     if (!rest.length) return watchSources(id, onUpdate, forSave);
     var own = null, answers = rest.map(function (c) { return { copy: c.label, track: c.version ? c.id : null, sources: [], youtube: null, done: false }; });
     function emit() {
@@ -1259,7 +1259,7 @@
         if (res.error) pk.error = res.error; else { pk.sources = res.sources; pk.youtube = res.youtube; pk.done = res.done; pk.why = res.why; }
         repaint();
         if (pk.done && !wasDone) App.announce('Search finished: ' + plural(pk.sources.length, 'source'));
-      }, forSave);
+      }, forSave, pk.choose || !!pk.uid);
     };
     sheet = App.openSheet({ title: 'pick a source', wide: true, className: 'disc-sheet disc-picker', body: pickerBody(t, pk),
       foot: html`${choose ? html`<button class="btn" data-act="disc-choose-skip" data-close>${icon('next')}Skip this song</button>` : html`<button class="btn" data-close>Cancel</button>`}<button class="btn btn--primary" data-act="disc-play-best" data-id="${t.id}" data-close>${forSave ? html`${icon('refresh')}Retry with the best source` : html`${icon('play')}Play best source`}</button>`,

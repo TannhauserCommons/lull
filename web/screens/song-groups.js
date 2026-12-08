@@ -52,8 +52,12 @@
     }, []);
   }
 
-  /* groups act on the search page, and on a song that started playing from it (a pick from the player bar elsewhere) */
-  function active(id) { return (App.current && App.current.path === '/search') || !!G.warmed[id]; }
+  /* groups act where the listener chooses from search: the search page, and the song now playing from a search (its source
+     list opened from the player bar elsewhere). A song played from an album, playlist or queue keeps its own sources. */
+  function fromSearch() { var from = App.player && App.player.playingFrom(); return !!from && from.kind === 'search'; }
+  function active(id) {
+    return (App.current && App.current.path === '/search') || (fromSearch() && App.player.currentId() === id);
+  }
 
   /* where a copy's files are said to come from: the other version it is, or the other release it is on */
   function label(v, id) {
@@ -93,7 +97,7 @@
 
   /* the lookups for a song that has just started: its other copies' sources, a few at a time, each song once per search */
   function warm(id) {
-    var waiting = others(id), running = 0;
+    var waiting = fromSearch() ? others(id) : [], running = 0;
     if (!waiting.length || G.warmed[id]) return;
     G.warmed[id] = true;
     (function next() {

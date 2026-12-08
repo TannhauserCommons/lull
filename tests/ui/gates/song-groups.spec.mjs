@@ -91,7 +91,8 @@ test('the same song played from its album looks up no other copy', async ({ page
   await row.hover();
   await row.locator('[data-act="play-track"]').first().click();
   await expect.poll(() => page.evaluate(() => App.player.currentId())).toBe(shown);
-  await page.waitForTimeout(500);
+  await expect.poll(() => page.evaluate(() => App.player.playingFrom().kind)).toBe('album');
+  await page.waitForFunction(() => App.player.state.playing && App.player.state.pos > 0.2);
   expect(asked.filter((id) => id !== shown)).toEqual([]);
 });
 

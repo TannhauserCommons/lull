@@ -25,7 +25,8 @@ function load(answer) {
   const App = {
     data: { api: async () => answer, track: (id) => ({ album: albums[id] || '' }) },
     on: (name, fn) => { handlers[name] = fn; },
-    player: { currentId: () => App.playing },
+    player: { currentId: () => App.playing, playingFrom: () => App.from },
+    from: { kind: 'search' },
     current: { path: '/search' }
   };
   vm.runInNewContext(source, { App, console });
@@ -67,12 +68,25 @@ test('a playing song looks up each other copy once, and a song with no other cop
   assert.deepEqual(t.looked, ['t-song-2', 't-edit']);
 });
 
-test('a song played from an album, a playlist or the queue looks up and lists no other copy', async () => {
+test('a song played from an album, a playlist or the queue looks up and lists no other copy, even from the search page', async () => {
   const t = load({ groups: [group] });
   await t.G.sync(['t-song']);
-  t.App.current.path = '/album/al-1';
+  t.App.from = { kind: 'album' };
   t.play('t-song');
   assert.deepEqual(t.looked, []);
+  t.App.current.path = '/album/al-1';
+  assert.deepEqual(Array.from(t.G.others('t-song')), []);
+  t.play('t-song');
+  assert.deepEqual(t.looked, []);
+  assert.deepEqual(Array.from(t.G.others('t-song')), []);
+});
+
+test('a song played from search and later from its album lists only its own files the second time', async () => {
+  const t = load({ groups: [group] });
+  await t.G.sync(['t-song']);
+  t.play('t-song');
+  t.App.current.path = '/album/al-1';
+  t.App.from = { kind: 'album' };
   assert.deepEqual(Array.from(t.G.others('t-song')), []);
 });
 
