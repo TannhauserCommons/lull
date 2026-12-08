@@ -5,8 +5,9 @@
    - A row with more than one version gets one quiet control, "N versions", which opens a sheet: Play best copy, Sources
      (the copies of every version, pooled) and each version with its own Play and Sources.
    - Play best copy chooses among the studio versions of the shown take's own kind, by the copies search already holds (no
-     lookups) that are within the device's limits, and plays that version as a row's own Play does (the device's format,
-     minimum, cap and fallback rules apply). A search that names an edit stays on it. A version's own Play and Sources stay
+     lookups) that the device's streaming profile allows (its formats, cap and minimum, read from the profile: a search row's
+     copy carries none of the hub's flags), the best quality first, and plays that version as a row's own Play does (the
+     device's rules and fallback apply). A search that names an edit stays on it. A version's own Play and Sources stay
      on that recording.
    - Only rows of the search page offer any of it: the control, the menu item and the pooled Sources.
    Built from lull's row, sheet, chip and pill components, so every design and theme dresses it as it dresses those. */
@@ -83,11 +84,9 @@
       })}</ul>`;
   }
 
-  /* a copy within the device's limits: the format on, under the cap, meeting the minimum and the queue limit */
-  function withinLimits(c) { return !c.leftOut && !c.aboveMax && c.meets !== false && !c.queueTooLong; }
   function sameTags(a, b) { return a.length === b.length && a.every(function (t, i) { return t === b[i]; }); }
   /* The version to play: among the studio versions of the shown take's own kind (a searched edit stays on its edits, a live
-     take on itself), the one whose copy search found scores best within the limits; else the shown track itself. */
+     take on itself), the one whose copy search found has the best quality among those the device's profile allows (a peer's speed never decides it); else the shown track itself. */
   function bestFound(g) {
     var shown = g.versions.filter(function (v) { return v.track === g.track || v.releases.indexOf(g.track) >= 0; })[0];
     var found = { id: g.track, copy: D.copyOf(g.track) };
@@ -96,7 +95,7 @@
     g.versions.filter(function (v) { return !v.live && sameTags(v.tags, shown.tags); }).forEach(function (v) {
       [v.track].concat(v.releases).forEach(function (id) {
         var c = D.copyOf(id);
-        if (c && withinLimits(c) && (!best || c.score > best.copy.score)) best = { id: id, copy: c };
+        if (c && D.streamable(c) && (!best || D.quality(c.format) - D.quality(best.copy.format) || c.score - best.copy.score) > 0) best = { id: id, copy: c };
       });
     });
     return best || found;
