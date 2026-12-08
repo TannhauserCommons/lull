@@ -187,6 +187,15 @@ Code: `src/search/` (`mod.rs` runs a query, `query.rs` matches words, `merge.rs`
 - **`search.catalog`** names the 50 best tracks once every source is in (at the answer when all were in by then).
 **Deezer withholds its catalog where it isn't open.** From the homelab's IP, `/search/track` and `/search/album` answer `data: []` with `total` above zero, and `/infos` says `open: false`. Only `/search/artist` and lookups by id work. Should Deezer be searched for tracks there anyway (before `/infos` has answered), that is named in `errors.deezer` ("isn't open in this country") rather than taken as "nothing found".
 
+## Song groups (ADR-0037, the `song-groups` switch)
+
+Search shows one row per song when the switch is on; off, nothing here exists. The group is a view over the page's existing track ids and is never stored: libraries, likes, history, playlists, the queue and the cache keep track ids.
+
+- **`POST /api/search/groups { trackIds }`** (404 off, at most 400 ids) answers `{ groups: [{ id, track, versions: [{ track, releases: [trackId], tags: [string], live, duration }] }] }` for the ids the catalog holds, in the order of each group's first row; the rest keep their rows. `track` is the shown track (the song itself before its edits), `releases` the same recording on other releases.
+- **The rule** (`search/groups.rs`): same artist (a placed namesake by id; others by loose credit and confirmed whole-credit aliases) and same base title; version tags and lengths within `merge::SAME_LENGTH_S` make one recording on several releases; a missing length, an edit, a remix or another length is a version of its own; a live take is a group alone; a cover is another artist's group. Spelling that only looks alike never groups.
+- **The page** (`web/screens/song-groups.js`) draws each group at its first row, as its shown track, with the track's other versions never rows of their own (so selection and drag only meet shown tracks). A row with several versions carries one "N versions" control (in the row's badges, and beside the top result's actions), which opens a sheet: Play best copy (the best studio copy search already found, else the shown track), Sources for every version (the studio versions' copies pooled, asked three at a time, quality first, a version filter, copies deduplicated by peer and file or YouTube upload, section and format; waiting, no match and service failure told apart) and each version with its own Play and Sources, which stay on that recording. Albums, playlists, mixes and queued rows are untouched.
+- **Not done yet:** the row's own Play choosing across versions, and an upgrade across versions before audio starts.
+
 ## Pictures (`GET /api/catalog/art/{id}?size=96|256|512|1024|2048`)
 
 Served by the hub's picture service (`lull_core::pictures`, [ADR-0033](../adr/0033-one-picture-service-driven-by-the-screen.md)), which library's `/api/art` and Subsonic share; discovery is its finder (`art::Covers`): where each picture comes from.

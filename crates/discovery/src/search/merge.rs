@@ -31,7 +31,7 @@ use crate::sources::{AlbumSource, ArtistInfo, ArtistSource, Release, Song};
 use crate::store;
 
 /// Lengths within this many seconds are the same recording.
-const SAME_LENGTH_S: u32 = 3;
+pub(super) const SAME_LENGTH_S: u32 = 3;
 /// How far the top result leans toward an artist or a full-length album (an album, a
 /// compilation, a soundtrack), then an EP or single, over a track of about the same popularity
 /// ("radiohed" is Radiohead, not their best known song; a soundtrack's name is the soundtrack).

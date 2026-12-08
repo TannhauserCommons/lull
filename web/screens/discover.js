@@ -52,6 +52,7 @@
     var key = had ? (a.getAttribute('data-act') || '') + '|' + (a.getAttribute('data-id') || a.getAttribute('data-q') || '') : null;
     App.patch(el, markup);
     App.syncRows();
+    if (name === 'results') syncGroups();
     if (had) {
       var back = $$('[data-act]', el).filter(function (b) { return (b.getAttribute('data-act') || '') + '|' + (b.getAttribute('data-id') || b.getAttribute('data-q') || '') === key; })[0];
       (back || el.querySelector('button, a[href]') || $('#view')).focus({ preventScroll: true });
@@ -716,6 +717,32 @@
       : top.kind === 'playlist' ? S.cat.playlists.filter(function (p) { return p.id === top.id; })[0] : null);
     return item ? { kind: top.kind, item: item } : null;
   }
+  /* ---------- song groups (switch song-groups, ADR-0096): one row per song, its takes under it ---------- */
+  function groupsOn() { return App.flag('song-groups'); }
+  /* the hub groups what the page shows; the page repaints when its answer changes a row */
+  function syncGroups() {
+    if (!groupsOn() || !S.cat) return;
+    var mine = S.seq, ids = S.cat.tracks.concat(S.onlySoulseek);
+    App.needScript('screens/song-groups.js', 'song groups').then(function () {
+      App.songGroups.attach(groupDeps);
+      return mine === S.seq ? App.songGroups.sync(ids) : false;
+    }).then(function (changed) { if (changed && mine === S.seq) paint('results', resultsBody()); },
+      function (err) { console.warn('Song groups could not load:', err.message); });
+  }
+  var groupDeps = {
+    quality: quality, fmt: fmt, paint: paint, watchSources: function (id, on) { return watchSources(id, on); },
+    repaint: function () { paint('results', resultsBody()); },
+    /* the copy search already found for a song: its best peer file, no lookup */
+    copyOf: function (id) { var b = S.peerSongs[id] && S.peerSongs[id].best; return b && b.peer && b.path ? b : null; },
+    playCopy: function (id, s) { if (P.useSource(id, sourceFor(s)) === false) stale(); },
+    play: function (id) { P.playTrack(id); }
+  };
+  /* the rows of a list: a song with several takes once, at its first row */
+  function listed(ids) {
+    return groupsOn() && App.songGroups ? App.songGroups.collapse(ids) : ids.map(function (id) { return { id: id, group: null }; });
+  }
+  function groupOpener(id, button) { return groupsOn() && App.songGroups ? App.songGroups.opener(App.songGroups.group(id), button) : ''; }
+
   /* the catalogs' answer: top result and songs side by side when there is room, then artists, then releases */
   function catalogBody() {
     var C = S.cat, top = entityOf(C.top);
@@ -726,6 +753,12 @@
         : ui.emptyState({ art: 'moon', title: 'Nothing matches ' + S.q, text: S.slsk ? 'Soulseek peers may still share it: see below.' : 'Type at least three characters to ask Soulseek peers too.' })}</section>`;
     }
     var shown = S.showAll ? tracks : tracks.slice(0, SONGS_MAX);
+    if (groupsOn() && App.songGroups) {
+      /* the limit counts songs, so it applies after grouping */
+      var rows = listed(C.tracks).map(function (r) { return M.track(r.id); }).filter(Boolean);
+      shown = S.showAll ? rows : rows.slice(0, SONGS_MAX);
+      tracks = rows;
+    }
     /* catalogs still answering show in the songs heading, so the line going away moves nothing below it */
     var songsHead = ui.labelRule('songs', { id: 'disc-h-songs', end: pendingLine() });
     return html`<div class="disc-cat__lead">
@@ -764,7 +797,7 @@
     /* a Soulseek row carries its peer count ("N sources") and, for a song not saved, the best file's format */
     var shownTrack = row ? Object.assign({}, t, { sources: row.sources }, !saved && row.best ? { format: row.best.format } : {}) : t;
     /* the "better than saved" marker goes on the artist line, so badges never squeeze the title */
-    return ui.trackRow(shownTrack, { dense: true, showSources: true, index: i + 1, artistEnd: dup ? ui.dupBetter() : '', lazy: ui.lazyRow(i, list.length) });
+    return ui.trackRow(shownTrack, { dense: true, showSources: true, index: i + 1, artistEnd: dup ? ui.dupBetter() : '', badges: groupOpener(t.id), lazy: ui.lazyRow(i, list.length) });
   }
   /* the file each of these songs was found as (peer and path of its search row's best copy): the evidence that plays the
      song the listener picked, the hub checking it against the device's rules; it travels with the row, never the song */
@@ -776,7 +809,7 @@
   /* "Only on Soulseek": songs no catalog knew, built from file tags */
   function soulseekBody() {
     if (!S.slsk) return '';
-    var only = S.onlySoulseek.map(M.track).filter(Boolean);
+    var only = listed(S.onlySoulseek).map(function (r) { return M.track(r.id); }).filter(Boolean);
     /* a popular query leaves hundreds of songs only peers know (196 for "toro": 8,000 DOM nodes, most of the page's weight and
        its style work): the first SONGS_MAX show, the rest on request, as in Songs above */
     var shownOnly = S.showAllOnly ? only : only.slice(0, SONGS_MAX);
@@ -866,6 +899,7 @@
           <button class="btn btn--primary" data-act="play-track" data-id="${t.id}">${icon('play')}${saved ? 'Play' : 'Play best source'}</button>
           ${saved ? '' : html`<button class="btn" data-act="show-sources" data-id="${t.id}">${icon('soulseek')}Pick a source</button>`}
           ${better ? html`<button class="btn" data-act="disc-save-version" data-id="${t.id}">${icon('arrow-up')}Save the better copy</button>` : ui.saveButton(t.id)}
+          ${groupOpener(t.id, true)}
           ${ui.iconButton('radio', 'Start radio from ' + t.title, { 'data-act': 'disc-radio', 'data-kind': 'track', 'data-id': t.id })}
         </div>
         <div data-issue="${t.id}">${saveIssue(t.id)}</div>`;
