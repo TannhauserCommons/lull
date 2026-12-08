@@ -65,7 +65,7 @@ test('the player\'s source list for a grouped song lists the files of every copy
   await expect(note).toHaveText(/\S/);
 });
 
-test('picking a file of the other copy plays under the song that is shown, never another song', async ({ page }) => {
+test('picking a file of another version plays that version\'s own track, which the hub accepts it for', async ({ page }) => {
   await search(page);
   const row = turning(page);
   const shown = await row.getAttribute('data-track-id');
@@ -73,8 +73,26 @@ test('picking a file of the other copy plays under the song that is shown, never
   await page.getByRole('menuitem', { name: /show sources/i }).click();
   const other = page.locator(`.disc-picker .src-row__peer:not([aria-label*="peer-${shown}"])`).first();
   await expect(other).toBeVisible();
+  const peer = (await other.getAttribute('aria-label')).match(/peer-(t-[0-9a-f]+)/)[1];
   await other.click();
+  await expect.poll(() => page.evaluate(() => App.player.currentId())).toBe(peer);
+  expect(peer).not.toBe(shown);
+});
+
+test('the same song played from its album looks up no other copy', async ({ page }) => {
+  await search(page);
+  const shown = await turning(page).getAttribute('data-track-id');
+  const album = await page.evaluate((id) => App.data.track(id).albumId, shown);
+  await page.evaluate((al) => { location.hash = '#/album/' + al; }, album);
+  await expect(page).toHaveURL(/#\/album\//);
+  await settle(page);
+  const asked = sourceRequests(page);
+  const row = page.locator(`.trow[data-track-id="${shown}"]`).first();
+  await row.hover();
+  await row.locator('[data-act="play-track"]').first().click();
   await expect.poll(() => page.evaluate(() => App.player.currentId())).toBe(shown);
+  await page.waitForTimeout(500);
+  expect(asked.filter((id) => id !== shown)).toEqual([]);
 });
 
 test('right-click on a grouped row opens the track menu with Go to artist, as on any row', async ({ page }) => {
