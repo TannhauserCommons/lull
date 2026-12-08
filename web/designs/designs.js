@@ -528,6 +528,10 @@
       if (hasPart(c, 'cover')) return c.track ? c.parts.cover(c.track, size(el, 64)) : '';
       return D.heroCover(c.track, size(el, 56));
     },
+    /* the playing song's artist and album as links to their pages: drawn here so a theme that places them in the hero
+       or Home's lead needs no parts.js (the catalogue draws the same two for every other slot) */
+    'artist-link': function (c) { return c.track && window.App ? String(App.ui.metadataLink('artist', c.track.artistId, c.track.artist)) : ''; },
+    'album-link': function (c) { return c.track && window.App ? String(App.ui.metadataLink('album', c.track.albumId, c.track.album)) : ''; },
     seek: function () { return window.App ? App.ui.seekBar({ bind: 'player', label: 'Seek' }) : ''; },
     /* where the song plays from: the link Now Playing shows (App.ui.playingFrom), refreshed in place by now.js; label
        is its words before the place's name */
