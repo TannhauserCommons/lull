@@ -2165,8 +2165,9 @@
     if (n > 0) items.push({ label: 'Move up', icon: 'chevron-up', run: function () { if (!custom) return sortNeeded(p); moveItems(p, [itemAt(n)], itemAt(n - 1)); } });
     if (n < shown.length - 1) items.push({ label: 'Move down', icon: 'chevron-down', run: function () { if (!custom) return sortNeeded(p); moveItems(p, [itemAt(n)], itemAt(n + 2)); } });
     if (t) {
-      items.push({ label: 'Go to album', icon: 'library', run: function () { App.go('/album/' + t.albumId); } });
-      items.push({ label: 'Go to artist', icon: 'peer', run: function () { App.go('/artist/' + t.artistId); } });
+      var album = App.destination({ kind: 'album', id: t.albumId }), artist = App.destination({ kind: 'artist', id: t.artistId });
+      if (album) items.push({ label: 'Go to album', icon: 'library', run: function () { App.go(album.path); } });
+      if (artist) items.push({ label: 'Go to artist', icon: 'peer', run: function () { App.go(artist.path); } });
       items.push(App.coverItem('track', id));
       items.push({ label: 'Show sources', icon: 'soulseek', run: function () { App.hooks.sourcePicker(id); } });
     }

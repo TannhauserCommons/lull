@@ -102,6 +102,22 @@ test('approved metadata navigation opens the playing copy details without changi
   expect(await page.evaluate(() => App.player.currentId())).toBe(playing);
 });
 
+test('approved metadata navigation keeps album and artist destinations in a playlist row menu', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openScreen(page, `/playlist/${ids.playlist}`, { clock: false });
+  const row = page.locator('#view .trow[data-track-id]').first();
+  const id = await row.getAttribute('data-track-id');
+  const track = await page.evaluate((id) => App.data.track(id), id);
+  await row.locator('.trow__more button').click();
+  await page.getByRole('menuitem', { name: 'Go to album' }).click();
+  await expect(page).toHaveURL(new RegExp(`#/album/${encodeURIComponent(track.albumId)}$`));
+  await page.goBack();
+  await row.locator('.trow__more button').click();
+  await page.getByRole('menuitem', { name: 'Go to artist' }).click();
+  await expect(page).toHaveURL(new RegExp(`#/artist/${encodeURIComponent(track.artistId)}$`));
+  expect(await page.evaluate(() => App.player.currentId())).toBeFalsy();
+});
+
 test('approved metadata navigation opens an Activity song artist without starting playback', async ({ page }) => {
   await openScreen(page, '/home', { clock: false });
   const id = await spareSong(page);
