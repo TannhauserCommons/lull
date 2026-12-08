@@ -6,7 +6,7 @@ mod keyring;
 mod update;
 
 use crate::hub;
-use crate::pages::{self, Appearance, Unreachable};
+use crate::pages::{self, Appearance, Return, Unreachable};
 use crate::pairing;
 use crate::reconnect;
 use crate::store::Store;
@@ -150,7 +150,7 @@ fn resolve(app: &AppHandle) -> Result<(), String> {
     let phone = app.state::<Phone>();
     let appearance = Appearance::default();
     let (Some(origin), Some(token)) = (phone.settings().hub, phone.token()) else {
-        return navigate(app, pages::connect(None, false, &appearance));
+        return navigate(app, pages::connect(None, false, Return::Nowhere, &appearance));
     };
     let origin = Url::parse(&origin).map_err(|e| e.to_string())?;
     let probe: reconnect::Probe = {
@@ -185,7 +185,10 @@ fn reached(app: &AppHandle, origin: &Url, token: &str, paired: bool) -> Result<(
     if paired {
         open_hub(app, origin, token)
     } else {
-        navigate(app, pages::connect(Some(origin), true, &Appearance::default()))
+        navigate(
+            app,
+            pages::connect(Some(origin), true, Return::Nowhere, &Appearance::default()),
+        )
     }
 }
 
@@ -246,6 +249,8 @@ pub enum WindowAction {
     Retry,
     /// Unreachable page: pair with another hub.
     ChangeServer,
+    /// Cancel on the connect page: the paired hub, as it was.
+    Cancel,
 }
 
 #[tauri::command]
@@ -269,7 +274,24 @@ pub async fn window_action(app: AppHandle, request: WindowAction) -> Result<(), 
             }
             Ok(())
         }
-        WindowAction::ChangeServer => navigate(&app, pages::connect(None, false, &Appearance::default())),
+        WindowAction::ChangeServer => navigate(&app, pages::connect(None, false, back(&app), &Appearance::default())),
+        WindowAction::Cancel => match back(&app) {
+            Return::ChosenHub => {
+                open_chosen(&app);
+                Ok(())
+            }
+            Return::Nowhere => Err("No hub paired yet to go back to".into()),
+        },
+    }
+}
+
+/// Where the connect page goes back to: the paired hub, until another is paired.
+fn back(app: &AppHandle) -> Return {
+    let phone = app.state::<Phone>();
+    if phone.settings().hub.is_some() && phone.token().is_some() {
+        Return::ChosenHub
+    } else {
+        Return::Nowhere
     }
 }
 

@@ -17,7 +17,7 @@ use crate::desktop::state::{Desktop, NowPlaying};
 use crate::desktop::theme;
 use crate::desktop::updater;
 use crate::hub;
-use crate::pages;
+use crate::pages::{self, Return};
 use crate::reconnect;
 use crate::updates::Report;
 use lull_server::managed::tailscale::{self, Status};
@@ -46,9 +46,12 @@ pub enum WindowAction {
     Pair { url: String, code: String },
     /// Welcome page: pair with a hub elsewhere.
     Connect,
-    /// Unreachable page or Settings > App: back to the welcome page to pick a hub.
+    /// Settings > App, the unreachable or hub-error page, or Back on the connect page: the welcome page, to
+    /// pick a hub.
     ChangeServer,
-    /// Unreachable or hub-error page, or "back" on the welcome page: open the chosen hub again.
+    /// Cancel on the welcome or connect page: the hub chosen before, as it was.
+    Cancel,
+    /// Unreachable or hub-error page: open the chosen hub again.
     Retry,
     /// The "keep playing in the tray?" dialog.
     CloseChoice { keep: bool, remember: bool },
@@ -73,8 +76,12 @@ pub async fn window_action(app: AppHandle, request: WindowAction) -> Result<(), 
             main_window::open_chosen(&app)
         }
         WindowAction::Pair { url, code } => return pair(&app, &url, code).await,
-        WindowAction::Connect => main_window::open_page(&app, pages::connect(None, false, &appearance)),
-        WindowAction::ChangeServer => main_window::open_page(&app, pages::welcome(&appearance)),
+        WindowAction::Connect => main_window::open_page(&app, pages::connect(None, false, back(&app), &appearance)),
+        WindowAction::ChangeServer => main_window::open_page(&app, pages::welcome(back(&app), &appearance)),
+        WindowAction::Cancel => match back(&app) {
+            Return::ChosenHub => main_window::open_chosen(&app),
+            Return::Nowhere => return Err("No hub chosen yet to go back to".into()),
+        },
         WindowAction::Retry => {
             recovery::forget(&app, main_window::LABEL);
             // the unreachable page: the reconnect running tries at once, and says how it went
@@ -114,6 +121,15 @@ async fn pair(app: &AppHandle, url: &str, code: String) -> Result<(), String> {
         app.restart();
     }
     main_window::open_hub(app, &origin, &token).map_err(|e| e.to_string())
+}
+
+/// Where the pages choosing a hub go back to: the hub chosen before, until one is picked.
+fn back(app: &AppHandle) -> Return {
+    if app.state::<Desktop>().settings().hub.is_some() {
+        Return::ChosenHub
+    } else {
+        Return::Nowhere
+    }
 }
 
 /// Stores the hub choice. A different hub means a different device: its token goes with it.

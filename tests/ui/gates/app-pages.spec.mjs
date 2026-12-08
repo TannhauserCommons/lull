@@ -190,6 +190,47 @@ test('the unreachable page shows how the wrapper reconnects, and keeps no timer 
   await expect(label).toHaveText('trying now');
 });
 
+// Changing the hub from Settings › App or from a page saying the hub can't be used has a way back: Cancel, which the app
+// answers by opening the hub it already uses, its pairing untouched (app/src/pages.rs, Return). First run has no hub to
+// go back to, so no Cancel; the desktop's connect page keeps its Back to the welcome page, and a phone's scans instead.
+test('the pages choosing a hub offer Cancel only when the app has a hub to go back to', async ({ browser }) => {
+  const actions = (p) => p.locator('[data-dk-welcome], [data-dk-connect]').getByRole('button')
+    .filter({ hasNotText: /This computer|Connect to a hub|Search again/ }).allTextContents();
+  const open = async (hash, viewport) => {
+    const p = await browser.newPage(viewport ? { viewport } : {});
+    await openWrapper(p, `${hash}&design=lull&theme=day`, null);
+    return p;
+  };
+  const sends = async (p, name) => {
+    await p.getByRole('button', { name, exact: true }).click();
+    return p.evaluate(() => window.__bridge.last.window_action);
+  };
+
+  // first run
+  let p = await open('view=welcome');
+  await expect(p.locator('[data-dk-welcome] .dk-choice')).toHaveCount(2);
+  expect(await actions(p), 'first run: the welcome page').toEqual([]);
+  await p.close();
+  p = await open('view=connect&phone=1', { width: 390, height: 844 });
+  expect(await actions(p), 'first run: a phone\'s connect page').toEqual(['Scan the QR code', 'Pair']);
+  await p.close();
+
+  // Settings › App's Change hub, or the unreachable page's
+  p = await open('view=welcome&cancel=1');
+  expect(await actions(p)).toEqual(['Cancel']);
+  expect(await sends(p, 'Cancel')).toEqual({ request: { action: 'cancel' } });
+  await p.close();
+  p = await open('view=connect&cancel=1');
+  expect(await actions(p), 'the desktop\'s connect page').toEqual(['Back', 'Cancel', 'Pair']);
+  expect(await sends(p, 'Back'), 'Back is still the welcome page').toEqual({ request: { action: 'change-server' } });
+  expect(await sends(p, 'Cancel')).toEqual({ request: { action: 'cancel' } });
+  await p.close();
+  p = await open('view=connect&phone=1&cancel=1', { width: 390, height: 844 });
+  expect(await actions(p), 'a phone\'s connect page').toEqual(['Scan the QR code', 'Cancel', 'Pair']);
+  expect(await sends(p, 'Cancel')).toEqual({ request: { action: 'cancel' } });
+  await p.close();
+});
+
 // The player's words reach the mini player windows too (docs/themes.md, The player's words): main's view carries the
 // state and lull's words for it, set on [data-dk-player] as data-status, data-status-text and --status-text.
 test('the mini player windows carry the player\'s state and its words, for a theme to show', async ({ page }) => {

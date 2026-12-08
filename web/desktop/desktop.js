@@ -314,8 +314,13 @@
     st.innerHTML = status(kind, text);
   }
 
+  /* Cancel on the pages that choose a hub, when the app has a hub to go back to (o.cancel: Settings or a page saying
+     the chosen hub can't be used, never first run); the app opens that hub again as it was */
+  function cancelButton(o) { return o.cancel ? '<button type="button" class="btn" data-dk="cancel">Cancel</button>' : ''; }
+
   /* Welcome: this computer is the hub, or a hub elsewhere (ADR-0006). */
-  D.welcomePage = function () {
+  D.welcomePage = function (o) {
+    o = o || {};
     return page('<section class="card dk-card" aria-labelledby="dk-w-title" data-dk-welcome>' +
       '<h1 class="dk-card__title" id="dk-w-title">where does your music live?</h1>' +
       '<p class="dk-card__lede">One computer is your hub: it keeps your library, finds music on Soulseek and remembers what you play. Your other devices pair with it.</p>' +
@@ -324,15 +329,17 @@
       '<span class="dk-choice__text">lull runs here. Next, choose a music folder or your Jellyfin server, then Soulseek and Last.fm.</span></button>' +
       '<button type="button" class="dk-choice" data-dk="connect"><span class="dk-choice__title">Connect to a hub</span>' +
       '<span class="dk-choice__text">Your hub runs on another computer or a server. You&rsquo;ll need a pair code from it.</span></button>' +
-      '</div><div class="dk-status" role="status" data-state="idle" hidden></div></section>');
+      '</div><div class="dk-status" role="status" data-state="idle" hidden></div>' +
+      (o.cancel ? '<div class="dk-actions">' + cancelButton(o) + '</div>' : '') + '</section>');
   };
   function useThisComputer(card) {
-    $$('.dk-choice', card).forEach(function (b) { b.disabled = true; });
+    // starting the hub here is a choice made: no cancelling it halfway
+    $$('.dk-choice, [data-dk="cancel"]', card).forEach(function (b) { b.disabled = true; });
     var st = $('.dk-status', card); st.hidden = false;
     setStatus(card, 'busy', 'Starting your hub&hellip;');
     // on success the app loads the hub's own setup in this window; a failure shows the hub-error page
     D.windowAction('this-computer').catch(function (err) {
-      $$('.dk-choice', card).forEach(function (b) { b.disabled = false; });
+      $$('.dk-choice, [data-dk="cancel"]', card).forEach(function (b) { b.disabled = false; });
       setStatus(card, 'error', esc(String(err)));
     });
   }
@@ -354,10 +361,10 @@
       '<div class="field"><label class="field__label" for="dk-code">Pair code</label>' +
       '<input class="input dk-code" id="dk-code" name="code" type="text" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="6" placeholder="ABC123"></div>' +
       '<div class="dk-status" role="status" data-state="idle">' + status('info', 'lull checks the hub before pairing.') + '</div>' +
-      '<div class="dk-actions">' + (o.phone
+      '<div class="dk-actions"' + (o.phone ? ' data-dk-fill' : '') + '>' + (o.phone
         ? '<button type="button" class="btn" data-dk="scan">Scan the QR code</button>'     // phones can't be hubs: no way back to the welcome page
         : '<button type="button" class="btn" data-dk="change-server">Back</button>') +
-      '<button type="submit" class="btn btn--primary">Pair</button></div>' +
+      cancelButton(o) + '<button type="submit" class="btn btn--primary">Pair</button></div>' +
       '</form></section>');
   };
   function discover(card) {
@@ -770,7 +777,7 @@
     if (scope && MINI_KEYS[act] === 'main') return toMain(act);
     var card = el.closest('[data-dk-connect]');
     switch (act) {
-      case 'minimize': case 'maximize': case 'close': case 'full': case 'mini-close': case 'change-server': case 'connect':
+      case 'minimize': case 'maximize': case 'close': case 'full': case 'mini-close': case 'change-server': case 'connect': case 'cancel':
         return D.windowAction(act).catch(logFailure(act));
       case 'restart-hub': return D.windowAction('retry').catch(logFailure('restart hub'));
       case 'this-computer': return useThisComputer(el.closest('[data-dk-welcome]'));
@@ -850,8 +857,8 @@
   D.mountPage = function () {
     var q = new URLSearchParams(location.hash.slice(1)), view = q.get('view'), host = $('#dk-root');
     var pages = {
-      welcome: ['Welcome to lull', function () { return D.welcomePage(); }],
-      connect: ['Connect to your hub', function () { return D.connectPage({ url: q.get('url'), unpaired: !!q.get('unpaired'), phone: !!q.get('phone') }); }],
+      welcome: ['Welcome to lull', function () { return D.welcomePage({ cancel: !!q.get('cancel') }); }],
+      connect: ['Connect to your hub', function () { return D.connectPage({ url: q.get('url'), unpaired: !!q.get('unpaired'), phone: !!q.get('phone'), cancel: !!q.get('cancel') }); }],
       offline: ['Can’t reach your hub', function () { return D.offlinePage({ url: q.get('url'), error: q.get('error'), last: q.get('last') }); }],
       'hub-error': ['Your hub didn’t start', function () { return D.hubErrorPage({ error: q.get('error') }); }],
       crashed: ['lull stopped working', function () { return D.crashedPage(); }]

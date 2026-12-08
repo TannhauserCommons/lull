@@ -22,21 +22,42 @@ pub fn is_local(url: &Url) -> bool {
     url.as_str().starts_with(BASE.trim_end_matches("desktop/wrapper.html"))
 }
 
+/// Where a page choosing a hub goes when the listener cancels it. Picking a hub, pairing included, is
+/// the only thing that changes which hub the app uses, so leaving without a pick goes back to the hub
+/// chosen before.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Return {
+    /// First run, or the chosen hub has unpaired this app: there is no hub to go back to.
+    Nowhere,
+    /// Settings or a page saying the chosen hub can't be used: Cancel opens that hub again.
+    ChosenHub,
+}
+
 /// First run, and "Change hub…": this computer, or a hub elsewhere.
 #[cfg(desktop)]
-pub fn welcome(appearance: &Appearance) -> tauri::Result<Url> {
-    page("welcome", appearance, &[])
+pub fn welcome(back: Return, appearance: &Appearance) -> tauri::Result<Url> {
+    page("welcome", appearance, &[("cancel", flag(back == Return::ChosenHub))])
 }
 
 /// Pair with a hub elsewhere: hubs found on the network, or an address, then a pair code.
-/// `unpaired`: this hub knew the app once and has since unpaired it.
-pub fn connect(hub: Option<&Url>, unpaired: bool, appearance: &Appearance) -> tauri::Result<Url> {
+/// `unpaired`: this hub knew the app once and has since unpaired it. A phone's page scans the hub's
+/// QR code instead of going back to the welcome page, since a phone is never a hub.
+pub fn connect(hub: Option<&Url>, unpaired: bool, back: Return, appearance: &Appearance) -> tauri::Result<Url> {
     let url = hub.map(Url::as_str).unwrap_or_default();
     page(
         "connect",
         appearance,
-        &[("url", url), ("unpaired", if unpaired { "1" } else { "" })],
+        &[
+            ("url", url),
+            ("unpaired", flag(unpaired)),
+            ("phone", flag(cfg!(target_os = "android"))),
+            ("cancel", flag(back == Return::ChosenHub)),
+        ],
     )
+}
+
+fn flag(on: bool) -> &'static str {
+    if on { "1" } else { "" }
 }
 
 /// The hub on this computer didn't start; `error` says why.
@@ -75,7 +96,6 @@ pub struct Mini {
 
 #[cfg(desktop)]
 pub fn mini(o: Mini, appearance: &Appearance) -> tauri::Result<Url> {
-    let flag = |on: bool| if on { "1" } else { "" };
     page(
         o.view,
         appearance,
@@ -194,6 +214,31 @@ mod tests {
         );
         let hub = Url::parse("https://lull.example.ts.net/").map_err(|e| e.to_string())?;
         assert_eq!(fresh(hub.clone()), hub, "the hub's own URL is left as it is");
+        Ok(())
+    }
+
+    /// The page shows Cancel for `cancel` in its hash (desktop.js, mountPage); first run must not get it.
+    #[test]
+    fn a_page_choosing_a_hub_offers_cancel_only_with_a_hub_to_go_back_to() -> Result<(), String> {
+        let appearance = Appearance::default();
+        let hash = |url: tauri::Result<Url>| url.map_err(|e| e.to_string()).map(|u| u.fragment().map(str::to_owned));
+        assert_eq!(
+            hash(welcome(Return::ChosenHub, &appearance))?.as_deref(),
+            Some("view=welcome&design=lull&theme=system&cancel=1")
+        );
+        assert_eq!(
+            hash(welcome(Return::Nowhere, &appearance))?.as_deref(),
+            Some("view=welcome&design=lull&theme=system")
+        );
+        assert_eq!(
+            hash(connect(None, false, Return::ChosenHub, &appearance))?.as_deref(),
+            Some("view=connect&design=lull&theme=system&cancel=1")
+        );
+        let hub = Url::parse("http://192.168.1.20:8484/").map_err(|e| e.to_string())?;
+        assert_eq!(
+            hash(connect(Some(&hub), true, Return::Nowhere, &appearance))?.as_deref(),
+            Some("view=connect&design=lull&theme=system&url=http%3A%2F%2F192.168.1.20%3A8484%2F&unpaired=1")
+        );
         Ok(())
     }
 
