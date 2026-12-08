@@ -316,7 +316,7 @@
     var a = M.album(t.albumId);
     return html`<p class="now-head__from">${fromLine()}</p>
       <h1 class="t-title-xl now-head__title">${t.title}</h1>
-      <p class="now-head__by"><a class="link" href="#/artist/${t.artistId}">${t.artist}</a>, <a class="link-plain" href="#/album/${t.albumId}">${t.album}${a && a.type !== 'album' ? ' ' + a.type : ''}</a>${t.year ? ', ' + t.year : ''}</p>
+      <p class="now-head__by">${ui.metadataLink('artist', t.artistId, t.artist, { cls: 'link' })}${t.album ? html`, ${ui.metadataLink('album', t.albumId, t.album + (a && a.type !== 'album' ? ' ' + a.type : ''), { cls: 'link-plain' })}` : ''}${t.year ? ', ' + t.year : ''}</p>
       <div class="now-head__chips">${t.tags.map(function (g) { return ui.tagChip(g); })}${reasonFor(t)}</div>`;
   }
   function actionRow() {
@@ -366,7 +366,7 @@
   }
   function sourceDetails(t) {
     var src = peerSource(t), lib = fromLibrary(), cp = P.playingCopy(), known = sources[t.id] && sources[t.id].data;
-    var rows = [['Album', html`<a class="link" href="#/album/${t.albumId}">${t.album}</a>${t.year ? ', ' + t.year : ''}`],
+    var rows = [['Album', html`${ui.metadataLink('album', t.albumId, t.album || 'Unknown', { cls: 'link' })}${t.year ? ', ' + t.year : ''}`],
       ['Format', cp.format || 'unknown']];
     if (!lib && ps.peer) {
       rows.push(['Peer', ps.peer.name + ', source ' + rankOf(ps.peer.rank)]);
@@ -1316,8 +1316,8 @@
       <section class="nowcol__ly" data-nowcol="lyrics" aria-label="Lyrics">${lyricsBlock('col')}</section>`;
   }
   function colInfo(t) {
-    return html`${ui.playingFrom('nowcol__from')}<a class="nowcol__song" href="#/album/${t.albumId}">${t.title}</a>
-      <a class="nowcol__artist" href="#/artist/${t.artistId}">${t.artist}</a><a class="nowcol__album" href="#/album/${t.albumId}">${t.album}</a>`;
+    return html`${ui.playingFrom('nowcol__from')}${ui.metadataLink('album', t.albumId, t.title, { cls: 'nowcol__song' })}
+      ${ui.metadataLink('artist', t.artistId, t.artist, { cls: 'nowcol__artist' })}${ui.metadataLink('album', t.albumId, t.album, { cls: 'nowcol__album' })}`;
   }
   App.nowColumn = {
     render: function (host) { if (!host) return; swap(host, colBody()); lyMountAll(); }

@@ -4472,6 +4472,7 @@
   /* a song's menu (its "…" in any list, a right-click on it) */
   function trackMenu(id, anchor) {
     var t = M.track(id); if (!t) return;
+    var album = App.destination({ kind: 'album', id: t.albumId }), artist = App.destination({ kind: 'artist', id: t.artistId });
     App.menu(anchor, [
       { label: 'Play next', icon: 'queue', run: function () { P.playNext([id], { sources: resultSources(anchor) }); } },
       { label: 'Add to queue', icon: 'plus', run: function () { P.addToQueue([id], { sources: resultSources(anchor) }); } },
@@ -4481,11 +4482,11 @@
       App.downloads.has(id) ? { label: 'Remove download', icon: 'downloaded', run: function () { App.downloads.remove([id]); } }
         : { label: 'Download', icon: 'download', run: function () { App.downloads.keep({ kind: 'track', id: id }, [id]); } },
       'sep',
-      { label: 'Go to album', icon: 'library', run: function () { App.go('/album/' + t.albumId); } },
-      { label: 'Go to artist', icon: 'peer', run: function () { App.go('/artist/' + t.artistId); } },
+      album ? { label: 'Go to album', icon: 'library', run: function () { App.go(album.path); } } : null,
+      artist ? { label: 'Go to artist', icon: 'peer', run: function () { App.go(artist.path); } } : null,
       App.coverItem('track', id),
       { label: 'Show sources', icon: 'soulseek', run: function () { App.hooks.sourcePicker(id); } }
-    ], { label: 'Actions for ' + t.title });
+    ].filter(Boolean), { label: 'Actions for ' + t.title });
   }
   App.itemMenus.track = trackMenu;
   /* several selected songs (section 11, selecting rows): their "…" and right-click act on all of them */
@@ -4518,18 +4519,19 @@
     ];
     if (!t) { App.menu(anchor, views, { label: 'More player actions' }); return; }
     var liked = App.isLiked(t.id), saved = App.isSaved(t.id);
+    var album = App.destination({ kind: 'album', id: t.albumId }), artist = App.destination({ kind: 'artist', id: t.artistId });
     App.menu(anchor, [
       { label: liked ? 'Remove from Liked' : 'Like', icon: liked ? 'heart-fill' : 'heart', run: function () { App.toggleLike(t.id); } },
       { label: saved ? 'In your library' : 'Save to library', icon: saved ? 'saved' : 'save', run: function () { if (!saved) App.saves.start([t.id]); } },
       { label: 'Add to playlist', icon: 'playlists', run: function () { App.hooks.addToPlaylist([t.id]); } },
-      { label: 'Go to album', icon: 'library', run: function () { App.go('/album/' + t.albumId); } },
-      { label: 'Go to artist', icon: 'peer', run: function () { App.go('/artist/' + t.artistId); } },
+      album ? { label: 'Go to album', icon: 'library', run: function () { App.go(album.path); } } : null,
+      artist ? { label: 'Go to artist', icon: 'peer', run: function () { App.go(artist.path); } } : null,
       App.coverItem('track', t.id),
       { label: 'Start radio', icon: 'radio', run: function () { startRadio({ kind: 'track', id: t.id }); } },
       { label: 'Show source', icon: 'soulseek', run: function () { App.hooks.sourceDetails(); } },
       { label: 'Copy link', icon: 'link', run: function () { App.copyShareLink('track', t.id); } },
       'sep'
-    ].concat(views), { label: 'More player actions' });
+    ].filter(Boolean).concat(views), { label: 'More player actions' });
   }
   Object.assign(actions, {
     'noop': function () {},

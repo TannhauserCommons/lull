@@ -349,7 +349,8 @@ The state shape and methods are DESIGN.md 7.8; the insides:
   app.js gives each kind its icon, its page (radio and the queue have none) and its live name (a renamed playlist).
   - **Shown** by `ui.playingFrom(cls, label)`: the player bar (`.pbar__from`; the title opens the same place, the
     album when it has no page), Now Playing (`.now-head__from`, and a theme's `playing-from` part), the Now column, the
-    queue (its heading, and "next from <place>"), the phone mini player (`.mini__from`, text only).
+    queue (its heading, and "next from <place>"), and the phone mini player (`.mini__from`). `App.destination` resolves
+    artist and album IDs and playing origins through the same place paths; missing IDs have no destination.
   - **Opened** by `App.goPlaying()` (`data-act="go-playing"`): the place's page, the playing row scrolled to the
     middle, focused and lit (`.is-revealed`, 1.8 s), waiting up to 6 s for the page's read; radio and the queue open
     the queue.
