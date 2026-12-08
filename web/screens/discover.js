@@ -92,7 +92,7 @@
   function watchSongSources(id, onUpdate, forSave) {
     var rest = !forSave && App.flag('song-groups') && App.songGroups ? App.songGroups.others(id) : [];
     if (!rest.length) return watchSources(id, onUpdate, forSave);
-    var own = null, answers = rest.map(function (c) { return { copy: c.label, sources: [], youtube: null, done: false }; });
+    var own = null, answers = rest.map(function (c) { return { copy: c.label, track: c.version ? c.id : null, sources: [], youtube: null, done: false }; });
     function emit() {
       var m = App.songGroups.merge(own.sources, own.youtube, answers);
       onUpdate({ sources: m.sources, youtube: m.youtube, done: own.done && answers.every(function (a) { return a.done; }), why: own.why });
@@ -1287,7 +1287,9 @@
       App.toast('Retrying the save from ' + s.peer + ', ' + fmt(s.format).label, { confirms: true, group: 'source', icon: 'soulseek' });
       return;
     }
-    if (P.useSource(pk.trackId, pk.job ? Object.assign(sourceFor(s), { job: pk.job }) : sourceFor(s), pk.uid) === false) return stale();
+    /* a file found for another version of the song plays that version's own track: the hub accepts a file only for its recording */
+    var track = !pk.job && !pk.uid && s.track ? s.track : pk.trackId;
+    if (P.useSource(track, pk.job ? Object.assign(sourceFor(s), { job: pk.job }) : sourceFor(s), pk.uid) === false) return stale();
     /* a YouTube copy's format already names YouTube ("YouTube · Opus 160") */
     var label = s.peer === 'YouTube' ? String(s.format).replace(/^YouTube · /, '') : fmt(s.format).label;
     App.toast((note ? 'Trying ' + s.peer + ' again, ' : 'Playing from ' + s.peer + ', ') + label, { confirms: true, group: 'source', icon: s.peer === 'YouTube' ? 'globe' : 'soulseek' });
