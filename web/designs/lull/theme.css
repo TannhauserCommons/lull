@@ -601,8 +601,6 @@
 :root[data-design="lull"] .pbar .vol .seek__played { background: linear-gradient(180deg, #b39dff, #6a3fe4); }
 :root[data-design="lull"] .pbar .vol .seek__knob { inset: auto; width: 16px; height: 16px; top: -8px; left: -8px; margin: 0; border: 0; border-radius: 50%; background: var(--v-chrome-key); box-shadow: var(--v-chrome-sh); }
 :root[data-design="lull"] .pbar__xfade { color: var(--fg-sky); }
-/* the idle hint ("Search or pick something from Home") never runs out of its readout */
-:root[data-design="lull"] .pbar__idle > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 :root[data-design="lull"] .pbar__idle .ic { color: var(--l-liquid); }
 /* desk: the middle is one line along the tube (beads, the lit tube, beads); play moves to the disc's hub, centred on it
    (the disc is 104 px from the bar's left edge, so its centre is 52 px in; the key is 48 px) */

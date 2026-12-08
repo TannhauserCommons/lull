@@ -1410,6 +1410,8 @@ textarea.input { height: auto; min-height: 96px; padding: var(--sp-3) var(--sp-4
 .pbar__private .ic, .mini__private .ic { color: var(--accent-ui); }
 .pbar__xfade i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent-ui); }
 .pbar__idle { display: flex; align-items: center; gap: var(--sp-3); color: var(--fg-2); font: var(--t-meta); }
+/* the hint ("Search or pick something from Home") never runs out of its readout: past three lines it ends in an ellipsis */
+.pbar__idle > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .pbar[data-status="idle"] .pbar__seek, .pbar[data-status="idle"] .pbar__badges { visibility: hidden; }
 .pbar__save-step { position: absolute; right: -4px; bottom: -4px; padding: 1px 3px 0; border-radius: 4px; background: var(--pink); color: var(--ink); font: var(--t-px); pointer-events: none; }
 
@@ -1564,6 +1566,8 @@ textarea.input { height: auto; min-height: 96px; padding: var(--sp-3) var(--sp-4
 }
 @media (max-width: 1099px) {
   .pbar__badges .src-badge { display: none; }
+  /* nothing playing: the empty cover slot and the hint's sparkle give their room to the hint, which a tablet's narrow song side would squeeze to a word a line */
+  .pbar[data-status="idle"] :is(.bezel-thumb--empty, .pbar__idle > .ic) { display: none; }
 }
 @media (max-width: 639px) {
   :root { --gutter: 16px; --card-pad: 16px; }

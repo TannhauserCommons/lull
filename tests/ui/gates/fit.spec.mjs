@@ -113,6 +113,28 @@ for (const design of designs) {
       expect(report, 'the chrome at some width\n' + [...seen].map(([w, g]) => `at ${w} px: ${g}`).join('\n')).toEqual([]);
     });
 
+    // an album narrowed to 640 px with nothing in the player: the header's status tray and its segment controls, and the
+    // player's empty hint, as the first frame that draws each width shows them (checkDrawn), so a row that settles a frame
+    // late still fails. The empty hint was a word a line in Skydeck, Starlight, Petal and Glasshouse at this width
+    test(`header and empty player bar, an album at 640 px, first frame / ${design} / ${theme}`, async ({ page }) => {
+      await watchObservers(page);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await openScreen(page, `/album/${ids.album}`, { design, theme });
+      await checkDrawn(page);
+      const found = new Map();
+      for (const w of [...widths.filter((w) => w <= 1440 && w >= 640), ...widths.filter((w) => w >= 640 && w <= 1440).reverse()]) {    // both ways and widening again
+        await page.setViewportSize({ width: w, height: 900 });
+        await drawnAt(page, w);
+        const now = unknownFeatures((await page.evaluate((w) => window.__drawnChrome[w], w)) || await chrome(page), { design, width: w, screen: 'album' });
+        // the hint reads whole: a line clamp that ends it in an ellipsis passes the chrome check (the text is cut on purpose), but a hint
+        // of one word a line is not readable, and this is the room it was given at this width
+        const hint = await page.evaluate(() => { const h = document.querySelector('#pbar .pbar__idle > span'); return h && h.scrollHeight > h.clientHeight + 1 ? `the hint is cut to ${h.clientHeight} of ${h.scrollHeight} px` : ''; });
+        if (hint) found.set(hint, [...(found.get(hint) || []), w]);
+        for (const p of now) found.set(p, [...(found.get(p) || []), w]);
+      }
+      expect([...found].map(([p, ws]) => `${p} at ${[...new Set(ws)].join(', ')} px`), 'the chrome of an album at 640 px, nothing playing').toEqual([]);
+    });
+
     // what one click opens holds what features.json says (the features check trusts it at every width above): the
     // player's "…" menu and Following and playlists on a laptop and a tablet, the More sheet on a phone, each opened and
     // closed again; and on a phone Now Playing, the player's sheet there, with its own "…", and Settings' list, which
