@@ -224,6 +224,8 @@
 .dk-strip__text { min-width: 0; display: grid; gap: 1px; align-self: stretch; align-content: center; }
 .dk-strip__title { font: 800 .9375rem/1.2 var(--f-ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dk-strip__artist { font: var(--t-meta); color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dk-metadata { max-width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.dk-metadata:hover, .dk-metadata:focus-visible { text-decoration: underline; }
 /* the status line (data-dk-status) shown only when there is news, in the artist's place: the strip never changes size, and a long artist can't squeeze the words out */
 .dk-strip__state { contain: inline-size; font: var(--t-meta); color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dk-strip__state[hidden] { display: none; }

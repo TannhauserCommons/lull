@@ -540,6 +540,7 @@
   var coverArt = null;                // the cover comes on its own ('player-art'): once per song, never inside the view
   var latest = null;               // the last view main sent that this window can draw (the placeholder until the first)
   var link = 'ok', liveValues;   // data-link, and the live model's values main sent with the view
+  var metadata = null, metadataSession = '';
   var LINK_WORDS = { away: 'lull’s window is away', 'update-app': 'Update the lull app', 'update-hub': 'Update your hub' };
   var LINK_ERROR = {
     'update-app': 'lull mini player: main’s view is newer than this app understands. Update the lull app.',
@@ -573,13 +574,17 @@
   var STATUS = '<div class="device__state" data-dk-status hidden></div>';
   /* the song: its cover, title, artist, and the copy that plays (the bar's format; the peer's share while it arrives).
      `withStatus`: the default device's, which has its status line beside the facts */
+  function artistMarkup(t) {
+    return t && link === 'ok' && metadata && metadata.trackId === t.id && metadata.artist
+      ? '<button class="dk-metadata" data-dk-artist-link>' + esc(t.artist) + '</button>' : esc(t ? t.artist : '');
+  }
   function nowMarkup(withStatus) {
     var t = latest.track, status = withStatus ? STATUS : '';
     /* with no song there are no facts: the status takes the hint's line, at its height */
     if (!t) return '<div class="dk-mini__now">' + cover(84) + '<div><div class="device__title">Nothing playing</div><div class="device__artist"><span class="dk-mini__hint">Pick something in lull</span>' +
       (withStatus ? '<span class="dk-mini__hint-state" data-dk-status hidden></span>' : '') + '</div></div></div>';
     return '<div class="dk-mini__now">' + cover(84) + '<div><div class="device__title">' + esc(t.title) + '</div>' +
-      '<div class="device__artist">' + esc(t.artist) + '</div><div class="device__facts">' + chip(latest.copy) +
+      '<div class="device__artist">' + artistMarkup(t) + '</div><div class="device__facts">' + chip(latest.copy) +
       (latest.transfer.received < 1 ? '<span class="device__fact">peer <span data-bind="received"></span></span>' : '') + '</div>' + status + '</div></div>';
   }
 
@@ -627,7 +632,7 @@
     return '<div class="dk-strip-wrap" data-dk-player="strip" data-link="ok"><section class="dk-strip s-panel" aria-label="lull mini player" data-tauri-drag-region>' +
       '<div class="seek seek--line" aria-hidden="true"><div class="seek__track"><div class="seek__xfer"></div><div class="seek__bufs"><div class="seek__buf" data-dk-buf></div></div><div class="seek__played"></div></div></div>' +
       '<button class="bezel-thumb" data-dk="full" aria-label="Open full window" data-tip="Open full window" data-dk-thumb>' + cover(40) + '</button>' +
-      '<div class="dk-strip__text" data-tauri-drag-region><div class="dk-strip__title" data-dk-title>' + esc(t ? t.title : 'Nothing playing') + '</div><div class="dk-strip__artist" data-dk-artist>' + esc(t ? t.artist : '') + '</div><div class="dk-strip__state" data-dk-status hidden></div></div>' +
+      '<div class="dk-strip__text" data-tauri-drag-region><div class="dk-strip__title" data-dk-title>' + esc(t ? t.title : 'Nothing playing') + '</div><div class="dk-strip__artist" data-dk-artist>' + artistMarkup(t) + '</div><div class="dk-strip__state" data-dk-status hidden></div></div>' +
       '<div class="dk-strip__keys">' +
       '<button class="btn-icon btn-icon--bare" data-dk="previous" aria-label="Previous" data-tip="Previous">' + ic('prev') + '</button>' +
       '<button class="btn-gloss btn-gloss--40" data-dk="play-pause" aria-label="Play" data-tip="Play">' + ic('play', 'ic-play') + '</button>' +
@@ -655,7 +660,16 @@
     $$('[data-dk-now]', scope).forEach(function (n) { n.innerHTML = nowMarkup(n.classList.contains('dk-mini__now-host')); });
     $$('[data-dk-thumb]', scope).forEach(function (n) { n.innerHTML = cover(40); });
     $$('[data-dk-title]', scope).forEach(function (n) { n.textContent = t ? t.title : 'Nothing playing'; });
-    $$('[data-dk-artist]', scope).forEach(function (n) { n.textContent = t ? t.artist : ''; });
+    $$('[data-dk-artist]', scope).forEach(function (n) { n.innerHTML = artistMarkup(t); });
+  }
+  function paintMetadata(scope) {
+    var t = latest.track; if (!t) return;
+    var enabled = link === 'ok' && metadata && metadata.trackId === t.id && metadata.artist;
+    $$('[data-dk-now] .device__artist, [data-dk-artist]', scope).forEach(function (n) {
+      var button = $('[data-dk-artist-link]', n);
+      if (button && enabled) { if (button.textContent !== t.artist) button.textContent = t.artist; }
+      else n.innerHTML = artistMarkup(t);
+    });
   }
   /* `says`: one view's changes in words, announced together (once) by the caller instead of by each note */
   function note(scope, text, ms, says) {
@@ -696,12 +710,13 @@
     var side = staleSide(next);
     if (side) {
       if (link !== side) { console.error(LINK_ERROR[side]); note(scope, LINK_WORDS[side], 8000); }
-      stopClock(); link = side; paint(scope); feedLive(); return;
+      stopClock(); link = side; metadata = null; paintSong(scope); paint(scope); feedLive(); return;
     }
     var prev = latest;
     latest = next; liveValues = next.live;
-    if (songKey(prev) !== songKey(next)) paintSong(scope);
-    link = 'ok'; paint(scope); feedLive();
+    var reconnected = link !== 'ok'; link = 'ok';
+    if (reconnected || songKey(prev) !== songKey(next)) paintSong(scope);
+    paint(scope); feedLive();
     if (!heardMain) { heardMain = true; return; }
     var says = [];
     /* the song, unless the slot's own live region on it says it (asked now: the slot may gain or lose it as it likes) */
@@ -716,7 +731,7 @@
     if (says.length) announce(says.join('. '));
   }
   /* main's page is gone (hidden, reloading, its renderer dead) until it says hello again with a view */
-  function mainAway(scope) { var said = link === 'away'; stopClock(); link = 'away'; paint(scope); feedLive(); if (!said) announce(LINK_WORDS.away); }
+  function mainAway(scope) { var said = link === 'away'; stopClock(); link = 'away'; metadata = null; metadataSession = ''; paintMetadata(scope); paint(scope); feedLive(); if (!said) announce(LINK_WORDS.away); }
   /* the song moves on between views: this window's clock, while main's view says the song runs */
   function tickClock() {
     if (link !== 'ok' || latest.clock.rate !== 1) return;
@@ -738,6 +753,10 @@
   function seekTo(fraction) { toMain('seek', { fraction: Math.min(1, Math.max(0, fraction)) }); }
 
   doc.addEventListener('click', function (e) {
+    var artist = e.target.closest('[data-dk-artist-link]');
+    if (artist && link === 'ok' && latest.track && metadata && metadata.trackId === latest.track.id && metadata.artist) {
+      return toMain('metadata', { trackId: metadata.trackId, destination: metadata.artist });
+    }
     /* any of the page's actions, on a key of a theme's own in the mini player (data-act, with its data-* attributes):
        main runs it as the page would (App.run) */
     var page = e.target.closest('[data-dk-player] [data-act]');
@@ -861,6 +880,11 @@
       };
       Designs.ready(render);
       T.event.listen('player', function (e) { receive(doc, e.payload); });
+      var metadataReady = T.event.listen('player-metadata', function (e) {
+        var next = e.payload;
+        if (!next || !metadataSession || next.session !== metadataSession || typeof next.trackId !== 'string' || !next.artist || next.artist.kind !== 'artist' || typeof next.artist.id !== 'string' || !next.artist.id) next = null;
+        if (JSON.stringify(metadata) !== JSON.stringify(next)) { metadata = next; paintMetadata(doc); }
+      });
       T.event.listen('player-art', function (e) { if (coverArt !== e.payload.art) { coverArt = e.payload.art; paintSong(doc); paint(doc); } });
       /* DESKTOP.md 6.1: follow the web UI live. A listener's theme comes from main (theme-package, once main has
          loaded it, and again whenever it changes on the hub); until then the design it extends shows. */
@@ -882,9 +906,16 @@
         }, logFailure('theme ' + id));
       });
       setInterval(tickClock, 250);
-      T.event.listen('main-hello', function () { toMain('hello', { v: V.VERSION }); }).catch(logFailure('main hello'));   // main reloaded: it learns this window is open
+      var hello = function () {
+        metadata = null; metadataSession = Date.now() + ':' + Math.random(); paintMetadata(doc);
+        var session = metadataSession;
+        metadataReady.then(function () {
+          if (session === metadataSession) toMain('hello', { v: V.VERSION, destinations: 1, session: session });
+        }).catch(logFailure('metadata listener'));
+      };
+      T.event.listen('main-hello', hello).catch(logFailure('main hello'));
       T.event.listen('main-bye', function () { mainAway(doc); }).catch(logFailure('main bye'));
-      toMain('hello', { v: V.VERSION });                   // main answers with its view
+      hello();
       window.addEventListener('pagehide', function () { toMain('bye'); });   // main stops sending views
       if (q.get('wayland')) setTimeout(function () {
         note(doc, 'Your desktop decides what stays on top: use the window menu (Alt+Space) > Always on Top.', 8000);
@@ -938,7 +969,12 @@
         case 'vol-down': return P.setVolume(ps.volume - .1);
         case 'seek': return typeof detail.fraction === 'number' && P.seekFraction(detail.fraction);
         case 'act': return typeof detail.name === 'string' && (App.run(detail.name, detail.attrs) || console.warn('lull desktop: unknown action', detail.name));
-        case 'hello': miniOpen = true; sendArt(true); return sendView(P.view());
+        case 'metadata':
+          var target = detail.destination, current = P.current();
+          if (!current || detail.trackId !== current.id || !target || target.kind !== 'artist' || target.id !== current.artistId) return;
+          var destination = App.destination(target); if (!destination) return;
+          App.go(destination.path); return D.windowAction('full').catch(logFailure('open metadata'));
+        case 'hello': miniOpen = true; miniDestinations = detail.destinations === 1 && typeof detail.session === 'string' && !!detail.session; miniSession = detail.session; sentMetadata = ''; sendArt(true); return sendView(P.view());
         case 'bye': miniOpen = false; return;            // also sent by the app when it destroys the mini player
         default: console.warn('lull desktop: unknown action', a);
       }
@@ -1025,15 +1061,23 @@
        publishes a view when its key changes or its clock strays, hidden or not (the `view` event, app.js), and each goes
        on as it is: while the song plays none is needed for the position. A clock of this page's checks every second for
        what changes without one (the live model's values, the cover). */
-    var liveSent = '', miniOpen = false;
+    var liveSent = '', miniOpen = false, miniDestinations = false, miniSession = '', sentMetadata = '';
+    var sendMetadata = function () {
+      if (!miniOpen || !miniDestinations) return;
+      var t = P.current(), artist = t && App.destination({ kind: 'artist', id: t.artistId });
+      var next = t && artist ? { session: miniSession, trackId: t.id, artist: { kind: 'artist', id: t.artistId } } : null;
+      var key = JSON.stringify(next); if (key === sentMetadata) return; sentMetadata = key;
+      T.event.emit('player-metadata', next).catch(logFailure('player metadata'));
+    };
     var sendView = function (view) {
       if (!miniOpen) return;
       var live = liveNow(); liveSent = JSON.stringify(live || null);
       T.event.emit('player', live ? Object.assign({}, view, { live: live }) : view).catch(logFailure('player view'));
+      sendMetadata();
     };
     setInterval(function () {
       if (!miniOpen) return;
-      sendArt(false);
+      sendArt(false); sendMetadata();
       if (JSON.stringify(liveNow() || null) !== liveSent) sendView(P.view());
     }, 1000);
     var sendAppearance = function () {
