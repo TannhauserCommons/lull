@@ -887,7 +887,8 @@ One "Copy link" per item, and it works for anyone:
 - **Opening** (`#/open?link=`, screens/open.js, loaded on the first link so the start doesn't carry it): a link pasted in search, or handed over by the apps'
   `lull://open?link=…`, opens this hub's own page for what it names (`GET /api/open`); playlist links open as their
   preview (`#/outside/`). A song opens on its album and plays when a click or key brought it there (sticky user
-  activation), else a toast offers Play. Without lull, the link is just the public page.
+  activation), else a toast offers Play. Without lull, the link is just the public page. Leaving before the hub
+  answers (Back) ends the visit (`ctx.signal`): the late answer, its error and an album's songs for the queue are dropped.
 - **Add to queue** (`#/open?link=…&do=queue`: a share page's Add to queue, through the apps' hand-off or the browser):
   a song, or an album's songs (`App.albumTracks`), join next up: of the listener's device playing now when this one
   isn't (Connect's `enqueue`, a toast naming it), else here (`P.addToQueue` with `paused`: with nothing loaded the
@@ -959,6 +960,8 @@ The hub serves every cover and photo at 96, 256, 512, 1024 and 2048 px, scaled d
   so nothing that stayed the same reloads or flashes. A new route still renders fresh. Because a refresh keeps the
   elements, a route's `mount` runs again on them: listen on elements with `ctx.on(target, type, fn)` (removed before
   the next render) and keep one-off effects (entrance animations, scrolling to a section) behind `!ctx.refresh`.
+  Work a page starts that ends later checks `ctx.signal`, the visit: aborted when the page is left (Back, a link, a
+  replace), kept through a refresh, so an answer that comes late never moves the listener, plays or queues anything.
 - **Segmented controls** (`.seg`): render `--n`, `--i` and the selected button's `aria-selected` / `aria-checked`.
   app.js places `.seg__ind` on that button by measuring it (a long label widens its column), whenever a `.seg` appears,
   its selection changes or a button resizes. It slides only when a patch keeps the `.seg`, so re-render it with
