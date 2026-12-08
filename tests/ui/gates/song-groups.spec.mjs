@@ -120,3 +120,49 @@ test('the song\'s menu offers its versions where the row\'s own control is hidde
   await page.getByRole('menuitem', { name: '2 versions' }).click();
   await expect(page.locator('.sg-version')).toHaveCount(2);
 });
+
+test('a right-click on the top result opens its menu', async ({ page }) => {
+  await search(page);
+  await page.locator('.disc-top').click({ button: 'right' });
+  await expect(page.locator('.menu, [role="menu"]').first()).toBeVisible();
+});
+
+test('the keyboard reaches the versions control, and Enter on a grouped row plays the track shown', async ({ page }) => {
+  await search(page);
+  const row = page.locator('.disc-songs .trow', { hasText: 'Turning' });
+  const shown = await row.getAttribute('data-track-id');
+  await row.locator('.sg-open').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.sg-version')).toHaveCount(2);
+  await page.keyboard.press('Escape');
+  await row.focus();
+  await page.keyboard.press('Enter');
+  await expect.poll(() => page.evaluate(() => App.player.currentId())).toBe(shown);
+});
+
+test('one tap of Play on a grouped row plays the track shown and asks for no other version\'s sources', async ({ page }) => {
+  await search(page);
+  const row = page.locator('.disc-songs .trow', { hasText: 'Turning' });
+  const shown = await row.getAttribute('data-track-id');
+  const asked = [];
+  page.on('request', (r) => { const m = r.url().match(/\/api\/tracks\/([^/]+)\/sources/); if (m) asked.push(m[1]); });
+  await row.hover();
+  await row.locator('[data-act="play-track"]').first().click();
+  await expect.poll(() => page.evaluate(() => App.player.currentId())).toBe(shown);
+  expect(asked.filter((id) => id !== shown)).toEqual([]);
+});
+
+test('a touch held on a grouped row opens the menu with its versions', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${hub.url}/#/search?q=the%20distant%20forest`);
+  await page.waitForFunction(() => window.App && App.server && App.server.checked);
+  await settle(page);
+  const row = page.locator('.disc-songs .trow', { hasText: 'Turning' });
+  await row.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+  const b = await row.boundingBox();
+  await page.evaluate(({ x, y }) => {
+    const t = document.elementFromPoint(x, y);
+    t.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'touch', pointerId: 7, isPrimary: true, clientX: x, clientY: y, bubbles: true, cancelable: true, composed: true }));
+  }, { x: b.x + b.width * 0.45, y: b.y + b.height / 2 });
+  await expect(page.getByRole('menuitem', { name: '2 versions' })).toBeVisible({ timeout: 3000 });
+});
