@@ -134,7 +134,7 @@ Set any of these in `:root` (both modes) or `:root[data-theme="day"]` / `[data-t
 | Shadow stacks | `--stack`, `--stack-sm`, `--stack-off-1`, `--stack-off-2` |
 | Motion | `--dur-press`, `--dur-1` ... `--dur-4`, `--ease-out`, `--ease-in-out`, `--ease-spring` |
 | Layers | `--z-bar`, `--z-panel`, `--z-sheet`, `--z-popover`, `--z-toast`, `--z-overlay` |
-| Sizes | `--rail`, `--rail-icons`, `--ctx`, `--ctx-h` (the side panel's height where a theme docks it by its height, section 5), `--bar-h`, `--mini-h`, `--tab-h`, `--hit`, `--tag-h`, `--tag-ic`, `--tag-gap` (every tag's height, icon size, and gap between icon and words) |
+| Sizes | `--rail`, `--rail-icons`, `--ctx`, `--ctx-h` (the side panel's height where a theme docks it by its height, section 5), `--bar-h`, `--mini-h`, `--mini-words-drop` (how far the phone bar's title and artist lines sit below the top while a song plays, 4px, so the artist and album links have room to touch; a theme sets it to `0px`, or pads those lines itself, because the rules that make the room carry no specificity), `--tab-h`, `--hit`, `--tag-h`, `--tag-ic`, `--tag-gap` (every tag's height, icon size, and gap between icon and words) |
 | Window (section 12) | `--window-tint`, `--window-opacity` (from theme.json's `window`), `--window-backdrop` (what lies over the desktop where the wallpaper was) |
 
 Components read semantic tokens (`--bg`, `--fg`, `--fg-2`, `--link`, `--edge`, `--focus`...) that the surfaces `.s-sky`, `.s-panel`, `.s-card` and `.s-screen` map from the ones above, so a surface's text always pairs with its own background.
