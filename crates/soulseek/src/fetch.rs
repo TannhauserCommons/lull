@@ -6066,6 +6066,97 @@ mod tests {
             Ok(())
         }
 
+        const EDIT: &str = "Music\\Artist\\Album\\02 - Song (Edit).mp3";
+
+        /// "Song (Edit)": another recording of the song search folds into the song's row
+        /// (song groups, ADR-0037), with a track of its own.
+        fn edit() -> Track {
+            Track {
+                id: TrackId("t-2".into()),
+                title: "Song (Edit)".into(),
+                tags: vec!["edit".into()],
+                no: Some(2),
+                duration: Some(150),
+                ..track()
+            }
+        }
+
+        /// The hub with the page's lookups done for a song and its edit (song groups): each track's
+        /// own sources hold the file its search found.
+        async fn song_and_edit(fake: &Fake) -> Result<(Fetcher, Source, Source)> {
+            let hub = fetcher(fake, Rules::default()).await?;
+            let song_copy = shared("peer", REMOTE, 300_000, "mp3", Some(320), false);
+            let mut edit_copy = shared("peer", EDIT, 200_000, "mp3", Some(320), false);
+            edit_copy.length = Some(150);
+            hub.sources.add(HashMap::from([(track().id, vec![song_copy.clone()])]));
+            hub.sources.add(HashMap::from([(edit().id, vec![edit_copy.clone()])]));
+            Ok((hub, song_copy, edit_copy))
+        }
+
+        #[tokio::test]
+        async fn a_file_found_for_another_version_plays_that_versions_own_track() -> Result<()> {
+            // Song groups (ADR-0037): the player's source list holds the files of every copy in a
+            // song's search row. The hub accepts a file only for the recording it belongs to, so
+            // the page plays another version's file under that version's own track.
+            let peer = Peer {
+                per_tick: 32_768,
+                overwrite: false,
+                reported: None,
+                settles: Duration::ZERO,
+            };
+            let files = HashMap::from([
+                (REMOTE.to_owned(), vec![5u8; 300_000]),
+                (EDIT.to_owned(), vec![7u8; 200_000]),
+            ]);
+            let fake = Fake::start(files, peer)
+                .await
+                .map_err(|e| Error::internal(e.to_string()))?;
+            let (hub, _, edit_copy) = song_and_edit(&fake).await?;
+
+            // Under the song's track the edit's file is no source: the refusal "not a known source for this song".
+            assert!(
+                hub.picked(&track(), &edit_copy.source_ref()).await?.is_none(),
+                "another recording's file is not a source of the song"
+            );
+            // Under the edit's own track it is, and it plays the edit's bytes.
+            let pick = hub
+                .picked(&edit(), &edit_copy.source_ref())
+                .await?
+                .ok_or_else(|| Error::internal("the edit's file was refused for the edit"))?;
+            let f = hub.play(edit(), Some(pick)).await?;
+            let (chunk, _) = first_bytes(&f).await?;
+            assert!(chunk.iter().all(|b| *b == 7), "the edit's own bytes play");
+            assert_eq!(fake.starts_of("peer").len(), 1, "one transfer, of the edit's file");
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn playing_a_song_searches_for_nothing_but_the_song() -> Result<()> {
+            // Song groups (ADR-0037): looking up the other copies of a row is the search page's
+            // doing; a song played from an album asks the hub for its own sources only.
+            let peer = Peer {
+                per_tick: 32_768,
+                overwrite: false,
+                reported: None,
+                settles: Duration::ZERO,
+            };
+            let files = HashMap::from([(REMOTE.to_owned(), vec![5u8; 300_000])]);
+            let fake = Fake::start(files, peer)
+                .await
+                .map_err(|e| Error::internal(e.to_string()))?;
+            let hub = fetcher(&fake, Rules::default()).await?;
+            let f = hub.play(track(), None).await?;
+            let (chunk, _) = first_bytes(&f).await?;
+            assert!(chunk.iter().all(|b| *b == 5), "the song plays");
+            let asked = fake.searches();
+            assert!(!asked.is_empty(), "the hub searched for the song");
+            assert!(
+                asked.iter().all(|text| !text.to_lowercase().contains("edit")),
+                "no search for another version: {asked:?}"
+            );
+            Ok(())
+        }
+
         #[tokio::test]
         async fn a_pick_kept_past_its_search_plays_its_finished_copy() -> Result<()> {
             // Live (2026-11-12): a copy of TLC's "No Scrubs" picked the day before, all of it in
