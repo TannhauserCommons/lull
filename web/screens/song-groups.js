@@ -3,10 +3,14 @@
    - The hub groups the recordings a page shows (POST /api/search/groups). A group is search-only: every action on a row
      still names a concrete track (the one shown), never the group, and the row is the ordinary song row: no new element,
      class or screen, so every design and theme dresses it as it dresses any song.
-   - When the song plays, lull looks up the sources of every other copy folded into the row (the existing per-track
-     lookup, a few at a time), so the hub holds their files for the song's own fallbacks.
-   - The player's source list for that song (discover.js's picker) then lists those copies' files too, marked with the copy
-     they came from; a file the listener picks plays under the song that is playing, so the recording never changes by itself. */
+   - When a song plays from the search page, lull looks up the sources of every other copy folded into the row (the existing
+     per-track lookup, a few at a time). The hub pools the files of the same recording on other releases into the song's own
+     list; another version's files are only found for the listener to choose.
+   - The player's source list for that song (discover.js's picker) lists those copies' files too, marked with the copy they
+     came from. A file of another release of the same recording plays under the song shown; a file (or YouTube match) of
+     another version plays that version's own track, because the hub only accepts a file for the recording it belongs to.
+     Either way only the listener's pick moves the song; nothing switches by itself.
+   - Only the search page does this: the same song played from an album, playlist or queue keeps its own sources. */
 (function () {
   'use strict';
   var M = App.data;
@@ -48,33 +52,41 @@
     }, []);
   }
 
+  /* groups act on the search page, and on a song that started playing from it (a pick from the player bar elsewhere) */
+  function active(id) { return (App.current && App.current.path === '/search') || !!G.warmed[id]; }
+
   /* where a copy's files are said to come from: the other version it is, or the other release it is on */
   function label(v, id) {
     var t = M.track(id);
     return v.live ? 'live' : v.tags.length ? v.tags.join(' ') : (t && t.album) || '';
   }
-  /* the other copies folded into the row of `id`, when it is a group's shown track: [{ id, label }] */
+  /* the other copies folded into the row of `id`, when it is a group's shown track and the search page is in play: [{ id,
+     label, version }], `version` true for another recording's own track, false for the same recording on another release */
   function others(id) {
+    if (!active(id)) return [];
     var g = G.groups[Object.keys(G.groups).filter(function (k) { return G.groups[k].track === id; })[0]];
     var out = [];
     if (!g) return out;
     g.versions.forEach(function (v) {
-      [v.track].concat(v.releases).forEach(function (c) { if (c !== id && out.length < MAX_COPIES) out.push({ id: c, label: label(v, c) }); });
+      [v.track].concat(v.releases).forEach(function (c) {
+        if (c !== id && out.length < MAX_COPIES) out.push({ id: c, label: label(v, c), version: c === v.track });
+      });
     });
     return out;
   }
 
   /* every file of `own` and of the other copies, once (a peer's file once; a YouTube copy only when the song has none), each
-     other copy's marked with where it came from. `answers` is [{ copy, sources, youtube }], one per other copy, in order. */
+     other copy's marked with where it came from, and, for another version, with its own `track` (the one that plays it).
+     `answers` is [{ copy, track?, sources, youtube }], one per other copy, in order. */
   function merge(own, ownYoutube, answers) {
-    var seen = {}, sources = own.slice(), youtube = ownYoutube;
+    var seen = {}, mark = function (a) { return a.track ? { copy: a.copy, track: a.track } : { copy: a.copy }; }, sources = own.slice(), youtube = ownYoutube;
     own.forEach(function (s) { seen[s.peer + '|' + s.path] = 1; });
     answers.forEach(function (a) {
       (a.sources || []).forEach(function (s) {
         var k = s.peer + '|' + s.path;
-        if (!seen[k]) { seen[k] = 1; sources.push(Object.assign({}, s, { copy: a.copy })); }
+        if (!seen[k]) { seen[k] = 1; sources.push(Object.assign({}, s, mark(a))); }
       });
-      if (!youtube && a.youtube) youtube = Object.assign({}, a.youtube, { copy: a.copy });
+      if (!youtube && a.youtube) youtube = Object.assign({}, a.youtube, mark(a));
     });
     return { sources: sources, youtube: youtube };
   }
@@ -87,7 +99,7 @@
     (function next() {
       while (running < LOOKUPS_AT_ONCE && waiting.length) {
         running += 1;
-        var stop = D.watchSources(waiting.shift().id, function (res) {
+        D.watchSources(waiting.shift().id, function (res) {
           if (res.error || res.done) { running -= 1; next(); }
         });
       }
