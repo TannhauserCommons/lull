@@ -80,6 +80,9 @@ pub enum VaultError {
     Failed(String),
 }
 
+/// The name of the entry `Vault::probe` writes and removes.
+pub const PROBE: &str = "lull.probe";
+
 /// A place credentials are kept. Calls may block (D-Bus, an unlock prompt): the hub makes them on the
 /// blocking pool, never while it holds the database.
 pub trait Vault: Send + Sync {
@@ -90,12 +93,11 @@ pub trait Vault: Send + Sync {
     fn write(&self, name: &str, value: &str) -> Result<(), VaultError>;
     fn remove(&self, name: &str) -> Result<(), VaultError>;
 
-    /// Whether it works now: a test entry written, read back and removed.
+    /// Whether it works now: a test entry (`PROBE`) written, read back and removed.
     fn probe(&self) -> Result<(), VaultError> {
-        const NAME: &str = "lull.probe";
-        self.write(NAME, "probe")?;
-        let back = self.read(NAME)?;
-        self.remove(NAME)?;
+        self.write(PROBE, "probe")?;
+        let back = self.read(PROBE)?;
+        self.remove(PROBE)?;
         match back.as_deref() {
             Some("probe") => Ok(()),
             _ => Err(VaultError::Failed(format!("{} didn't keep a test entry", self.place()))),
