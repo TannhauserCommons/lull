@@ -3898,7 +3898,7 @@
   }
   /* everything outside the view that a design can change: its region slots, brand, rail, tray, context panel, player bar
      (which also brings the region slots' bound keys to the player's state) */
-  function renderShell() { renderRegionSlots(); renderBrand(); renderRail(); renderTray(); renderCtx(); renderBar(); layoutCtx(); }
+  function renderShell() { ctxTabs = ''; renderRegionSlots(); renderBrand(); renderRail(); renderTray(); renderCtx(); renderBar(); layoutCtx(); }
   var STATE_WORDS = { ok: 'ok', warn: 'needs attention', down: 'down', off: 'not set up' };
   function trayLabel() {
     var s = state.services, parts = [];
@@ -4041,7 +4041,7 @@
      once it is shown again. */
   function shown(id) { return !!panels[id] && !(panels[id].hidden && safeCall(panels[id].hidden)); }
   function hiddenNote(p) { return (typeof p.hiddenNote === 'function' ? safeCall(p.hiddenNote) : p.hiddenNote) || p.label + ' isn\'t available right now'; }
-  var shownTabs = '';
+  var shownTabs = '', ctxTabs = '';
   function retab() { if (panelOrder.filter(shown).join() !== shownTabs) renderCtx(); }
   App.on('route', retab); App.on('nowcol', retab);
   function panelOpen() {
@@ -4080,12 +4080,17 @@
     if (state.ctxWant && tabs.indexOf(state.ctxWant) >= 0) state.ctxTab = state.ctxWant;
     if (two && state.ctxTab === 'lyrics') state.ctxTab = 'queue';
     if (tabs.indexOf(state.ctxTab) < 0) state.ctxTab = tabs[0];
-    var i = tabs.indexOf(state.ctxTab);
-    $('#ctx-tabs').style.setProperty('--n', tabs.length); $('#ctx-tabs').style.setProperty('--i', i);
-    patch($('#ctx-tabs'), '<span class="seg__ind" aria-hidden="true"></span>' + tabs.map(function (id) {
+    var i = tabs.indexOf(state.ctxTab), tabBar = $('#ctx-tabs'), ind = $('.seg__ind', tabBar);
+    var tabsHtml = '<span class="seg__ind" aria-hidden="true"></span>' + tabs.map(function (id) {
       var on = id === state.ctxTab, label = two && id === 'queue' ? panels.queue.label + ' + ' + panels.lyrics.label : panels[id].label;
       return '<button class="seg__btn" role="tab" id="ctx-tab-' + id + '" aria-controls="ctx-body" aria-selected="' + on + '" tabindex="' + (on ? 0 : -1) + '" data-ctx-tab="' + id + '">' + esc(label) + (id === 'activity' && activeJobs() ? ' <span class="badge-count">' + activeJobs() + '</span>' : '') + '</button>';
-    }).join(''));
+    }).join('');
+    /* patching unchanged tabs strips .seg__ind's inline position and forces two synchronous layouts in placeSeg */
+    if (tabsHtml !== ctxTabs || !(ind && ind.style.getPropertyValue('--seg-w'))) {
+      ctxTabs = tabsHtml;
+      tabBar.style.setProperty('--n', tabs.length); tabBar.style.setProperty('--i', i);
+      patch(tabBar, tabsHtml);
+    }
     var body = $('#ctx-body'), body2 = $('#ctx-body-2'), p = panels[state.ctxTab], second = two && state.ctxTab === 'queue' ? panels.lyrics : null;
     var title = $('#ctx-title'); if (title) title.textContent = p ? p.label.toLowerCase() : '';
     updateCtxMeta();
