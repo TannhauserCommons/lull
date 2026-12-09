@@ -1,0 +1,1 @@
+* Add Card picture row in Theme Studio
