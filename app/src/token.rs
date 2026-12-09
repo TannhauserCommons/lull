@@ -92,7 +92,7 @@ pub fn hub_keeps_secrets(origin: &tauri::Url) -> bool {
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod tests {
     use super::*;
-    use crate::desktop::keyring::SystemKeyring;
+    use crate::desktop::keyring::tests::in_a_test_keyring;
 
     /// The token moves into the keyring and is read from there; a new one replaces it there, and forgetting it
     /// takes it out. Where a keyring works (keyring.rs's `expected_keyring`), under a test identifier.
@@ -101,32 +101,29 @@ mod tests {
         if crate::desktop::keyring::tests::expected_keyring()?.as_str() != "present" {
             return Ok(()); // keyring.rs's test checks what a machine without one says
         }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos();
-        let keyring = SystemKeyring::new(&format!("io.github.tannhausercommons.lull.test-token-{now}"));
-        let tokens = Tokens::new(keyring.clone());
-        assert!(
-            !tokens.keep(false, Some("x")),
-            "not in the keyring yet: the file keeps it"
-        );
-        assert!(tokens.take_in(Some("token-one")));
-        assert_eq!(Keyring::read(&*keyring, TOKEN)?.as_deref(), Some("token-one"));
-        assert_eq!(
-            Tokens::new(keyring.clone()).get(None, true).as_deref(),
-            Some("token-one")
-        );
+        in_a_test_keyring(&[TOKEN], |keyring| {
+            let tokens = Tokens::new(keyring.clone());
+            assert!(
+                !tokens.keep(false, Some("x")),
+                "not in the keyring yet: the file keeps it"
+            );
+            assert!(tokens.take_in(Some("token-one")));
+            assert_eq!(Keyring::read(&**keyring, TOKEN)?.as_deref(), Some("token-one"));
+            assert_eq!(
+                Tokens::new(keyring.clone()).get(None, true).as_deref(),
+                Some("token-one")
+            );
 
-        assert!(tokens.keep(true, Some("token-two")));
-        assert_eq!(tokens.get(None, true).as_deref(), Some("token-two"));
-        assert_eq!(
-            tokens.get(Some("from-an-older-lull"), true).as_deref(),
-            Some("from-an-older-lull"),
-            "the file's wins"
-        );
-        assert!(tokens.keep(true, None));
-        assert_eq!(Keyring::read(&*keyring, TOKEN)?, None);
-        Ok(())
+            assert!(tokens.keep(true, Some("token-two")));
+            assert_eq!(tokens.get(None, true).as_deref(), Some("token-two"));
+            assert_eq!(
+                tokens.get(Some("from-an-older-lull"), true).as_deref(),
+                Some("from-an-older-lull"),
+                "the file's wins"
+            );
+            assert!(tokens.keep(true, None));
+            assert_eq!(Keyring::read(&**keyring, TOKEN)?, None);
+            Ok(())
+        })
     }
 }
