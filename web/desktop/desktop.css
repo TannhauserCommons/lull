@@ -88,7 +88,10 @@
 .dk-card__lede { margin-top: var(--sp-1); font: var(--t-meta); color: var(--fg-2); }
 .dk-form { display: grid; gap: var(--sp-5); margin-top: var(--sp-5); }
 .dk-form .field__help { margin-top: -2px; }
-.dk-form .input { background: var(--panel); }
+/* a field is a panel well on the card: the panel's ink with its fill, never the card's, which a design may keep light at
+   night while its panel goes dark (glasshouse, starlight) */
+.dk-form .input { background: var(--panel); color: var(--fg-panel); }
+.dk-form .input::placeholder { color: var(--fg-panel-2); }
 .dk-form .input[aria-invalid="true"] { border-color: var(--down); box-shadow: inset 0 0 0 1px var(--down); }
 .dk-code { font: var(--t-px); letter-spacing: .3em; text-transform: uppercase; }
 .dk-form .field__error { color: var(--down); }
@@ -102,12 +105,13 @@
 .dk-choices { display: grid; gap: var(--sp-3); margin: var(--sp-5) 0 var(--sp-4); }
 .dk-choice {
   display: grid; gap: var(--sp-1); padding: var(--sp-4); text-align: left; cursor: pointer;
-  border: var(--stroke) solid var(--line); border-radius: var(--r-panel); background: var(--panel); color: var(--fg);
+  border: var(--stroke) solid var(--line); border-radius: var(--r-panel); background: var(--panel); color: var(--fg-panel);
 }
-.dk-choice:hover:not(:disabled) { background: var(--bg-2); }
+/* a choice is a panel well too (as the fields above): its hover and its second line keep to the panel's pair */
+.dk-choice:hover:not(:disabled) { background: var(--panel-2); }
 .dk-choice:disabled { opacity: .6; cursor: default; }
 .dk-choice__title { font: var(--t-row); }
-.dk-choice__text { font: var(--t-meta); color: var(--fg-2); }
+.dk-choice__text { font: var(--t-meta); color: var(--fg-panel-2); }
 /* connect: hubs found on the network, as chips */
 .dk-hubs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); min-height: 36px; }
 .dk-hubs > .spin-ring { margin-right: var(--sp-1); }

@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
-import { ownHub, pageTimers } from './lib.mjs';
+import { contrast } from '../checks.mjs';
+import { designs, ownHub, pageTimers, themes as dayAndNight } from './lib.mjs';
 import { fireView } from './player-windows.mjs';
 
 const bridge = fileURLToPath(new URL('./desktop-bridge.js', import.meta.url));
@@ -127,7 +128,6 @@ test('the app\'s pages open in the listener theme main already handed over, what
 // The mini player's keys (web/desktop/mini-keys.json, the one list desktop.js runs and lull-themes checks slots against):
 // in every design's mini player and strip, each key a listener can click reaches what runs it, main or the window.
 const KEYS = JSON.parse(readFileSync(fileURLToPath(new URL('../../../web/desktop/mini-keys.json', import.meta.url)), 'utf8'));
-const DESIGNS = ['lull', 'skydeck', 'starlight', 'petal', 'glasshouse'];
 // what the page sends across, in order: 'mini' events to main, and window actions
 function recordSent() {
   const t = window.__TAURI__, sent = window.__sent = [];
@@ -137,7 +137,7 @@ function recordSent() {
 }
 
 test('every key in the mini player and the strip reaches what runs it, in every design', async ({ browser }) => {
-  for (const design of DESIGNS) {
+  for (const design of designs) {
     for (const view of ['mini', 'strip']) {
       const at = `${design} ${view}`, page = await browser.newPage();
       await openWrapper(page, `view=${view}&design=${design}&theme=day&opaque=1`, null, recordSent);
@@ -230,6 +230,52 @@ test('the pages choosing a hub offer Cancel only when the app has a hub to go ba
   expect(await sends(p, 'Cancel')).toEqual({ request: { action: 'cancel' } });
   await p.close();
 });
+
+// The words a listener reads to choose a hub read in every design, day and night: the welcome page's two choices (as
+// they rest and under the pointer) and the connect page's fields, typed in and empty. Glasshouse and starlight keep
+// their card light at night while their panel goes dark, so a well with the panel's fill and the card's ink can't be
+// read there. The choices are judged as drawn (checks.mjs contrast), the rest of the page made transparent: it is the
+// a11y gate's and themes:check's business. A field's words, which that check leaves out, are judged against the
+// field's own fill.
+for (const design of designs) {
+  for (const theme of dayAndNight) {
+    test(`the pages choosing a hub read / ${design} ${theme}`, async ({ page, context }) => {
+      const ready = (p) => p.waitForFunction((d) => Designs.current === d && document.fonts.status === 'loaded', design);
+      const only = (keep) => page.addStyleTag({ content: `body *:not(${keep}):not(:has(${keep})) { color: transparent !important; ` +
+        '-webkit-text-fill-color: transparent !important; -webkit-text-stroke-color: transparent !important; } * { transition: none !important; }' });
+
+      await openWrapper(page, `view=welcome&cancel=1&design=${design}&theme=${theme}`, null);
+      await ready(page);
+      await only('.dk-choice, .dk-choice *');
+      expect(await contrast(page), 'the choices at rest, where they fall short').toBeNull();
+      await page.locator('.dk-choice').first().hover();
+      expect(await contrast(page), 'a choice under the pointer, where it falls short').toBeNull();
+
+      const connect = await context.newPage();
+      await openWrapper(connect, `view=connect&cancel=1&design=${design}&theme=${theme}`, null);
+      await ready(connect);
+      const fields = connect.locator('[data-dk-connect] .dk-form .input');
+      await expect(fields).toHaveCount(2);
+      const short = () => fields.evaluateAll((els) => {
+        const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+        const rgba = (css) => { canvas.clearRect(0, 0, 1, 1); canvas.fillStyle = css; canvas.fillRect(0, 0, 1, 1); return [...canvas.getImageData(0, 0, 1, 1).data]; };
+        const lum = (c) => { const f = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]); };
+        const ratio = (p, q) => { const a = lum(p), b = lum(q); return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05); };
+        return els.flatMap((el) => {
+          const fill = rgba(getComputedStyle(el).backgroundColor);
+          if (fill[3] !== 255) return [`#${el.id}: its fill is not one solid colour (${getComputedStyle(el).backgroundColor}), so this check can't judge it`];
+          const words = el.value ? getComputedStyle(el).color : getComputedStyle(el, '::placeholder').color;
+          const r = ratio(rgba(words), fill);
+          return r < 4.5 ? [`#${el.id} ${el.value ? 'typed' : 'empty'}: ${r.toFixed(2)}:1, ${words} on ${getComputedStyle(el).backgroundColor}`] : [];
+        });
+      });
+      expect(await short(), 'the empty fields\' words, where they fall short').toEqual([]);
+      await fields.nth(0).fill('192.168.1.20:8484');
+      await fields.nth(1).fill('ABC123');
+      expect(await short(), 'the typed fields\' words, where they fall short').toEqual([]);
+    });
+  }
+}
 
 // The player's words reach the mini player windows too (docs/themes.md, The player's words): main's view carries the
 // state and lull's words for it, set on [data-dk-player] as data-status, data-status-text and --status-text.
