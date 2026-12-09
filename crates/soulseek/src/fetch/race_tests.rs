@@ -1178,9 +1178,29 @@ async fn r25_starts_resuming_partials_count_in_the_lane_budget() -> Result<()> {
     Ok(())
 }
 
-/// The INFO lines logged on this test's thread: message and fields.
+/// The INFO lines logged on this test's thread while it captures them: message and fields.
 #[derive(Clone, Default)]
 struct Lines(Arc<std::sync::Mutex<Vec<HashMap<String, String>>>>);
+
+/// Stops this thread's capture when dropped.
+struct Capturing;
+
+thread_local! {
+    static CAPTURE: std::cell::RefCell<Option<Lines>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Whether `ToCaptures` is the global default yet: until then it lets no level through.
+static ROUTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ROUTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// The process's one subscriber, handing each INFO line to the capture of the thread logging it.
+///
+/// Not a `set_default` per test: tracing caches each callsite's interest for the whole process,
+/// and while one thread-local subscriber is the only one alive, the first thread to reach a
+/// callsite decides it with its own default. A test with none (another test's race) cached the
+/// race's line as never, and R26 saw no line. A global subscriber answers the same on every
+/// thread, so the cache holds `sometimes` and `enabled` asks this thread's capture each time.
+struct ToCaptures;
 
 struct Fields<'a>(&'a mut HashMap<String, String>);
 
@@ -1193,9 +1213,25 @@ impl tracing::field::Visit for Fields<'_> {
     }
 }
 
-impl tracing::Subscriber for Lines {
+impl tracing::Subscriber for ToCaptures {
+    fn register_callsite(&self, m: &'static tracing::Metadata<'static>) -> tracing::subscriber::Interest {
+        if m.is_event() && *m.level() == tracing::Level::INFO {
+            tracing::subscriber::Interest::sometimes()
+        } else {
+            tracing::subscriber::Interest::never()
+        }
+    }
+    // OFF until this is the global default: a callsite reached before that would be decided by
+    // no subscriber at all, and cached as never.
+    fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
+        Some(if ROUTING.load(std::sync::atomic::Ordering::SeqCst) {
+            tracing::level_filters::LevelFilter::INFO
+        } else {
+            tracing::level_filters::LevelFilter::OFF
+        })
+    }
     fn enabled(&self, m: &tracing::Metadata<'_>) -> bool {
-        *m.level() <= tracing::Level::INFO
+        m.is_event() && *m.level() == tracing::Level::INFO && CAPTURE.with(|c| c.borrow().is_some())
     }
     fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
         tracing::span::Id::from_u64(1)
@@ -1203,20 +1239,45 @@ impl tracing::Subscriber for Lines {
     fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
     fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
     fn event(&self, e: &tracing::Event<'_>) {
-        if *e.metadata().level() != tracing::Level::INFO {
-            return;
-        }
         let mut fields = HashMap::new();
         e.record(&mut Fields(&mut fields));
-        if let Ok(mut lines) = self.0.lock() {
-            lines.push(fields);
-        }
+        CAPTURE.with(|c| {
+            if let Some(Lines(lines)) = c.borrow().as_ref()
+                && let Ok(mut lines) = lines.lock()
+            {
+                lines.push(fields);
+            }
+        });
     }
     fn enter(&self, _: &tracing::span::Id) {}
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
+impl Drop for Capturing {
+    fn drop(&mut self) {
+        CAPTURE.with(|c| c.borrow_mut().take());
+    }
+}
+
 impl Lines {
+    /// Captures the INFO lines logged on this thread (the test's runtime) until the guard drops.
+    fn capture(&self) -> Result<Capturing> {
+        let routed = *ROUTED.get_or_init(|| {
+            let set = tracing::subscriber::set_global_default(ToCaptures).is_ok();
+            ROUTING.store(true, std::sync::atomic::Ordering::SeqCst);
+            // Reads the hint again, INFO now: lines pass from here on.
+            tracing::callsite::rebuild_interest_cache();
+            set
+        });
+        if !routed {
+            return Err(Error::internal(
+                "another global subscriber was set: no line can be captured",
+            ));
+        }
+        CAPTURE.with(|c| c.replace(Some(self.clone())));
+        Ok(Capturing)
+    }
+
     /// The INFO lines about the better copy (its race, or fetching it).
     fn about_the_better_copy(&self) -> Vec<HashMap<String, String>> {
         let lines = self.0.lock().map(|l| l.clone()).unwrap_or_default();
@@ -1233,7 +1294,7 @@ impl Lines {
 #[tokio::test]
 async fn r26_a_won_race_leaves_one_log_line_with_its_time_to_winner() -> Result<()> {
     let lines = Lines::default();
-    let _logging = tracing::subscriber::set_default(lines.clone());
+    let _logging = lines.capture()?;
     let s = [mp3("Song")];
     let h = hub(
         capped(),
@@ -1272,7 +1333,7 @@ async fn r26_a_won_race_leaves_one_log_line_with_its_time_to_winner() -> Result<
 #[tokio::test]
 async fn r26_an_interrupted_race_leaves_one_log_line() -> Result<()> {
     let lines = Lines::default();
-    let _logging = tracing::subscriber::set_default(lines.clone());
+    let _logging = lines.capture()?;
     let s = [mp3("Song")];
     let h = hub(
         capped(),
