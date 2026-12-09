@@ -29,13 +29,21 @@
   var ROUTES = [['home', 'Home'], ['now', 'Now Playing'], ['library', 'Library'], ['playlists', 'Playlists'], ['stats', 'Stats'], ['settings/appearance', 'Settings']];
   var BEGIN = '/* tokens: written by Theme Studio (edit them there, or here) */', END = '/* end of tokens */';
 
+  var PV_W = 320, PV_H = 200;
   var S = null;                                    // the open studio: { draft, stored, frames, ... }
   function openStudio(id) {
     var stored = id && App.designs[id] && !App.designs[id].builtIn ? App.designs[id] : null;
     var base = stored ? stored.extends : (App.designs[Designs.current].builtIn ? Designs.current : App.designs[Designs.current].extends) || Designs.fallback;
+    var previews = {};
+    if (stored && stored.preview) {
+      stored.modes.forEach(function (m) {
+        previews[m] = { url: Designs.packageUrl(id) + 'assets/preview-' + m + '.webp', blob: null, obj: false };
+      });
+    }
     S = { id: stored ? id : null, dirty: false, tab: 'tokens', route: 'home', phone: false, frames: [],
       draft: { name: stored ? stored.label : 'My ' + App.designs[base].label, extends: base, shell: stored ? stored.shell : App.designs[base].shell,
         modes: stored ? stored.modes.slice() : ['day', 'night'], description: stored ? stored.description : '', author: maker(stored), css: '',
+        previews: previews,
         /* what Studio doesn't edit stays as the theme has it */
         coverVariety: !!(stored && stored.coverVariety), window: stored ? stored.window : null } };
     var sheet = App.openSheet({ title: 'Theme Studio', wide: true, className: 'studio-sheet', body: studioBody(), foot: studioFoot(),
@@ -43,7 +51,7 @@
         el.style.width = 'min(1600px, 100%)'; el.style.maxWidth = 'none'; el.style.height = 'min(940px, calc(100dvh - 24px))';
         S.el = el; mountStudio();
       },
-      onClose: function () { S = null; if (probe) probe.remove(); } });
+      onClose: function () { revokePreviews(); S = null; if (probe) probe.remove(); } });
     S.close = sheet.close;
     if (stored) {
       M.api('/api/themes/' + encodeURIComponent(id) + '/theme.css').then(function (css) { setCss(css, false); })
@@ -64,6 +72,7 @@
           <div class="field"><span class="field__label" id="studio-shell-l">Layout</span>${seg('shell', 'studio-shell-l', [['rail', 'Rail'], ['topnav', 'Top bar'], ['dock', 'Dock']], d.shell)}</div>
           <div class="field"><span class="field__label" id="studio-modes-l">Modes</span>${seg('modes', 'studio-modes-l', [['day,night', 'Day and night'], ['day', 'Day only'], ['night', 'Night only']], d.modes.join(','))}</div>
           ${text('description', 'Description', d.description)}
+          <div class="field"><span class="field__label">Card picture</span><div data-studio-pvs>${previewPanel()}</div></div>
         </div>
         <div class="seg studio__tabs" role="tablist" aria-label="Edit" style="--n:2;--i:0"><span class="seg__ind" aria-hidden="true"></span>
           <button class="seg__btn" role="tab" id="studio-t-tokens" aria-controls="studio-p-tokens" aria-selected="true" data-studio-tab="tokens">Tokens</button>
@@ -223,7 +232,8 @@
   }
 
   function onInput(e) {
-    var t = e.target, k = t.getAttribute('data-studio'), tok = t.getAttribute('data-token');
+    var t = e.target, k = t.getAttribute('data-studio'), tok = t.getAttribute('data-token'), pv = t.getAttribute('data-studio-pv-file');
+    if (pv && e.type === 'change') { if (t.files[0]) pickPreview(pv, t.files[0]); t.value = ''; return; }
     if (k === 'pack-file' && e.type === 'change') { if (t.files[0]) addPack(t.files[0]); t.value = ''; return; }
     if (k in Designs.limits) { S.draft[k] = t.value; S.dirty = true; count(k); state(); }
     else if (k === 'extends' && e.type === 'change') { S.draft.extends = t.value || null; if (t.value) S.draft.shell = App.designs[t.value].shell; S.dirty = true; showSeg('shell', S.draft.shell); loadFrames(); state(); }
@@ -247,10 +257,14 @@
       var key = segEl.getAttribute('data-studio-seg'), v = b.getAttribute('data-value');
       showSeg(key, v);
       if (key === 'shell') { S.draft.shell = v; S.dirty = true; repaint(); }
-      if (key === 'modes') { S.draft.modes = v.split(','); S.dirty = true; repaint(); }
+      if (key === 'modes') { S.draft.modes = v.split(','); S.dirty = true; paintPreviews(); repaint(); }
       if (key === 'size') { S.phone = v === 'phone'; S.frames.forEach(function (f) { f.parentNode.parentNode.classList.toggle('is-phone', S.phone); }); }
       state(); return;
     }
+    var pvRm = b.getAttribute('data-studio-pv-remove');
+    if (pvRm) { removePreview(pvRm); return; }
+    var pvBoth = b.getAttribute('data-studio-pv-both');
+    if (pvBoth) { copyPreviewBoth(pvBoth); return; }
     var tab = b.getAttribute('data-studio-tab');
     if (tab) { showTab(tab); return; }
     var loop = b.getAttribute('data-studio-loop');
@@ -488,10 +502,11 @@
     while (App.designs[id]) id = s + '-' + i++;
     return id;
   }
-  function manifest(id) {
+  function manifest(id, preview) {
     var d = S.draft, day = frameVars(d.modes[0]) || frameVars('day');
     var m = { id: id, name: d.name.trim() || 'My theme', author: d.author, api: Designs.API, extends: d.extends || null, shell: d.shell,
       swatches: ['sky', 'panel', 'accent-ui', 'fg-panel'].map(function (n) { return hex(day, n); }), modes: d.modes, description: d.description };
+    if (preview) m.preview = true;
     if (d.coverVariety) m.coverVariety = true;
     if (d.window) m.window = d.window;
     return m;
@@ -505,6 +520,13 @@
     var studio = S, run = function () { return S === studio ? write() : null; };
     return studio.saving = (studio.saving || Promise.resolve()).then(run, run);
   }
+  function putPreview(id, mode, blob) {
+    return fetch(M.url('/api/themes/' + encodeURIComponent(id) + '/assets/preview-' + mode + '.webp'), {
+      method: 'PUT', body: blob, credentials: 'same-origin'
+    }).then(function (r) {
+      return r.ok ? null : r.json().then(function (j) { throw new Error(j.message || 'The hub answered ' + r.status); });
+    });
+  }
   function write() {
     var id = S.id || slug(S.draft.name), css = S.draft.css, problem = Designs.textProblem(Object.assign({}, S.draft, { name: S.draft.name.trim() || 'My theme' }));
     if (problem) {                                 // the hub would refuse it, and an export of it would fail every import
@@ -514,11 +536,22 @@
       if (at) $('[data-studio="' + at + '"]', S.el).focus();
       return Promise.resolve(null);
     }
+    var modes = S.draft.modes, allHave = modes.every(function (m) { return !!S.draft.previews[m]; });
+    var pending = modes.filter(function (m) { return S.draft.previews[m] && S.draft.previews[m].blob; });
     S.dirty = false;                               // what is written is what is in the draft now: an edit while it writes is unsaved
     state('Saving...');
-    return M.api('/api/themes/' + id + '/theme.json', { method: 'PUT', body: JSON.stringify(manifest(id)) })
+    /* A new theme must write theme.json before any asset, and theme.json can't set preview: true until every mode's
+       assets/preview-<mode>.webp is in the package. */
+    var seq = !S.id && pending.length
+      ? M.api('/api/themes/' + id + '/theme.json', { method: 'PUT', body: JSON.stringify(manifest(id, false)) })
+          .then(function () { return pending.reduce(function (p, m) { return p.then(function () { return putPreview(id, m, S.draft.previews[m].blob); }); }, Promise.resolve()); })
+          .then(function () { return allHave ? M.api('/api/themes/' + id + '/theme.json', { method: 'PUT', body: JSON.stringify(manifest(id, true)) }) : null; })
+      : pending.reduce(function (p, m) { return p.then(function () { return putPreview(id, m, S.draft.previews[m].blob); }); }, Promise.resolve())
+          .then(function () { return M.api('/api/themes/' + id + '/theme.json', { method: 'PUT', body: JSON.stringify(manifest(id, allHave)) }); });
+    return seq
       .then(function () { return M.api('/api/themes/' + id + '/theme.css', { method: 'PUT', body: css }); })
       .then(function (saved) {
+        if (S) pending.forEach(function (m) { if (S.draft.previews[m]) S.draft.previews[m].blob = null; });
         App.themePictures(saved);                  // its card's picture, of what was just saved (ADR-0080)
         if (!S) return id;
         S.id = id; state();
@@ -531,6 +564,71 @@
         App.toast('Couldn\'t save the theme: ' + err.message, { kind: 'error', sticky: true });
         return null;
       });
+  }
+  /* ---------- card picture: 320 x 200 WebP per mode (assets/preview-<mode>.webp, "preview": true) ---------- */
+  function previewPanel() {
+    var d = S.draft, modes = d.modes, two = modes.length > 1;
+    var missing = two && modes.some(function (m) { return d.previews[m]; }) && !modes.every(function (m) { return d.previews[m]; });
+    return html`<div class="studio__pvs">${modes.map(function (m) {
+      var pv = d.previews[m];
+      return html`<div class="studio__pv">
+        <span class="studio__pv-thumb${pv ? ' has-pv' : ''}">${pv ? html`<img src="${pv.url}" alt="${m + ' card picture'}">` : ''}</span>
+        <span class="studio__pv-mode">${m}</span>
+        <span class="studio__pv-acts">
+          <label class="btn btn--sm">${pv ? 'Replace' : 'Add'}<input class="vh" type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" data-studio-pv-file="${m}" aria-label="${(pv ? 'Replace ' : 'Add ') + m + ' card picture'}"></label>
+          ${pv ? html`<button type="button" class="btn btn--quiet btn--sm" data-studio-pv-remove="${m}" aria-label="${'Remove ' + m + ' card picture'}">Remove</button>` : ''}
+          ${pv && two ? html`<button type="button" class="btn btn--quiet btn--sm" data-studio-pv-both="${m}" aria-label="${'Use ' + m + ' picture for both modes'}">Use for both</button>` : ''}
+        </span>
+      </div>`;
+    })}</div><span class="field__help">${missing ? 'Add both modes, or Use for both, to show your pictures on the card.' : 'PNG, JPEG or WebP, cropped to 320 × 200. Without one, lull draws Home.'}</span>`;
+  }
+  function paintPreviews() { var el = S && $('[data-studio-pvs]', S.el); if (el) App.patch(el, String(previewPanel())); }
+  function clearPreview(m) {
+    var cur = S && S.draft.previews[m];
+    if (cur && cur.obj && cur.url) URL.revokeObjectURL(cur.url);
+    if (S) delete S.draft.previews[m];
+  }
+  function revokePreviews() { if (S) Object.keys(S.draft.previews).forEach(clearPreview); }
+  function setPreview(m, blob) {
+    if (!S) return;
+    clearPreview(m);
+    S.draft.previews[m] = { url: URL.createObjectURL(blob), blob: blob, obj: true };
+    S.dirty = true; paintPreviews(); state();
+  }
+  function removePreview(m) {
+    clearPreview(m);
+    S.dirty = true; paintPreviews(); state();
+  }
+  function copyPreviewBoth(from) {
+    var src = S && S.draft.previews[from]; if (!src || S.draft.modes.length < 2) return;
+    var other = S.draft.modes[0] === from ? S.draft.modes[1] : S.draft.modes[0];
+    if (src.blob) { setPreview(other, src.blob); return; }
+    fetch(src.url).then(function (r) {
+      if (!r.ok) throw new Error('The hub answered ' + r.status);
+      return r.blob();
+    }).then(function (blob) { setPreview(other, blob); })
+      .catch(function (err) { App.toast('Couldn\'t copy the picture: ' + err.message, { kind: 'error', sticky: true }); });
+  }
+  function cropPreview(file) {
+    return createImageBitmap(file).then(function (bmp) {
+      var sw = bmp.width, sh = bmp.height, ta = PV_W / PV_H, sa = sw / sh;
+      var cw = sa > ta ? sh * ta : sw, ch = sa > ta ? sh : sw / ta;
+      var sx = (sw - cw) / 2, sy = (sh - ch) / 2;
+      var c = document.createElement('canvas'); c.width = PV_W; c.height = PV_H;
+      c.getContext('2d').drawImage(bmp, sx, sy, cw, ch, 0, 0, PV_W, PV_H);
+      bmp.close();
+      return new Promise(function (ok, fail) {
+        c.toBlob(function (blob) {
+          if (blob && blob.type === 'image/webp') ok(blob);
+          else fail(new Error('This browser cannot encode WebP'));
+        }, 'image/webp', 0.88);
+      });
+    });
+  }
+  function pickPreview(m, file) {
+    cropPreview(file).then(function (blob) { setPreview(m, blob); }, function () {
+      App.toast('Couldn\'t read that image. Pick a PNG, JPEG or WebP.', { kind: 'error', sticky: true });
+    });
   }
   /* ---------- sounds and surprises: the theme's pack (docs/themes.md section 13) ---------- */
   function themePack() { return S && S.id && App.sounds ? App.sounds.known()['theme:' + S.id] : null; }
