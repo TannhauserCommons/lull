@@ -187,10 +187,15 @@ pub(crate) mod tests {
     /// entries would otherwise stay for good. The entries go through a store of their own rather than
     /// `SystemKeyring::remove`, so a run against a broken `remove` leaves nothing either. Only a process killed
     /// outright still leaves its entries.
+    ///
+    /// One test at a time on the machine, across threads and processes (`one_at_a_time`): Credential Manager
+    /// loses changes made at the same moment from two threads or processes. A delete it confirmed comes back
+    /// later, and a write can vanish, so tests side by side failed or left entries even when they passed.
     pub(crate) fn in_a_test_keyring(
         names: &[&str],
         test: impl FnOnce(&Arc<SystemKeyring>) -> Result<(), String>,
     ) -> Result<(), String> {
+        let _turn = one_at_a_time()?;
         let keyring = SystemKeyring::new(&test_identifier()?);
         // After a panic the keyring is never used again: only its identifier is, to take its entries out.
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test(&keyring)));
@@ -228,6 +233,20 @@ pub(crate) mod tests {
                 left.join("; ")
             ))
         }
+    }
+
+    /// A lock on a file in the system's temporary folder, held until the returned file closes. The system
+    /// releases it when its process ends, however it ends.
+    fn one_at_a_time() -> Result<std::fs::File, String> {
+        let path = std::env::temp_dir().join("lull-test-keyring.lock");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        file.lock().map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(file)
     }
 
     /// The process and the time in it, so runs side by side (other worktrees, parallel tests) never share one.
