@@ -138,8 +138,10 @@ export const READS = [
       id: 'string', name: 'string', author: 'string', api: 'number', extends: 'string?', shell: 'string', swatches: ['string'],
       modes: ['string'], description: 'string', preview: 'boolean', slots: ['string'], coverVariety: 'boolean',
       builtIn: 'boolean', pack: 'boolean',
-      // a listener's theme: its files' rev, the pictures made of it, the live values it names
-      rev: opt('string'), pictures: opt(['string']), live: opt(['string']), window: opt('any'),
+      // the content hash of each card picture the package ships (`{}` unless `preview`): the `v` of its address
+      previews: 'any',
+      // a listener's theme: its files' rev, the pictures made of it, the rev of the one kept for each mode, the live values it names
+      rev: opt('string'), pictures: opt(['string']), shown: opt('any'), live: opt(['string']), window: opt('any'),
     }],
   } },
   { path: () => '/api/packs', shape: { packs: ['any'] } },

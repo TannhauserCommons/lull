@@ -53,3 +53,11 @@ The sketch can't look like the theme, however well it is drawn:
 - **A save or an import costs one extra off-screen draw** on the device that made it (about a second on a laptop, a few on a slow phone), in the background; a change made outside lull costs the same on the first device that opens Appearance after it. Once per theme change for the whole hub, not per device: another page showing Appearance when a theme changes waits 10 s and asks the hub again before drawing, so the page that made the change draws it alone.
 - **The off-screen frame is a whole lull page,** as Theme Studio's previews are: while it lives it reports this device's state and the covers on its screen to the hub like any open page. A page drawn only to be looked at not acting as a device is a change of its own, for both.
 - **`docs/themes.md`** says authors no longer need a picture (theirs still wins), and `api.md` lists the new fields and endpoints. The fixture hub models them, and lists the built-in designs first as the real hub does.
+
+## Amendment: pictures that stop reloading
+
+Settings › Appearance asked the hub again for every design's picture on each visit, and a made picture vanished until a device drew its newer one.
+- **The address names the bytes.** `GET /api/themes` gives each item `previews`: the content hash of every card picture its package ships (a built-in design's, or an author's with `preview: true`). The card asks for `assets/preview-<mode>.webp?v=<hash>`. The hub answers `private, max-age=31536000, immutable` only when `v` is the hash of the file it holds, and `no-cache` otherwise, so a changed file has a new address and an old address never keeps stale bytes.
+- **The last made picture stays.** `Pictures::put` replaces only that mode's picture of another rev; the other mode's stays. `GET /api/themes` adds `shown`, the `rev` of the picture kept for each mode, and `pictures` still lists the modes made for the current `rev`. The card shows the current picture, else the kept older one, else the sketch, while the page draws the current one (the draw is unchanged). A deleted theme still loses its pictures.
+- **Not changed:** the drawing method, the package format, and the rule that an author's picture wins. A lull update still gives every theme a new `rev`, so each is drawn again once in the background.
+

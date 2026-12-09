@@ -87,6 +87,10 @@
     m.window = raw.window || null;          // as written; windowSpec reads it, and ignores what it doesn't know
     m.rev = typeof raw.rev === 'string' ? raw.rev : null;
     m.pictures = Array.isArray(raw.pictures) ? raw.pictures : [];
+    /* only the list (GET /api/themes) says these; a theme.json read on its own (after a save, say) leaves what the list
+       said, so the card keeps its picture until the next list */
+    m.shown = raw.shown && typeof raw.shown === 'object' ? raw.shown : m.shown || {};      // mode -> rev of the picture kept for it
+    m.previews = raw.previews && typeof raw.previews === 'object' ? raw.previews : m.previews || {};      // mode -> content hash of the package's own picture
     return m;
   }
   function sortOrder() {
@@ -102,7 +106,7 @@
   function raw(m) {
     var o = { id: m.id, name: m.label, description: m.description, author: m.author, api: m.api, extends: m.extends,
       shell: m.shell, swatches: m.swatches, modes: m.modes, preview: m.preview, slots: m.slots, coverVariety: m.coverVariety,
-      window: m.window, rev: m.rev, pictures: m.pictures };
+      window: m.window, rev: m.rev, pictures: m.pictures, shown: m.shown, previews: m.previews };
     if (m.live && m.live.length) o.live = m.live;
     return o;
   }
@@ -713,7 +717,7 @@
      no page was open to hear theme.changed, or an older hub listed no slots), the theme loads again from the hub's */
   function stale(id, j) {
     var m = D.list[id]; if (!m || j.id !== id) return;
-    var mine = JSON.stringify(raw(m)), keep = { rev: m.rev, pictures: m.pictures };   // theme.json has neither
+    var mine = JSON.stringify(raw(m)), keep = { rev: m.rev, pictures: m.pictures };   // theme.json has neither (absorb keeps shown and previews)
     absorb(Object.assign({}, j, keep), false);
     if (JSON.stringify(raw(m)) === mine) return;
     cacheList();

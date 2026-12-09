@@ -14,7 +14,10 @@
 // (ADR-0080), /api/themes/<id>/<file> serves their files. POST /api/themes (a .lulltheme) and PUT /api/themes/<id>/<file>
 // write into that folder and send `theme.changed`, unchecked (the hub's checks are crates/themes'). The pictures
 // PUT /api/theme-pictures/<id>/<rev>-<mode>.webp keeps live in memory for the run; one of a rev that is no longer the
-// theme's is a 409, as on the hub.
+// theme's is a 409, as on the hub. A picture lull made is kept until a newer rev's replaces it, as on the hub: the list's
+// `shown` names the rev kept for each mode. A theme's own pictures are listed with their content hash (`previews`), and
+// answered `immutable` when asked for with that `v`, `no-cache` otherwise, as the hub does (its hash is the hub's own,
+// which nothing reads but that same address).
 //
 // Your skins (docs/context/skins.md): the skins the hub keeps start empty and live in memory for the run; POST
 // /api/skins/mine?name= adds one (checked as below, one per md5), DELETE /api/skins/mine/<md5> removes one; both send
@@ -928,7 +931,20 @@ function mineSkins() {
 
 const BUILT_IN = ['lull', 'skydeck', 'starlight', 'petal', 'glasshouse'];
 function builtInThemes() {
-  return BUILT_IN.map((id) => ({ ...manifest(JSON.parse(readFileSync(join(WEB, 'designs', id, 'theme.json'), 'utf8'))), builtIn: true, pack: false }));
+  return BUILT_IN.map((id) => {
+    const m = manifest(JSON.parse(readFileSync(join(WEB, 'designs', id, 'theme.json'), 'utf8')));
+    return { ...m, builtIn: true, pack: false, previews: previewHashes(join(WEB, 'designs', id), m) };
+  });
+}
+/* a file's content hash, the `v` its address carries */
+const contentHash = (body) => createHash('sha256').update(body).digest('hex').slice(0, 16);
+/* { day, night }: the hash of each of a package's own card pictures (none unless its manifest says `preview`) */
+function previewHashes(dir, m) {
+  const out = {};
+  if (m.preview) for (const mode of ['day', 'night']) {
+    try { out[mode] = contentHash(readFileSync(join(dir, 'assets', `preview-${mode}.webp`))); } catch { /* the hub's own check refuses a package missing one */ }
+  }
+  return out;
 }
 /* a theme.json as the hub lists it: what it leaves out at its default (crates/themes package.rs, Manifest) */
 function manifest(m) {
@@ -949,8 +965,17 @@ function themeItem(id) {
     const m = JSON.parse(readFileSync(join(dir, 'theme.json'), 'utf8'));
     const slots = existsSync(join(dir, 'slots')) ? readdirSync(join(dir, 'slots')).filter((f) => f.endsWith('.html')).map((f) => f.slice(0, -5)) : [];
     const rev = themeRev(id), live = liveNames(dir, slots);
-    return { ...manifest(m), slots, ...(live.length ? { live } : {}), builtIn: false, pack: existsSync(join(dir, 'pack.json')), rev, pictures: ['day', 'night'].filter((mode) => themePictures.has(`${id}/${rev}-${mode}`)) };
+    return { ...manifest(m), slots, ...(live.length ? { live } : {}), builtIn: false, pack: existsSync(join(dir, 'pack.json')), rev, pictures: ['day', 'night'].filter((mode) => themePictures.has(`${id}/${rev}-${mode}`)), shown: shownPictures(id), previews: previewHashes(dir, manifest(m)) };
   } catch { return null; }
+}
+/* the rev of the picture kept for each mode, which is not the theme's rev while a newer picture is waiting to be drawn */
+function shownPictures(id) {
+  const out = {};
+  for (const key of themePictures.keys()) {
+    const m = /^([a-z0-9-]+)\/([0-9a-f]{16})-(day|night)$/.exec(key);
+    if (m && m[1] === id) out[m[3]] = m[2];
+  }
+  return out;
 }
 /* the live model's values a theme names, as the hub lists them (crates/themes live.rs, ADR-0101 and its amendment of
    2026-11-09): a binding or a field in a slot (its pipes aside), a custom property its CSS reads and doesn't set, a
@@ -1074,7 +1099,7 @@ async function themeWrite(req, res, path, q) {
     if (!item.modes.includes(m[3])) return send(res, 400, { error: 'bad_request', message: `${item.name} has no ${m[3]} mode` });
     if (body.toString('latin1', 0, 4) !== 'RIFF' || body.toString('latin1', 8, 12) !== 'WEBP') return send(res, 400, { error: 'bad_request', message: 'a theme\'s picture is a WebP' });
     if (item.rev !== m[2]) return send(res, 409, { error: 'conflict', message: `${item.name} changed while its picture was drawn; draw it again` });
-    for (const key of themePictures.keys()) if (key.startsWith(m[1] + '/') && !key.startsWith(`${m[1]}/${m[2]}-`)) themePictures.delete(key);
+    for (const key of themePictures.keys()) if (key.startsWith(`${m[1]}/`) && key.endsWith(`-${m[3]}`)) themePictures.delete(key);
     themePictures.set(`${m[1]}/${m[2]}-${m[3]}`, body);
     return send(res, 204);
   }
@@ -1095,14 +1120,15 @@ async function readBody(req) {
   try { return s ? JSON.parse(s) : undefined; } catch { return s; }
 }
 
-async function files(req, res, path, root = WEB) {
+async function files(req, res, path, root = WEB, v = null) {
   const rel = normalize(decodeURIComponent(path === '/' ? '/index.html' : path)).replace(/^([/\\])+/, '');
   if (rel.startsWith('..')) return send(res, 404, { error: 'not_found', message: 'No such file.' });
   const f = join(root, rel);
   try {
     if (!(await stat(f)).isFile()) throw new Error('not a file');
     const body = await readFile(f);
-    res.writeHead(200, { 'content-type': TYPES[extname(f)] || 'application/octet-stream', 'cache-control': 'no-cache', 'content-length': body.length });
+    const kept = v !== null && /(^|\/)assets\/preview-(day|night)\.webp$/.test(rel.replace(/\\/g, '/')) && v === contentHash(body);
+    res.writeHead(200, { 'content-type': TYPES[extname(f)] || 'application/octet-stream', 'cache-control': kept ? 'private, max-age=31536000, immutable' : 'no-cache', 'content-length': body.length });
     res.end(body);
   } catch {
     res.writeHead(404, { 'content-type': 'text/plain' }); res.end('not found');
@@ -1191,10 +1217,10 @@ const server = createServer(async (req, res) => {
     // the hub's manifest, its slots the templates in the folder (crates/themes store.rs)
     const item = themeItem(m[1]);
     if (!item) return send(res, 404, { error: 'not_found', message: `no theme ${m[1]}` });
-    const { builtIn, rev, pictures, ...manifest } = item;
+    const { builtIn, rev, pictures, shown, previews, ...manifest } = item;
     return send(res, 200, manifest);
   }
-  if (THEMES && (m = /^\/api\/themes\/([a-z0-9-]+)\/(.+)$/.exec(path)) && req.method === 'GET') return files(req, res, '/' + m[2], join(THEMES, m[1]));
+  if (THEMES && (m = /^\/api\/themes\/([a-z0-9-]+)\/(.+)$/.exec(path)) && req.method === 'GET') return files(req, res, '/' + m[2], join(THEMES, m[1]), q.get('v'));
   if (THEMES && (m = /^\/api\/theme-pictures\/([a-z0-9-]+)\/([0-9a-f]{16}-(?:day|night))\.webp$/.exec(path)) && req.method === 'GET') {
     const webp = themePictures.get(`${m[1]}/${m[2]}`);
     if (!webp) return send(res, 404, { error: 'not_found', message: `no picture ${m[2]} of theme ${m[1]}` });
@@ -1229,7 +1255,7 @@ const server = createServer(async (req, res) => {
     }
     return send(res, 404, { error: 'not_found', message: `The fixture hub has no ${req.method} ${path}.` });
   }
-  return files(req, res, path);
+  return files(req, res, path, WEB, q.get('v'));
 });
 // port 0: any free port, the one it took printed
 server.listen(PORT, '127.0.0.1', () => console.log(`fixture hub on http://127.0.0.1:${server.address().port}`));

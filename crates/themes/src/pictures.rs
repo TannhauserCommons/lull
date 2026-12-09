@@ -1,7 +1,9 @@
 //! The pictures lull makes of a listener's theme for Settings › Appearance (ADR-0080): drawn by a
 //! page, kept here beside the package (never in it, so a picture never fires `theme.changed` or
 //! travels in an export), each named by the `rev` of the files it shows. A theme's `rev` changes
-//! with any of its files and with lull's version, so a picture of an older theme is never shown.
+//! with any of its files and with lull's version. The newest picture of each mode is kept until a
+//! picture of a newer rev replaces it, so a card shows the older picture, never nothing, while the
+//! page draws the current one; `made` says which modes are up to date and `kept` which rev is shown.
 
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
@@ -52,6 +54,22 @@ impl Pictures {
             .collect()
     }
 
+    /// Each mode's kept picture with the rev it shows, which is not `made`'s rev while it waits for a newer one.
+    pub fn kept(&self, id: &str) -> Vec<(Mode, String)> {
+        let Ok(entries) = fs::read_dir(self.dir.join(id)) else {
+            return Vec::new();
+        };
+        let mut kept: Vec<(Mode, String)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                parse_name(&name).map(|(rev, mode)| (mode, rev.to_owned()))
+            })
+            .collect();
+        kept.sort_by_key(|(mode, _)| mode.word());
+        kept
+    }
+
     pub fn file(&self, id: &str, rev: &str, mode: Mode) -> Result<Vec<u8>> {
         fs::read(self.path(id, rev, mode)).map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => Error::NotFound(format!("no picture of theme {id} for {rev}")),
@@ -59,7 +77,7 @@ impl Pictures {
         })
     }
 
-    /// Stores a checked picture and drops the theme's pictures of older revs.
+    /// Stores a checked picture and drops the mode's picture of any other rev; the other mode's stays.
     pub fn put(&self, id: &str, rev: &str, mode: Mode, webp: &[u8]) -> Result<()> {
         check_webp(webp)?;
         let dir = self.dir.join(id);
@@ -71,7 +89,7 @@ impl Pictures {
             .map_err(io_err)?;
         for entry in fs::read_dir(&dir).map_err(io_err)?.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if parse_name(&name).is_none_or(|(r, _)| r != rev) {
+            if parse_name(&name).is_none_or(|(r, m)| m == mode && r != rev) {
                 let _ = fs::remove_file(entry.path());
             }
         }
@@ -161,17 +179,32 @@ mod tests {
     }
 
     #[test]
-    fn a_new_picture_replaces_the_older_revs_and_only_its_own_rev_is_listed() {
+    fn the_newest_picture_of_each_mode_is_kept_until_a_newer_rev_replaces_it() {
         let p = Pictures { dir: scratch("put") };
         let (old, new) = ("00000000000000aa", "00000000000000bb");
         assert!(p.put("relay", old, Mode::Day, &webp(320, 200)).is_ok());
         assert!(p.put("relay", old, Mode::Night, &webp(320, 200)).is_ok());
         assert_eq!(p.made("relay", old), [Mode::Day, Mode::Night]);
+
         assert!(p.put("relay", new, Mode::Night, &webp(320, 200)).is_ok());
-        assert_eq!(p.made("relay", new), [Mode::Night]);
-        assert!(p.made("relay", old).is_empty(), "pictures of the older files are gone");
+        assert_eq!(
+            p.made("relay", new),
+            [Mode::Night],
+            "only night is drawn for the new rev"
+        );
+        assert_eq!(
+            p.kept("relay"),
+            [(Mode::Day, old.to_owned()), (Mode::Night, new.to_owned())],
+            "day keeps showing the older picture, night the newer"
+        );
+        assert!(p.file("relay", old, Mode::Day).is_ok());
+        assert!(
+            p.file("relay", old, Mode::Night).is_err(),
+            "night's older picture is replaced"
+        );
+
         assert!(p.delete("relay").is_ok());
-        assert!(p.made("relay", new).is_empty());
+        assert!(p.kept("relay").is_empty(), "a deleted theme loses its pictures");
     }
 
     #[test]

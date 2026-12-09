@@ -94,7 +94,7 @@ test('a theme with no picture gets one of itself, day and night, while the five 
 
   for (const id of DESIGNS) {
     const style = await page.locator(`.sys-design[data-value="${id}"]`).getAttribute('style');
-    expect(style).toContain(`/designs/${id}/assets/preview-day.webp`);
+    expect(style).toMatch(new RegExp(`/designs/${id}/assets/preview-day\\.webp\\?v=[0-9a-f]{16}"`));
   }
   await expect(page.locator('iframe')).toHaveCount(0);
 });
@@ -115,6 +115,31 @@ test('a Theme Studio save draws the card again from what was saved', async ({ br
   await page.locator('[data-studio-act="save"]').click();
   const after = await look(page, (await madePictures(page, 'meadow', before.day)).day);
   expect(green(after.mean), 'the new picture shows the saved pink, not the old green').toBeLessThan(-40);
+});
+
+test('a design picture is asked for by its content hash, and kept for good only at that hash', async ({ browser }) => {
+  const page = await appearance(browser);
+  const style = await page.locator('.sys-design[data-value="lull"]').getAttribute('style');
+  const url = style.match(/--pv-day:url\("([^"]+)"\)/)[1];
+  const cache = (u) => page.evaluate(async (x) => (await fetch(x, { cache: 'no-store' })).headers.get('cache-control'), u);
+  expect(await cache(url)).toContain('immutable');
+  expect(await cache(url.replace(/v=[0-9a-f]{16}/, 'v=0000000000000000'))).toBe('no-cache');
+});
+
+test('the card keeps the theme\'s older picture, never the sketch, while the new one is drawn', async ({ browser }) => {
+  const page = await appearance(browser);
+  const before = await madePictures(page, 'meadow');
+  await page.locator('[data-act="theme-edit"][data-id="meadow"]').click();
+  await page.locator('[data-studio-tab="css"]').click();
+  await page.locator('[data-studio="css"]').fill(veil('rgba(40, 60, 220, .6)', 'rgba(0, 0, 20, .85)'));
+  await page.locator('[data-studio-act="save"]').click();
+  let sketched = false;
+  await expect.poll(async () => {
+    const got = await shown(page, 'meadow');
+    if (!got) sketched = true;
+    return !!got && got.day !== before.day;
+  }, { timeout: DRAWN }).toBe(true);
+  expect(sketched, 'the card showed its sketch between the old picture and the new one').toBe(false);
 });
 
 /* a .lulltheme: the files, stored (a zip without compression) */

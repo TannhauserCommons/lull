@@ -28,7 +28,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::pack::Home;
-use crate::package::{BUILT_IN, Manifest};
+use crate::package::{BUILT_IN, Manifest, Mode};
 use crate::packs::PackStore;
 use crate::pictures::Pictures;
 use crate::store::Store;
@@ -46,6 +46,67 @@ const BUILT_IN_MANIFESTS: [&str; 5] = [
     include_str!("../../../web/designs/petal/theme.json"),
     include_str!("../../../web/designs/glasshouse/theme.json"),
 ];
+
+/// The built-in designs' card pictures, compiled in so `GET /api/themes` can name each by its content hash
+/// (`previews`); the web UI serves the same files (crates/server/src/web.rs) and answers `immutable` for that hash.
+const BUILT_IN_PREVIEWS: [(&str, &str, &[u8]); 10] = [
+    (
+        "lull",
+        "day",
+        include_bytes!("../../../web/designs/lull/assets/preview-day.webp"),
+    ),
+    (
+        "lull",
+        "night",
+        include_bytes!("../../../web/designs/lull/assets/preview-night.webp"),
+    ),
+    (
+        "skydeck",
+        "day",
+        include_bytes!("../../../web/designs/skydeck/assets/preview-day.webp"),
+    ),
+    (
+        "skydeck",
+        "night",
+        include_bytes!("../../../web/designs/skydeck/assets/preview-night.webp"),
+    ),
+    (
+        "starlight",
+        "day",
+        include_bytes!("../../../web/designs/starlight/assets/preview-day.webp"),
+    ),
+    (
+        "starlight",
+        "night",
+        include_bytes!("../../../web/designs/starlight/assets/preview-night.webp"),
+    ),
+    (
+        "petal",
+        "day",
+        include_bytes!("../../../web/designs/petal/assets/preview-day.webp"),
+    ),
+    (
+        "petal",
+        "night",
+        include_bytes!("../../../web/designs/petal/assets/preview-night.webp"),
+    ),
+    (
+        "glasshouse",
+        "day",
+        include_bytes!("../../../web/designs/glasshouse/assets/preview-day.webp"),
+    ),
+    (
+        "glasshouse",
+        "night",
+        include_bytes!("../../../web/designs/glasshouse/assets/preview-night.webp"),
+    ),
+];
+
+/// A file's content hash, the `v` a card's picture address carries: the hub answers `immutable` only for the
+/// address whose `v` is the hash of the file it holds now.
+pub fn content_hash(data: &[u8]) -> String {
+    format!("{:016x}", fingerprint(data))
+}
 
 /// Checks a package as the hub's import does, from a `.lulltheme` or a package folder, and returns its id: a package
 /// lull's own tooling makes passes here before anyone shares it (`cargo run -p lull-themes --bin lull-theme-check`).
@@ -117,7 +178,9 @@ async fn list(State(svc): State<Arc<Service>>) -> Result<Json<Value>> {
     for raw in BUILT_IN_MANIFESTS {
         let m: Manifest =
             serde_json::from_str(raw).map_err(|e| Error::internal(format!("built-in theme.json: {e}")))?;
-        items.push(item(&m, true)?);
+        let mut v = item(&m, true)?;
+        v["previews"] = built_in_previews(&m);
+        items.push(v);
     }
     let stored = blocking(move || {
         svc.store
@@ -140,14 +203,46 @@ fn item(m: &Manifest, built_in: bool) -> Result<Value> {
     Ok(v)
 }
 
+/// `{ day: <hash>, night: <hash> }` of a built-in design's own pictures (none unless its manifest says `preview`).
+fn built_in_previews(m: &Manifest) -> Value {
+    let hashes = BUILT_IN_PREVIEWS
+        .iter()
+        .filter(|(id, _, _)| m.preview && *id == m.id)
+        .map(|(_, mode, data)| ((*mode).to_owned(), json!(content_hash(data))));
+    Value::Object(hashes.collect())
+}
+
 impl Service {
-    /// A stored theme as the hub answers with it: its manifest, the `rev` of its files now and the
-    /// modes lull has a picture of for that rev (ADR-0080).
+    /// `{ day: <hash>, night: <hash> }` of the pictures a stored theme ships itself (none unless `preview`).
+    fn previews(&self, m: &Manifest) -> Value {
+        let hashes = [Mode::Day, Mode::Night]
+            .into_iter()
+            .filter(|_| m.preview)
+            .filter_map(|mode| {
+                let data = self
+                    .store
+                    .file(&m.id, &format!("assets/preview-{}.webp", mode.word()))
+                    .ok()?;
+                Some((mode.word().to_owned(), json!(content_hash(&data))))
+            });
+        Value::Object(hashes.collect())
+    }
+
+    /// A stored theme as the hub answers with it: its manifest, the `rev` of its files now, the
+    /// modes lull has a picture of for that rev and the rev of the picture kept for each mode (ADR-0080).
     fn listed(&self, m: &Manifest) -> Result<Value> {
         let dir = self.store.dir.join(&m.id);
         let rev = pictures::rev(&dir);
         let mut v = item(m, false)?;
         v["pictures"] = json!(self.pictures.made(&m.id, &rev));
+        v["shown"] = Value::Object(
+            self.pictures
+                .kept(&m.id)
+                .into_iter()
+                .map(|(mode, rev)| (mode.word().to_owned(), json!(rev)))
+                .collect(),
+        );
+        v["previews"] = self.previews(m);
         v["rev"] = json!(rev);
         v["pack"] = json!(dir.join("pack.json").is_file());
         Ok(v)
@@ -297,10 +392,18 @@ fn zip_download(file: &str, zip: Vec<u8>) -> Response {
         .into_response()
 }
 
-/// `GET /api/themes/{id}/{path}`: a file of a stored theme, revalidated by ETag.
+#[derive(Deserialize)]
+struct FileQuery {
+    /// The content hash the page was told for this file (`previews` in `GET /api/themes`)
+    v: Option<String>,
+}
+
+/// `GET /api/themes/{id}/{path}[?v=<hash>]`: a file of a stored theme, revalidated by ETag, or kept for good
+/// when `v` is the hash of the file it holds now.
 async fn file(
     State(svc): State<Arc<Service>>,
     Path((id, path)): Path<(String, String)>,
+    Query(q): Query<FileQuery>,
     headers: HeaderMap,
 ) -> Result<Response> {
     let id = own_id(&id)?;
@@ -309,11 +412,17 @@ async fn file(
     }
     let mime = mime(&path);
     let data = blocking(move || svc.store.file(&id, &path)).await?;
-    Ok(served(&headers, mime, data))
+    Ok(served(&headers, mime, data, q.v.as_deref()))
 }
 
-/// A package file, ETag'd and revalidated each time (its name doesn't change with it).
-fn served(headers: &HeaderMap, mime: &str, data: Vec<u8>) -> Response {
+/// A package file, ETag'd. Its name doesn't change with it, so it is revalidated each time, except when `v` is
+/// its content hash: that address names these bytes, so a device keeps it for good (a changed file has a new hash).
+fn served(headers: &HeaderMap, mime: &str, data: Vec<u8>, v: Option<&str>) -> Response {
+    let cache = if v == Some(content_hash(&data).as_str()) {
+        "private, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
     let etag = format!("\"{:016x}\"", fingerprint(&data));
     if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(etag.as_str()) {
         return StatusCode::NOT_MODIFIED.into_response();
@@ -322,7 +431,7 @@ fn served(headers: &HeaderMap, mime: &str, data: Vec<u8>) -> Response {
         [
             (header::CONTENT_TYPE, mime.to_owned()),
             (header::ETAG, etag),
-            (header::CACHE_CONTROL, "no-cache".to_owned()),
+            (header::CACHE_CONTROL, cache.to_owned()),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
             // opened on its own (not as a stylesheet or image of the app), a theme file can't run anything
             (
@@ -573,7 +682,7 @@ async fn pack_file(
     }
     let mime = mime(&path);
     let data = blocking(move || svc.packs.file(&id, &path)).await?;
-    Ok(served(&headers, mime, data))
+    Ok(served(&headers, mime, data, None))
 }
 
 /// A listener's pack id: well formed, and not one of the built-in packs (static files of the UI).
@@ -694,6 +803,55 @@ mod tests {
             ("sounds/drizzle.ogg", fixture::opus(6.0)),
             ("slots/egg.rainy-song.html", b"<i>{{word}}</i>".to_vec()),
         ]
+    }
+
+    fn webp_bytes() -> Vec<u8> {
+        let mut b = b"RIFF\0\0\0\0WEBPVP8 \0\0\0\0\0\0\0\x9d\x01\x2a".to_vec();
+        b.extend([0x40, 0x01, 0xc8, 0x00]);
+        b.extend([0; 16]);
+        b
+    }
+
+    fn cache_control(res: &Response) -> &str {
+        res.headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_file_is_kept_for_good_only_at_the_address_that_names_its_bytes() {
+        let picture = webp_bytes();
+        let hash = content_hash(&picture);
+        let h = HeaderMap::new();
+        let keep = "private, max-age=31536000, immutable";
+        assert_eq!(
+            cache_control(&served(&h, "image/webp", picture.clone(), Some(&hash))),
+            keep
+        );
+        for v in [None, Some("0000000000000000"), Some("")] {
+            assert_eq!(cache_control(&served(&h, "image/webp", picture.clone(), v)), "no-cache");
+        }
+        let mut changed = picture;
+        changed.push(0);
+        assert_eq!(
+            cache_control(&served(&h, "image/webp", changed, Some(&hash))),
+            "no-cache",
+            "a changed file is not kept under its old hash"
+        );
+    }
+
+    #[test]
+    fn the_listed_hash_of_a_built_in_picture_is_the_hash_of_the_file_the_web_ui_serves() {
+        let lull = &BUILT_IN_PREVIEWS[0];
+        let manifest = serde_json::from_str::<Manifest>(BUILT_IN_MANIFESTS[0]);
+        assert!(manifest.is_ok(), "lull's theme.json reads");
+        let Ok(manifest) = manifest else { return };
+        let listed = built_in_previews(&manifest);
+        assert_eq!(lull.0, "lull");
+        assert_eq!(listed["day"], json!(content_hash(lull.2)));
+        assert_eq!(listed["night"], json!(content_hash(BUILT_IN_PREVIEWS[1].2)));
+        assert_ne!(listed["day"], listed["night"]);
     }
 
     #[tokio::test]

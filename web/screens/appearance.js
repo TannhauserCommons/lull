@@ -76,10 +76,12 @@
       <span class="sys-design__desc">${d.description || (d.author ? 'By ' + d.author : 'Your theme')}</span></button>`;
   }
   /* a mode's picture, absolute (a url() in a custom property resolves against the stylesheet that uses it): the package's
-     own (assets/preview-<mode>.webp: the built-ins', or an author's), else the one lull made of the theme's files now */
+     own (assets/preview-<mode>.webp: the built-ins', or an author's), asked for by its content hash so the device keeps it
+     for good, else the one lull made of the theme: of its files now, or the older one kept until that is drawn */
   function picture(d, mode) {
-    if (d.preview) return new URL(Designs.packageUrl(d.id) + 'assets/preview-' + mode + '.webp', location.href).href;
-    if (d.rev && d.pictures.indexOf(mode) >= 0) return new URL(M.url('/api/theme-pictures/' + encodeURIComponent(d.id) + '/' + d.rev + '-' + mode + '.webp'), location.href).href;
+    if (d.preview) return new URL(Designs.packageUrl(d.id) + 'assets/preview-' + mode + '.webp' + (d.previews[mode] ? '?v=' + d.previews[mode] : ''), location.href).href;
+    var rev = d.rev && d.pictures.indexOf(mode) >= 0 ? d.rev : d.shown[mode];
+    if (rev) return new URL(M.url('/api/theme-pictures/' + encodeURIComponent(d.id) + '/' + rev + '-' + mode + '.webp'), location.href).href;
     return null;
   }
   /* a listener's theme with no picture of its own and none made of its files now gets one, drawn on this device in the

@@ -1,6 +1,7 @@
 //! The web UI (`web/`), compiled into release builds and read from disk in debug builds, so
 //! `mise run dev` picks up UI edits without a rebuild. Served with ETags; nothing is cached
-//! without revalidation, because file names are not content-hashed.
+//! without revalidation, because file names are not content-hashed, except a design's card picture
+//! asked for by its content hash (`?v=`, as `GET /api/themes` lists it).
 //!
 //! Release images embed `web/` as `scripts/web-dist` leaves it: minified, with a `.br` and a
 //! `.gz` next to each text file that compresses. The variant the browser accepts is served as
@@ -34,6 +35,26 @@ const CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-
 /// `Content-Encoding` and the suffix of its pre-compressed file, in the order lull prefers them.
 const ENCODINGS: [(&str, &str); 2] = [("br", ".br"), ("gzip", ".gz")];
 
+/// A built-in design's card picture, `designs/<id>/assets/preview-<day|night>.webp`.
+fn is_design_preview(path: &str) -> bool {
+    let mut parts = path.split('/');
+    let (Some("designs"), Some(_), Some("assets"), Some(name), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    matches!(name, "preview-day.webp" | "preview-night.webp")
+}
+
+/// Whether `query` carries `v=` the content hash of `data`: that address names these bytes, so they can be kept for good.
+fn names_content(query: Option<&str>, data: &[u8]) -> bool {
+    let hash = lull_themes::content_hash(data);
+    query
+        .into_iter()
+        .flat_map(|q| q.split('&'))
+        .any(|pair| pair.strip_prefix("v=") == Some(hash.as_str()))
+}
+
 pub async fn serve(uri: Uri, headers: HeaderMap) -> Response {
     let path = uri.path().trim_start_matches('/');
     if path == "api" || path.starts_with("api/") {
@@ -52,9 +73,14 @@ pub async fn serve(uri: Uri, headers: HeaderMap) -> Response {
 
     // Each variant has its own bytes, so its own ETag; caches keep them apart by Vary.
     let etag = format!("\"{}\"", hex(&file.metadata.sha256_hash()[..16]));
+    let cache = if is_design_preview(path) && names_content(uri.query(), &file.data) {
+        "private, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
     let common = [
         (header::ETAG, etag.clone()),
-        (header::CACHE_CONTROL, "no-cache".to_owned()),
+        (header::CACHE_CONTROL, cache.to_owned()),
         (header::VARY, "Accept-Encoding".to_owned()),
         (header::CONTENT_SECURITY_POLICY, CSP.to_owned()),
     ];
@@ -116,5 +142,47 @@ mod tests {
         assert!(accepts(&accept_encoding("gzip, deflate, BR"), "br"));
         assert!(!accepts(&accept_encoding("gzip"), "br"));
         assert!(!accepts(&HeaderMap::new(), "gzip"));
+    }
+
+    #[test]
+    fn only_a_designs_card_picture_is_kept_for_good_and_only_at_its_content_hash() {
+        let picture = b"RIFF....WEBP";
+        let hash = lull_themes::content_hash(picture);
+        assert!(names_content(Some(&format!("v={hash}")), picture));
+        assert!(names_content(Some(&format!("x=1&v={hash}")), picture));
+        assert!(!names_content(Some("v=0000000000000000"), picture));
+        assert!(!names_content(None, picture));
+        assert!(is_design_preview("designs/lull/assets/preview-night.webp"));
+        for other in [
+            "designs/lull/assets/floor.svg",
+            "designs/lull/theme.css",
+            "designs/lull/assets/fonts/preview-day.webp",
+            "app.js",
+        ] {
+            assert!(!is_design_preview(other), "{other}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_built_in_picture_at_its_listed_hash_is_immutable_and_at_any_other_it_revalidates() {
+        let file = Web::get("designs/lull/assets/preview-day.webp");
+        assert!(file.is_some(), "lull's card picture is embedded");
+        let hash = lull_themes::content_hash(&file.map(|f| f.data).unwrap_or_default());
+        let at = |q: String| async move {
+            let uri = Uri::try_from(format!("/designs/lull/assets/preview-day.webp{q}")).unwrap_or_default();
+            serve(uri, HeaderMap::new()).await
+        };
+        let kept = at(format!("?v={hash}")).await;
+        assert_eq!(
+            kept.headers()[header::CACHE_CONTROL],
+            "private, max-age=31536000, immutable"
+        );
+        for q in ["", "?v=0000000000000000"] {
+            assert_eq!(
+                at(q.to_owned()).await.headers()[header::CACHE_CONTROL],
+                "no-cache",
+                "{q:?}"
+            );
+        }
     }
 }
