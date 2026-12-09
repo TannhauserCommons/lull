@@ -1,0 +1,9 @@
+* A file named as an edit with no reported length is not the plain song
+* Link metadata in discovery sheets and folders
+* Link the Glasshouse Home artist
+* Open source details from the playing copy
+* Link queue metadata without interrupting playback
+* Expand artist release shelves
+* An in-app Back in the header at every width
+* Measure the queue's scroller once per drag and keep unchanged panel tabs
+* Back from Opening a link drops the link's late answer
