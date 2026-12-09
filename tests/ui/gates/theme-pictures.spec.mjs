@@ -171,17 +171,23 @@ test('a theme\'s own picture that changes gets a new address and shows the new b
   expect(old.cache).toContain('immutable');
   const other = readFileSync(designPicture('skydeck', 'day'));
   expect(other.length, 'the two pictures differ').not.toBe(old.size);
-  await page.request.put(`${hub.url}/api/themes/framed/assets/preview-day.webp`, { data: other });
-  await page.reload();
-  await page.locator('.sys-design[data-value="framed"]').waitFor();
-  const second = await address();
-  expect(second).not.toBe(first);
-  expect(await read(second)).toEqual({ cache: expect.stringContaining('immutable'), size: other.length });
-  expect(await read(first), 'the old address answers the new file, and not for good').toEqual({ cache: 'no-cache', size: other.length });
+  const put = (data) => page.request.put(`${hub.url}/api/themes/framed/assets/preview-day.webp`, { data });
+  await put(other);
+  try {
+    await page.reload();
+    await page.locator('.sys-design[data-value="framed"]').waitFor();
+    const second = await address();
+    expect(second).not.toBe(first);
+    expect(await read(second)).toEqual({ cache: expect.stringContaining('immutable'), size: other.length });
+    expect(await read(first), 'the old address answers the new file, and not for good').toEqual({ cache: 'no-cache', size: other.length });
+  } finally {
+    await put(readFileSync(designPicture('lull', 'day')));   // the hub is shared by every test and repeat
+  }
 });
 
 test('a deleted theme loses its pictures', async ({ browser }) => {
   const page = await appearance(browser);
+  await page.request.delete(`${hub.url}/api/themes/gone`);   // not there on a first run; the hub is shared by every repeat
   await page.request.post(`${hub.url}/api/themes`, { data: zip(theme('gone', 'Gone')) });
   const listed = async () => (await (await page.request.get(`${hub.url}/api/themes`)).json()).items.find((t) => t.id === 'gone');
   await page.locator('.sys-design[data-value="gone"]').waitFor();
@@ -192,7 +198,11 @@ test('a deleted theme loses its pictures', async ({ browser }) => {
   expect(await listed()).toBeUndefined();
   expect((await page.request.get(`${hub.url}/api/theme-pictures/gone/${rev}-day.webp`)).status()).toBe(404);
   await page.request.post(`${hub.url}/api/themes`, { data: zip(theme('gone', 'Gone')) });
-  expect((await listed()).shown, 'a theme of the same name starts with no kept picture').toEqual({});
+  try {
+    expect((await listed()).shown, 'a theme of the same name starts with no kept picture').toEqual({});
+  } finally {
+    await page.request.delete(`${hub.url}/api/themes/gone`);
+  }
 });
 
 /* a .lulltheme: the files, stored (a zip without compression) */
