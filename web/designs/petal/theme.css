@@ -1207,7 +1207,10 @@
 :root[data-design="petal"] .dk-strip__keys .dk-sep { background: var(--pt-rule); width: 2px; }
 /* the welcome, connect and unreachable pages: a card of zine paper on the desk (a .card), its choices pink keys */
 :root[data-design="petal"] .dk-choice { background-color: var(--panel); }
-@media (hover: hover) { :root[data-design="petal"] .dk-choice:hover:not(:disabled) { background-color: var(--peri); } }
+@media (hover: hover) {   /* a pink key's own ink, both lines: the panel's quieter second line falls short on --peri */
+  :root[data-design="petal"] .dk-choice:hover:not(:disabled) { background-color: var(--peri); color: var(--pt-key-ink); }
+  :root[data-design="petal"] .dk-choice:hover:not(:disabled) .dk-choice__text { color: var(--pt-key-ink); }
+}
 :root[data-design="petal"] .dk-card__title { font: 400 1.75rem/1 var(--f-zine); letter-spacing: .02em; text-shadow: 2px 2px 0 var(--stack-2); }
 :root[data-design="petal"] .dk-status { border-radius: 0; }
 
