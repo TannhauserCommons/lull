@@ -134,22 +134,12 @@ pub(crate) mod tests {
     /// The real keyring on the machine the test runs on: `present` (Windows, which always has Credential
     /// Manager; Linux in a D-Bus session with GNOME Keyring unlocked), `absent` (Linux with no session bus, so
     /// no Secret Service) or `locked` (that keyring, locked). A Linux session bus could be either of the
-    /// others, so there `LULL_TEST_KEYRING` must say which (app.yml's `keyring` job). The entries are under a
-    /// test identifier of their own, so the installed app's are never touched.
+    /// others, so there `LULL_TEST_KEYRING` must say which (app.yml's `keyring` job).
     #[test]
     fn the_system_keyring_keeps_reads_back_and_forgets_a_credential_or_says_why_not() -> Result<(), String> {
-        let expect = expected_keyring()?;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos();
-        let keyring = SystemKeyring::new(&format!(
-            "io.github.tannhausercommons.lull.test-{}-{now}",
-            std::process::id()
-        ));
         let name = "LULL_SOULSEEK_PASSWORD";
-        match expect.as_str() {
-            "present" => {
+        match expected_keyring()?.as_str() {
+            "present" => in_a_test_keyring(&[secrets::PROBE, name], |keyring| {
                 keyring.probe().map_err(|e| e.to_string())?;
                 assert_eq!(keyring.read(name).map_err(|e| e.to_string())?, None);
                 keyring.write(name, "pässwörd: \"1\"").map_err(|e| e.to_string())?;
@@ -165,18 +155,91 @@ pub(crate) mod tests {
                 keyring.remove(name).map_err(|e| e.to_string())?;
                 keyring.remove(name).map_err(|e| e.to_string())?;
                 assert_eq!(keyring.read(name).map_err(|e| e.to_string())?, None);
+                Ok(())
+            }),
+            "absent" => {
+                assert!(
+                    matches!(
+                        SystemKeyring::new(&test_identifier()?).probe(),
+                        Err(VaultError::Missing(_))
+                    ),
+                    "no keyring service reads as Missing, so the hub uses its file"
+                );
+                Ok(())
             }
-            "absent" => assert!(
-                matches!(keyring.probe(), Err(VaultError::Missing(_))),
-                "no keyring service reads as Missing, so the hub uses its file"
-            ),
-            "locked" => assert!(
-                matches!(keyring.probe(), Err(VaultError::Locked(_))),
-                "a locked keyring reads as Locked, so credentials wait instead of moving"
-            ),
-            other => return Err(format!("LULL_TEST_KEYRING={other:?} is not present, absent or locked")),
+            "locked" => {
+                assert!(
+                    matches!(
+                        SystemKeyring::new(&test_identifier()?).probe(),
+                        Err(VaultError::Locked(_))
+                    ),
+                    "a locked keyring reads as Locked, so credentials wait instead of moving"
+                );
+                Ok(())
+            }
+            other => Err(format!("LULL_TEST_KEYRING={other:?} is not present, absent or locked")),
         }
-        Ok(())
+    }
+
+    /// Runs `test` on the machine's real keyring, under an identifier of its own so the installed app's entries
+    /// are never touched, and then takes out each entry in `names` however `test` ended: passed, returned an
+    /// error or panicked. On a Windows PC that keyring is the person's own Credential Manager, where a failed run's
+    /// entries would otherwise stay for good. The entries go through a store of their own rather than
+    /// `SystemKeyring::remove`, so a run against a broken `remove` leaves nothing either. Only a process killed
+    /// outright still leaves its entries.
+    pub(crate) fn in_a_test_keyring(
+        names: &[&str],
+        test: impl FnOnce(&Arc<SystemKeyring>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let keyring = SystemKeyring::new(&test_identifier()?);
+        // After a panic the keyring is never used again: only its identifier is, to take its entries out.
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test(&keyring)));
+        let taken_out = take_out(&keyring.service, names);
+        match ran {
+            Ok(result) => result.and(taken_out),
+            Err(panic) => {
+                if let Err(why) = taken_out {
+                    eprintln!("{why}");
+                }
+                std::panic::resume_unwind(panic)
+            }
+        }
+    }
+
+    fn take_out(service: &str, names: &[&str]) -> Result<(), String> {
+        let store = open()?;
+        let left: Vec<String> = names
+            .iter()
+            .filter_map(|name| {
+                match store
+                    .build(service, name, None)
+                    .and_then(|entry| entry.delete_credential())
+                {
+                    Ok(()) | Err(Error::NoEntry) => None,
+                    Err(e) => Some(format!("{name}: {e}")),
+                }
+            })
+            .collect();
+        if left.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "the test left entries under {service} in {PLACE}: {}",
+                left.join("; ")
+            ))
+        }
+    }
+
+    /// The process and the time in it, so runs side by side (other worktrees, parallel tests) never share one.
+    fn test_identifier() -> Result<String, String> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos();
+        Ok(format!(
+            "io.github.tannhausercommons.lull.test-{}-{now}",
+            std::process::id()
+        ))
     }
 
     /// What the test expects of this machine's keyring: `LULL_TEST_KEYRING`, else what can only be one way.
