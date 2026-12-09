@@ -754,24 +754,39 @@
     }
     return '';
   }
+  function qScroller(el) {
+    for (var p = el; p && p !== document.body; p = p.parentElement) {
+      var o = getComputedStyle(p).overflowY;
+      if (o === 'auto' || o === 'scroll') return p;
+    }
+    return document.scrollingElement;
+  }
   function qStart() {
     var rows = qRows(qd.list), r0 = qd.row.getBoundingClientRect();
+    var sc = qScroller(qd.list), doc = sc === document.scrollingElement;
+    var sb = doc ? { top: 0, bottom: innerHeight } : sc.getBoundingClientRect();
     qd.live = true; qd.from = rows.indexOf(qd.row); qd.to = qd.from;
     qd.mids = rows.map(function (r) { var b = r.getBoundingClientRect(); return b.top + b.height / 2; });
     qd.rows = rows; qd.step = r0.height + 2;   // .now-q__list's 2 px gap
-    qd.scroller = qd.list.closest('.ctx__body, #ctx-body, .main') || document.scrollingElement; qd.s0 = qd.scroller.scrollTop;
+    /* measured once so qPaint reads no layout geometry in requestAnimationFrame while background ticks or covers dirty the page */
+    qd.scroller = sc; qd.top = sb.top; qd.bottom = sb.bottom;
+    qd.s0 = qd.scroll = sc.scrollTop; qd.maxScroll = Math.max(0, sc.scrollHeight - sc.clientHeight);
+    qd.scrollTarget = doc ? window : sc;
+    qd.onScroll = function () { if (qd.auto) return; qd.scroll = sc.scrollTop; if (!qd.frame) qd.frame = requestAnimationFrame(qPaint); };
+    qd.scrollTarget.addEventListener('scroll', qd.onScroll, { passive: true });
     try { qd.row.setPointerCapture(qd.id); } catch (err) { /* already released */ }
     var bg = solidBehind(qd.list); if (bg) qd.row.style.setProperty('--lift-bg', bg);
     qd.list.classList.add('is-sorting'); qd.row.classList.add('is-lifted');
   }
   function qPaint() {
-    qd.frame = 0;
+    qd.frame = 0; qd.auto = false;
     if (!qd.row.isConnected) { qEnd(false); return; }   // the queue re-rendered under the drag
-    var box = qd.scroller.getBoundingClientRect ? qd.scroller.getBoundingClientRect() : { top: 0, bottom: innerHeight };
     /* near an edge of the scrolling list, it scrolls: faster the closer the pointer gets */
-    var edge = Math.min(qd.y - box.top, box.bottom - qd.y), speed = edge < 32 ? Math.ceil((32 - Math.max(edge, 0)) / 3) : 0;
-    if (speed) qd.scroller.scrollTop += qd.y - box.top < box.bottom - qd.y ? -speed : speed;
-    var scrolled = qd.scroller.scrollTop - qd.s0, dy = qd.y - qd.y0 + scrolled, mid = qd.mids[qd.from] + dy, to = qd.from;
+    var edge = Math.min(qd.y - qd.top, qd.bottom - qd.y), speed = edge < 32 ? Math.ceil((32 - Math.max(edge, 0)) / 3) : 0;
+    var dir = qd.y - qd.top < qd.bottom - qd.y ? -1 : 1;
+    var next = speed ? Math.max(0, Math.min(qd.maxScroll, qd.scroll + dir * speed)) : qd.scroll, moved = next !== qd.scroll;
+    if (moved) { qd.scroll = next; qd.auto = true; qd.scroller.scrollTop = next; }
+    var scrolled = qd.scroll - qd.s0, dy = qd.y - qd.y0 + scrolled, mid = qd.mids[qd.from] + dy, to = qd.from;
     while (to < qd.mids.length - 1 && mid > qd.mids[to + 1]) to++;
     while (to > 0 && mid < qd.mids[to - 1]) to--;
     /* only the rows between where the song was, is and was a frame ago move: a long queue's others stay as they are */
@@ -780,7 +795,7 @@
       qd.rows[k].style.transform = shift ? 'translateY(' + shift + 'px)' : '';
     }
     qd.to = to;
-    if (speed) qd.frame = requestAnimationFrame(qPaint);
+    if (moved) qd.frame = requestAnimationFrame(qPaint);
   }
   document.addEventListener('pointermove', function (e) {
     if (!qd || e.pointerId !== qd.id) return;
@@ -792,6 +807,7 @@
   function qEnd(drop) {
     var d = qd; qd = null; if (!d) return;
     if (d.frame) cancelAnimationFrame(d.frame);
+    if (d.onScroll) d.scrollTarget.removeEventListener('scroll', d.onScroll);
     if (!d.live) return;
     d.list.classList.remove('is-sorting'); d.row.classList.remove('is-lifted');
     for (var k = Math.min(d.from, d.to); k <= Math.max(d.from, d.to); k++) d.rows[k].style.transform = '';
