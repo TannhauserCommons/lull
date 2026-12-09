@@ -55,6 +55,12 @@ self.addEventListener('fetch', function (e) {
     e.respondWith(fetch(req).catch(function () { return keptCover(req.url); }));
     return;
   }
+  /* a theme's picture is kept for good by its address (api.md, ADR-0080): answered by fetch() so the browser's own cache
+     serves it; left to the browser, WebKit asks the hub again for a request a worker did not answer */
+  if (req.method === 'GET' && /\/api\/(theme-pictures\/|themes\/[^/]+\/assets\/preview-)/.test(req.url)) {
+    e.respondWith(fetch(req));
+    return;
+  }
   if (req.method !== 'GET' || !shell(req.url)) return;
   e.respondWith(fetch(req).then(function (res) {
     if (res.ok && res.type === 'basic') {
