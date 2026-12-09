@@ -14,7 +14,7 @@
 // (ADR-0080), /api/themes/<id>/<file> serves their files. POST /api/themes (a .lulltheme) and PUT /api/themes/<id>/<file>
 // write into that folder and send `theme.changed`, unchecked (the hub's checks are crates/themes'). The pictures
 // PUT /api/theme-pictures/<id>/<rev>-<mode>.webp keeps live in memory for the run; one of a rev that is no longer the
-// theme's is a 409, as on the hub. A picture lull made is kept until a newer rev's replaces it, as on the hub: the list's
+// theme's is a 409, as on the hub. DELETE /api/themes/<id> removes the folder and its pictures. A picture lull made is kept until a newer rev's replaces it, as on the hub: the list's
 // `shown` names the rev kept for each mode. A theme's own pictures are listed with their content hash (`previews`), and
 // answered `immutable` when asked for with that `v`, `no-cache` otherwise, as the hub does (its hash is the hub's own,
 // which nothing reads but that same address).
@@ -69,7 +69,7 @@
 
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { appendFile, readFile, stat } from 'node:fs/promises';
 import { deflateSync, inflateRawSync } from 'node:zlib';
 import { dirname, extname, join, normalize } from 'node:path';
@@ -1229,6 +1229,14 @@ const server = createServer(async (req, res) => {
   }
   // the listener's sound and surprise packs (ADR-0081): none here; lull's own are the static web/packs
   if (path === '/api/packs' && req.method === 'GET') return send(res, 200, { packs: [] });
+  if (THEMES && (m = /^\/api\/themes\/([a-z0-9-]+)$/.exec(path)) && req.method === 'DELETE') {
+    // the theme and its pictures go together, as on the hub
+    if (!existsSync(join(THEMES, m[1]))) return send(res, 404, { error: 'not_found', message: `no theme ${m[1]}` });
+    rmSync(join(THEMES, m[1]), { recursive: true });
+    for (const key of themePictures.keys()) if (key.startsWith(`${m[1]}/`)) themePictures.delete(key);
+    emit('theme.changed', { id: m[1] });
+    return send(res, 204);
+  }
   if (THEMES && (path === '/api/themes' || /^\/api\/(themes|theme-pictures)\/[a-z0-9-]+\/.+$/.test(path)) && ['POST', 'PUT'].includes(req.method)) return themeWrite(req, res, path, q);
   if (path === '/api/skins/mine' && req.method === 'POST') {
     const parts = [];

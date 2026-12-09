@@ -842,16 +842,25 @@ mod tests {
     }
 
     #[test]
-    fn the_listed_hash_of_a_built_in_picture_is_the_hash_of_the_file_the_web_ui_serves() {
-        let lull = &BUILT_IN_PREVIEWS[0];
-        let manifest = serde_json::from_str::<Manifest>(BUILT_IN_MANIFESTS[0]);
-        assert!(manifest.is_ok(), "lull's theme.json reads");
-        let Ok(manifest) = manifest else { return };
-        let listed = built_in_previews(&manifest);
-        assert_eq!(lull.0, "lull");
-        assert_eq!(listed["day"], json!(content_hash(lull.2)));
-        assert_eq!(listed["night"], json!(content_hash(BUILT_IN_PREVIEWS[1].2)));
-        assert_ne!(listed["day"], listed["night"]);
+    fn every_built_in_design_lists_the_hash_of_the_picture_files_the_web_ui_serves() {
+        let web = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/designs");
+        for raw in BUILT_IN_MANIFESTS {
+            let manifest = serde_json::from_str::<Manifest>(raw);
+            assert!(manifest.is_ok(), "a built-in theme.json reads");
+            let Ok(manifest) = manifest else { continue };
+            let listed = built_in_previews(&manifest);
+            for mode in ["day", "night"] {
+                let file = web.join(&manifest.id).join(format!("assets/preview-{mode}.webp"));
+                let on_disk = std::fs::read(&file).ok().map(|bytes| content_hash(&bytes));
+                assert!(on_disk.is_some(), "{} is a file", file.display());
+                assert_eq!(
+                    listed[mode].as_str().map(str::to_owned),
+                    on_disk,
+                    "{} {mode}",
+                    manifest.id
+                );
+            }
+        }
     }
 
     #[tokio::test]

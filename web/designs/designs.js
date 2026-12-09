@@ -85,10 +85,10 @@
     /* the live model's values its CSS and slots name, as the hub read them (ADR-0101, live.js) */
     m.live = Array.isArray(raw.live) ? raw.live.filter(function (p) { return typeof p === 'string'; }) : [];
     m.window = raw.window || null;          // as written; windowSpec reads it, and ignores what it doesn't know
-    m.rev = typeof raw.rev === 'string' ? raw.rev : null;
-    m.pictures = Array.isArray(raw.pictures) ? raw.pictures : [];
-    /* only the list (GET /api/themes) says these; a theme.json read on its own (after a save, say) leaves what the list
-       said, so the card keeps its picture until the next list */
+    /* only the list (GET /api/themes) says these four; a theme.json read on its own (after a save, say) leaves what the
+       list said, so the card keeps its picture until the next list */
+    m.rev = typeof raw.rev === 'string' ? raw.rev : m.rev || null;
+    m.pictures = Array.isArray(raw.pictures) ? raw.pictures : m.pictures || [];
     m.shown = raw.shown && typeof raw.shown === 'object' ? raw.shown : m.shown || {};      // mode -> rev of the picture kept for it
     m.previews = raw.previews && typeof raw.previews === 'object' ? raw.previews : m.previews || {};      // mode -> content hash of the package's own picture
     return m;
@@ -111,7 +111,7 @@
     return o;
   }
   /* the built-ins are always known by name (each manifest arrives with its designs/<id>.js) */
-  D.builtIn.forEach(function (id) { D.list[id] = { id: id, builtIn: true, label: id, swatches: [], slots: [], live: [] }; });
+  D.builtIn.forEach(function (id) { D.list[id] = { id: id, builtIn: true, label: id, swatches: [], slots: [], live: [], pictures: [], shown: {}, previews: {} }; });
   var cached = store('themes') || {};
   Object.keys(cached).forEach(function (id) { absorb(cached[id], false); });
   sortOrder();
@@ -717,8 +717,8 @@
      no page was open to hear theme.changed, or an older hub listed no slots), the theme loads again from the hub's */
   function stale(id, j) {
     var m = D.list[id]; if (!m || j.id !== id) return;
-    var mine = JSON.stringify(raw(m)), keep = { rev: m.rev, pictures: m.pictures };   // theme.json has neither (absorb keeps shown and previews)
-    absorb(Object.assign({}, j, keep), false);
+    var mine = JSON.stringify(raw(m));
+    absorb(j, false);
     if (JSON.stringify(raw(m)) === mine) return;
     cacheList();
     D.reload(id).then(function (inUse) { if (inUse && window.App && App.setDesign) App.setDesign(D.current, true); });
