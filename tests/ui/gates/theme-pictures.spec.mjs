@@ -5,12 +5,13 @@
 // stores themes and pictures.
 
 import { expect, test } from '@playwright/test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { crc32 } from 'node:zlib';
 import { openScreen, ownHub } from './lib.mjs';
 
+const designPicture = (id, mode) => join(import.meta.dirname, '../../../web/designs', id, 'assets', `preview-${mode}.webp`);
 const DESIGNS = ['lull', 'skydeck', 'starlight', 'petal', 'glasshouse'];
 // a theme with no picture of its own, on petal, seen through a veil no design has: green by day, near black at night
 const veil = (day, night) => `body::after { content: ""; position: fixed; inset: 0; z-index: 99; pointer-events: none; background: ${day}; }
@@ -32,6 +33,11 @@ test.beforeAll(async () => {
     mkdirSync(join(dir, 'meadow'), { recursive: true });
     writeFileSync(join(dir, 'meadow', file), text);
   }
+  // a theme with pictures of its own: the lull design's card pictures
+  mkdirSync(join(dir, 'framed', 'assets'), { recursive: true });
+  writeFileSync(join(dir, 'framed', 'theme.json'), JSON.stringify({ id: 'framed', name: 'Framed', author: 'gate', api: 1, extends: 'petal', shell: 'topnav', swatches: ['#e8f4e0', '#ffffff', '#2f8f3a', '#173d1c'], modes: ['day', 'night'], preview: true }));
+  writeFileSync(join(dir, 'framed', 'theme.css'), '');
+  for (const mode of ['day', 'night']) writeFileSync(join(dir, 'framed', 'assets', `preview-${mode}.webp`), readFileSync(designPicture('lull', mode)));
   hub = await ownHub({ FIXTURE_THEMES: dir });
 });
 test.afterAll(() => { hub?.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -140,6 +146,53 @@ test('the card keeps the theme\'s older picture, never the sketch, while the new
     return !!got && got.day !== before.day;
   }, { timeout: DRAWN }).toBe(true);
   expect(sketched, 'the card showed its sketch between the old picture and the new one').toBe(false);
+});
+
+test('opening Appearance on a fresh page logs no error and asks for no design picture without its hash', async ({ browser }) => {
+  const context = await browser.newContext({ baseURL: hub.url, viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const errors = [], bare = [];
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  page.on('pageerror', (e) => errors.push(String(e)));
+  page.on('request', (r) => { if (/\/preview-(day|night)\.webp/.test(r.url()) && !/[?&]v=[0-9a-f]{16}$/.test(r.url())) bare.push(r.url()); });
+  await openScreen(page, '/settings/appearance', { clock: false });
+  await expect(page.locator('.sys-design.sys-design[data-value="lull"] .has-shot')).toHaveCount(1);
+  expect(errors).toEqual([]);
+  expect(bare, 'before the list names a picture\'s hash the card asks for nothing').toEqual([]);
+});
+
+test('a theme\'s own picture that changes gets a new address and shows the new bytes, never the old ones kept for good', async ({ browser }) => {
+  const page = await appearance(browser);
+  const address = async () => (await page.locator('.sys-design[data-value="framed"]').getAttribute('style')).match(/--pv-day:url\("([^"]+)"\)/)[1];
+  const read = (url) => page.evaluate(async (u) => { const r = await fetch(u, { cache: 'no-store' }); return { cache: r.headers.get('cache-control'), size: (await r.arrayBuffer()).byteLength }; }, url);
+  const first = await address();
+  expect(first).toMatch(/\/api\/themes\/framed\/assets\/preview-day\.webp\?v=[0-9a-f]{16}$/);
+  const old = await read(first);
+  expect(old.cache).toContain('immutable');
+  const other = readFileSync(designPicture('skydeck', 'day'));
+  expect(other.length, 'the two pictures differ').not.toBe(old.size);
+  await page.request.put(`${hub.url}/api/themes/framed/assets/preview-day.webp`, { data: other });
+  await page.reload();
+  await page.locator('.sys-design[data-value="framed"]').waitFor();
+  const second = await address();
+  expect(second).not.toBe(first);
+  expect(await read(second)).toEqual({ cache: expect.stringContaining('immutable'), size: other.length });
+  expect(await read(first), 'the old address answers the new file, and not for good').toEqual({ cache: 'no-cache', size: other.length });
+});
+
+test('a deleted theme loses its pictures', async ({ browser }) => {
+  const page = await appearance(browser);
+  await page.request.post(`${hub.url}/api/themes`, { data: zip(theme('gone', 'Gone')) });
+  const listed = async () => (await (await page.request.get(`${hub.url}/api/themes`)).json()).items.find((t) => t.id === 'gone');
+  await page.locator('.sys-design[data-value="gone"]').waitFor();
+  await expect.poll(async () => Object.keys((await listed())?.shown ?? {}).length, { timeout: DRAWN }).toBe(2);
+  const { rev } = await listed();
+  expect((await page.request.get(`${hub.url}/api/theme-pictures/gone/${rev}-day.webp`)).status()).toBe(200);
+  expect((await page.request.delete(`${hub.url}/api/themes/gone`)).status()).toBe(204);
+  expect(await listed()).toBeUndefined();
+  expect((await page.request.get(`${hub.url}/api/theme-pictures/gone/${rev}-day.webp`)).status()).toBe(404);
+  await page.request.post(`${hub.url}/api/themes`, { data: zip(theme('gone', 'Gone')) });
+  expect((await listed()).shown, 'a theme of the same name starts with no kept picture').toEqual({});
 });
 
 /* a .lulltheme: the files, stored (a zip without compression) */

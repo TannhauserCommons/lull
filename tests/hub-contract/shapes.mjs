@@ -139,9 +139,9 @@ export const READS = [
       modes: ['string'], description: 'string', preview: 'boolean', slots: ['string'], coverVariety: 'boolean',
       builtIn: 'boolean', pack: 'boolean',
       // the content hash of each card picture the package ships (`{}` unless `preview`): the `v` of its address
-      previews: 'any',
+      previews: { day: opt('string'), night: opt('string') },
       // a listener's theme: its files' rev, the pictures made of it, the rev of the one kept for each mode, the live values it names
-      rev: opt('string'), pictures: opt(['string']), shown: opt('any'), live: opt(['string']), window: opt('any'),
+      rev: opt('string'), pictures: opt(['string']), shown: opt({ day: opt('string'), night: opt('string') }), live: opt(['string']), window: opt('any'),
     }],
   } },
   { path: () => '/api/packs', shape: { packs: ['any'] } },

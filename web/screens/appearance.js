@@ -79,7 +79,7 @@
      own (assets/preview-<mode>.webp: the built-ins', or an author's), asked for by its content hash so the device keeps it
      for good, else the one lull made of the theme: of its files now, or the older one kept until that is drawn */
   function picture(d, mode) {
-    if (d.preview) return new URL(Designs.packageUrl(d.id) + 'assets/preview-' + mode + '.webp' + (d.previews[mode] ? '?v=' + d.previews[mode] : ''), location.href).href;
+    if (d.preview) return d.previews[mode] ? new URL(Designs.packageUrl(d.id) + 'assets/preview-' + mode + '.webp?v=' + d.previews[mode], location.href).href : null;   // until the list names its hash: no unhashed request
     var rev = d.rev && d.pictures.indexOf(mode) >= 0 ? d.rev : d.shown[mode];
     if (rev) return new URL(M.url('/api/theme-pictures/' + encodeURIComponent(d.id) + '/' + rev + '-' + mode + '.webp'), location.href).href;
     return null;
