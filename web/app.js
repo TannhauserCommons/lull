@@ -277,6 +277,7 @@
   /* likes and follows change at once and are sent to the server (through the outbox while it can't be reached,
      offline.js); a refusal puts them back and says why */
   App.toggleLike = function (id, force) {
+    if (id === ROOM_PLACEHOLDER) return;
     var on = force === undefined ? !state.liked[id] : !!force;
     setLiked([id], on);
     /* a held heart opens the playlist picker (contextMenuFor), which a touch has no tooltip to say: the first like by
@@ -291,7 +292,12 @@
   /* setLiked(ids, on): many at once (album and selection actions). With "Save songs you like" on
      (library.autoSaveLikes) the hub saves a song liked on its own; songs liked together are a batch it saves none of,
      so this asks once "Save these N too?" (ADR-0099). A batch that isn't saved waits in Settings as "liked, not saved". */
+  /* the stand-in for a room song this device has no copy of (room-player.js): it has no identity of its own, so nothing
+     is liked, saved or put in a playlist under it */
+  var ROOM_PLACEHOLDER = 'room-placeholder';
   function setLiked(ids, on) {
+    ids = ids.filter(function (id) { return id !== ROOM_PLACEHOLDER; });
+    if (!ids.length) return;
     var batch = ids.length > 1;
     App.store.update('liked', function (l) { ids.forEach(function (id) { if (on) l[id] = true; else delete l[id]; }); });
     ids.forEach(function (id) { App.emit('like', { id: id, liked: on, track: M.track(id) }); });
@@ -2097,8 +2103,9 @@
     /* opts: { mode: 'separate'|'replace' (the duplicate dialog's answer: a saved song is saved again), source: { trackId: { peer, path, size } } } */
     start: function (ids, opts) {
       opts = opts || {};
-      ids = [].concat(ids).filter(function (id) { return (opts.mode || !App.isSaved(id)) && !(state.saves[id] && state.saves[id].status === 'saving'); });
-      if (!ids.length) { App.toast('Already in your library', { icon: 'saved' }); return; }
+      var placeholderOnly = [].concat(ids).every(function (id) { return id === ROOM_PLACEHOLDER; });
+      ids = [].concat(ids).filter(function (id) { return id !== ROOM_PLACEHOLDER && (opts.mode || !App.isSaved(id)) && !(state.saves[id] && state.saves[id].status === 'saving'); });
+      if (!ids.length) { if (!placeholderOnly) App.toast('Already in your library', { icon: 'saved' }); return; }
       if (opts.mode) { startSaves(ids, opts); return; }           // the duplicate question is already answered
       App.hooks.beforeSave(ids, function (ok, o) { startSaves(ok || ids, Object.assign({}, opts, o)); });
     },
@@ -3650,9 +3657,10 @@
      connect.js and desktop.js read P.roomActive); room-player.js, loaded with the room, is the guest's transport lock and
      the one thing that moves a guest's player (P.follow), through the engine's inside, which P.engine hands it ---------- */
   P.roomActive = function () { return !!ps.room; };
+  P.isRoomPlaceholder = function (id) { return id === ROOM_PLACEHOLDER; };
   P.engine = function () {
     return { ps: ps, out: out, entry: entry, load: load, endPlay: endPlay, releaseNext: releaseNext, nextIndex: nextIndex, queueChanged: queueChanged,
-      changed: changed, resetTrackState: resetTrackState, savedPlayer: savedPlayer, playRefused: playRefused,
+      placeholder: ROOM_PLACEHOLDER, changed: changed, resetTrackState: resetTrackState, savedPlayer: savedPlayer, playRefused: playRefused,
       next: function () { return nxt; }, stop: function () { cur = nxt = null; ++loadSeq; }, current: function () { return cur; } };
   };
 
@@ -4191,7 +4199,7 @@
     var now = $('#pbar-now');
     /* private listening shows with the track, wherever the design puts it: the bar's tools are laid out per design */
     var priv = state.privateListening ? html`<a class="pbar__private" href="#/settings/privacy" aria-label="Private listening is on. Open its setting" data-tip="Private listening: nothing you play here is recorded or scrobbled" data-fit="4">${icon('eye-off')}<span class="pbar__private-label">Private</span></a>` : '';
-    var nowMarkup, copy = idle ? null : P.playingCopy(), yt = !!copy && copy.where === 'youtube';
+    var nowMarkup, copy = idle ? null : P.playingCopy(), yt = !!copy && copy.where === 'youtube', place = !!t && t.id === ROOM_PLACEHOLDER;
     if (idle) {
       nowMarkup = html`<span class="bezel-thumb bezel-thumb--empty" aria-hidden="true"><span></span></span><div class="pbar__idle">${priv || html`${icon('sparkle')}<span>Search or pick something from Home</span>`}</div>`;
     } else {
@@ -4203,9 +4211,9 @@
           ${ui.playingFrom('pbar__from', null, { fit: 1 })}
           <div class="pbar__title" data-fit-keep>${fromPath ? html`<a href="#${fromPath}" data-act="go-playing" data-tip="Show the song in ${App.placeName(from)}">${t.title}</a>` : ui.metadataLink('album', t.albumId, t.title)}</div>
           <div class="pbar__artist" data-fit-keep>${ui.metadataLink('artist', t.artistId, t.artist)}</div>
-          <div class="pbar__badges" data-fit-row>${yt ? '' : ui.sourceBadge(t, { button: true, fit: 1 })}${copy.format ? ui.qualityChip(copy.format, { solid: true, button: true, id: t.id, fit: 3, better: P.switchedCopy() }) : ''}${ps.belowMinimum ? ui.belowBadge({ fit: 2 }) : ''}${yt && ps.unverified ? html`<span class="pbar__ask" data-fit="5"><span class="pbar__ask-q" data-fit="2">Unverified. Right song?</span><button class="btn btn--quiet btn--sm" data-act="verify" data-answer="yes" aria-label="Right song: yes" data-tip="Unverified copy. Right song?">Yes</button><button class="btn btn--quiet btn--sm" data-act="verify" data-answer="no" aria-label="Right song: no, play another copy" data-tip="Unverified copy. Right song?">No</button></span>` : ''}${priv}</div>
+          <div class="pbar__badges" data-fit-row>${yt || place ? '' : ui.sourceBadge(t, { button: true, fit: 1 })}${copy.format ? ui.qualityChip(copy.format, { solid: true, button: true, id: t.id, fit: 3, better: P.switchedCopy() }) : ''}${ps.belowMinimum ? ui.belowBadge({ fit: 2 }) : ''}${yt && ps.unverified ? html`<span class="pbar__ask" data-fit="5"><span class="pbar__ask-q" data-fit="2">Unverified. Right song?</span><button class="btn btn--quiet btn--sm" data-act="verify" data-answer="yes" aria-label="Right song: yes" data-tip="Unverified copy. Right song?">Yes</button><button class="btn btn--quiet btn--sm" data-act="verify" data-answer="no" aria-label="Right song: no, play another copy" data-tip="Unverified copy. Right song?">No</button></span>` : ''}${priv}</div>
         </div>
-        <div class="pbar__acts" data-fit="2">${ui.likeButton(t.id)}${saveButton(t)}</div>`;
+        <div class="pbar__acts" data-fit="2">${place ? '' : html`${ui.likeButton(t.id)}${saveButton(t)}`}</div>`;
     }
     patch(now, nowMarkup);
     /* the song side's words changed: the bar fits again (only then: a queue change re-renders the bar too) */
@@ -4215,7 +4223,7 @@
     var line = P.statusText(true), stEl = $('#pbar-state');
     if (line && st !== 'idle') {
       var err = st === 'failed' || st === 'jellyfin-error';
-      var acts = st === 'failed' ? html`<button class="btn btn--quiet" data-act="retry-search">Retry search</button><button class="btn btn--quiet" data-act="pick-source">Pick another source</button><button class="btn btn--quiet" data-act="next">Skip</button>`
+      var acts = st === 'failed' ? (place ? '' : html`<button class="btn btn--quiet" data-act="retry-search">Retry search</button><button class="btn btn--quiet" data-act="pick-source">Pick another source</button>${ps.room ? '' : html`<button class="btn btn--quiet" data-act="next">Skip</button>`}`)
         : st === 'jellyfin-error' ? html`<button class="btn btn--quiet" data-act="try-soulseek">Try Soulseek instead</button>`
         : st === 'stalled' || (st === 'buffering' && ps.fallback) ? html`<button class="btn btn--quiet" data-act="pick-source">Choose manually</button>`
         : st === 'ended' ? html`<button class="btn btn--quiet" data-act="start-radio-current">Start radio</button>` : '';
@@ -4300,6 +4308,8 @@
   }
   /* default add-to-playlist picker */
   function defaultAddToPlaylist(ids, anchor) {
+    ids = ids.filter(function (id) { return id !== ROOM_PLACEHOLDER });
+    if (!ids.length) return;
     var items = state.playlists.map(function (p) {
       return { label: p.name, icon: 'playlists', run: function () { addToPlaylist(p.id, ids); } };
     });
@@ -4562,7 +4572,7 @@
       } },
       App.flag('listen-along') ? { label: 'Listen along', icon: 'connect', run: function () { App.go('/listen'); } } : null
     ].filter(Boolean);
-    if (!t) { App.menu(anchor, views, { label: 'More player actions' }); return; }
+    if (!t || t.id === ROOM_PLACEHOLDER) { App.menu(anchor, views, { label: 'More player actions' }); return; }
     var liked = App.isLiked(t.id), saved = App.isSaved(t.id);
     var album = App.destination({ kind: 'album', id: t.albumId }), artist = App.destination({ kind: 'artist', id: t.artistId });
     App.menu(anchor, [

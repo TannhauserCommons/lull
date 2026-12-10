@@ -32,7 +32,7 @@
       <button class="btn" type="submit" ${S.busy ? raw('disabled') : ''}>Save</button></div></form>`;
   }
   function previewList(p) {
-    if (!p) return html`<p class="lis-help">Looking at your queue…</p>`;
+    if (!p) return html`<p class="lis-help">Looking at your queue${S.looked ? ': ' + S.looked.done + ' of ' + S.looked.total + ' songs checked' : ''}…</p>`;
     if (!p.total) return html`<p class="lis-help">Your queue is empty. Play something first, then start a room.</p>`;
     var unnamed = p.shown - p.named;
     return html`<p class="lis-help">${p.named === p.shown ? 'Everything in your queue can be named in the room.' : p.named + ' of ' + p.shown + ' songs can be named in the room. The other ' + unnamed + (unnamed === 1 ? ' is' : ' are') + ' only places in the queue: friends see an unavailable song there, never its name.'}${p.total > p.shown ? ' Only ' + p.shown + ' of your ' + p.total + ' songs are shared, around the one playing.' : ''}</p>
@@ -43,7 +43,7 @@
   function idle() {
     var priv = App.store.get('privateListening');
     var join = S.invite;
-    return html`
+    var host = html`
       <section class="card lis-card" aria-labelledby="lis-host">${ui.labelRule('listen with friends', { id: 'lis-host' })}
         <p>Share what you're playing: your queue and where you are in the song, kept in step on your friends' own lull as it changes. They can't change your music.</p>
         ${priv ? sentence('Private listening is on. Turn it off to start or join a room.', 'warn') : ''}
@@ -51,14 +51,17 @@
           <details class="lis-preview" open><summary>What the room will show</summary>${previewList(S.preview)}</details>
           <p class="lis-help">Friends see how many people are listening, never who. Their songs and names stay on their own hubs.</p>
           <div class="lis-actions"><button class="btn btn--primary" data-act="listen-start" ${S.busy || priv || !S.preview || !S.preview.total ? raw('disabled') : ''}>${icon('connect')}Start a room</button></div>` : sentence('Set a room endpoint to start or join a room.')}
-      </section>
+      </section>`;
+    var joinCard = html`
       <section class="card lis-card" aria-labelledby="lis-join">${ui.labelRule('join a friend', { id: 'lis-join' })}
         ${join ? joinPanel(join, priv) : html`<form class="lis-form" data-act-submit="listen-read">
           <label class="lis-label" for="lis-invite">Invitation</label>
           <p class="lis-help" id="lis-invite-h">Paste the invitation link your friend sent. Opening it from the link works too.</p>
           <div class="lis-inline"><input id="lis-invite" name="invite" class="input" autocomplete="off" spellcheck="false" aria-describedby="lis-invite-h" value="${S.inviteText}">
           <button class="btn" type="submit">Continue</button></div></form>`}
-      </section>
+      </section>`;
+    /* an invitation that was read is what this visit is for: its Join button comes first, not below the host's preview */
+    return html`${join ? joinCard : host}${join ? host : joinCard}
       <section class="card lis-card" aria-labelledby="lis-where">${ui.labelRule('room endpoint', { id: 'lis-where' })}${endpointForm()}</section>`;
   }
   function joinPanel(inv, priv) {
@@ -140,7 +143,16 @@
       C.read(text).then(function (inv) { S.invite = inv; App.refresh(); });
     }
     loadEndpoint();
-    if (!C.active()) C.preview().then(function (p) { S.preview = p; App.refresh(); }, function () { S.preview = { songs: [], named: 0, total: 0, shown: 0 }; App.refresh(); });
+    loadPreview();
+    /* the preview is of the queue as it is: a song played or added while this page is open changes it */
+    ctx.onCleanup(App.on('player', function (k) { if (k === 'queue') loadPreview(); }));
+  }
+  var previewAsk = 0;
+  function loadPreview() {
+    if (C.active()) return;
+    var ask = ++previewAsk; S.preview = null; S.looked = null;
+    C.preview(function (done, total) { if (ask === previewAsk) { S.looked = { done: done, total: total }; App.refresh(); } }).then(function (p) { if (ask === previewAsk) { S.preview = p; App.refresh(); } },
+      function () { if (ask === previewAsk) { S.preview = { songs: [], named: 0, total: 0, shown: 0 }; App.refresh(); } });
   }
   App.route('/listen', { render: render, mount: mount, nav: 'now', title: 'Listen along' });
 
