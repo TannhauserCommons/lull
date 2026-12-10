@@ -26,6 +26,8 @@ tokio.workspace = true
 # `Ctx::shutdown`: background tasks end when the hub restarts or stops its crates; `rt` is its TaskTracker, which `Ctx::stop` waits on.
 tokio-util = { version = "0.7.20", features = ["rt"] }
 tracing.workspace = true
+# `LULL_ROOM_RELAY` must be an origin: read with the parser the discovery and library crates already use.
+url = "2.5.8"
 
 [dev-dependencies]
 # Paced and windowed requests are tested on paused time, exactly and without waiting.

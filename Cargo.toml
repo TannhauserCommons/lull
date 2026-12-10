@@ -14,6 +14,7 @@ members = [
   "crates/subsonic",
   "crates/themes",
   "crates/youtube",
+  "crates/room",
 ]
 # The Tauri app is its own workspace (its dependency tree is large); it uses the hub as a path
 # dependency on `crates/server` (ADR-0006).

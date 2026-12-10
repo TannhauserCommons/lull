@@ -1,0 +1,30 @@
+[package]
+name = "lull-room"
+description = "Listen-along rooms: the room endpoint (a relay of encrypted state) and the hub's bridge to it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+lull-core.workspace = true
+axum.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+# Room, member and host tokens are random; the endpoint keeps their hashes, never the tokens. Already in the tree (core).
+getrandom = "0.4.3"
+sha2 = "0.11.1"
+# Tokens and ids travel as unpadded base64url. Already in the tree (server).
+base64 = "0.23.1"
+
+[dev-dependencies]
+# Driving the routers in tests (`oneshot`). Already in the tree through axum.
+tower = { version = "=0.5.3", features = ["util"] }
+
+[lints]
+workspace = true

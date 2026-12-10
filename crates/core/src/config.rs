@@ -28,6 +28,9 @@ pub struct Config {
     /// The listener's own Winamp skins for Classic mode (`.wsz` files, in any subfolder), read
     /// only. Unset: Classic offers the Winamp Skin Museum and the device's own files alone.
     pub skins_dir: Option<PathBuf>,
+    /// The room endpoint listen-along rooms go through (`LULL_ROOM_RELAY`, ADR-0106): an https origin, or a loopback
+    /// http one for tests. Unset: no room can be opened or joined.
+    pub room_relay: Option<String>,
     /// The switches that are on (`LULL_FLAGS`, ADR-0096); all are off by default.
     pub flags: crate::flags::Flags,
     /// A paired device may update this hub (ADR-0090; the Linux package and the image). `LULL_SELF_UPDATE=off`
@@ -330,6 +333,7 @@ impl Config {
                 acoustid_user_key: v.opt("LULL_ACOUSTID_USER_KEY").map(Secret),
             },
             skins_dir: v.opt("LULL_SKINS_DIR").map(PathBuf::from),
+            room_relay: v.opt("LULL_ROOM_RELAY").map(|u| room_relay(&u)).transpose()?,
             flags: crate::flags::Flags::parse(&v.or("LULL_FLAGS", "")).map_err(|e| invalid("LULL_FLAGS", e))?,
             self_update: match v.or("LULL_SELF_UPDATE", "on").as_str() {
                 "on" => true,
@@ -410,6 +414,27 @@ fn country(code: String) -> Result<String, ConfigError> {
             format!("{code:?} is not a two-letter country code such as US or GB"),
         ))
     }
+}
+
+/// The room endpoint's origin: https, or http on this computer for tests. Only an origin: a path, query or login in
+/// it would reach the bridge's requests (ADR-0106).
+fn room_relay(url: &str) -> Result<String, ConfigError> {
+    let bad = |why: &str| invalid("LULL_ROOM_RELAY", format!("{url:?} {why}"));
+    let parsed = url::Url::parse(url.trim()).map_err(|_| bad("is not an address"))?;
+    let local = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    if parsed.scheme() != "https" && !(parsed.scheme() == "http" && local) {
+        return Err(bad("must be an https address"));
+    }
+    if parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || !matches!(parsed.path(), "" | "/")
+    {
+        return Err(bad("must be an origin only: no login, path, query or fragment"));
+    }
+    Ok(parsed.origin().ascii_serialization())
 }
 
 fn invalid(key: &'static str, reason: String) -> ConfigError {
@@ -528,6 +553,24 @@ mod tests {
         ] {
             assert_eq!(Config::from_vars(vars(extra)).is_ok(), ok, "{extra:?}");
         }
+    }
+
+    #[test]
+    fn the_room_endpoint_is_an_https_origin_and_nothing_more() {
+        for (value, origin) in [
+            ("https://rooms.example.org", Some("https://rooms.example.org")),
+            ("https://rooms.example.org/", Some("https://rooms.example.org")),
+            ("http://127.0.0.1:8099", Some("http://127.0.0.1:8099")),
+            ("http://rooms.example.org", None),
+            ("https://rooms.example.org/base", None),
+            ("https://me:pw@rooms.example.org", None),
+            ("https://rooms.example.org/?k=v", None),
+            ("rooms.example.org", None),
+        ] {
+            let config = Config::from_vars(vars(&[("LULL_ROOM_RELAY", value)]));
+            assert_eq!(config.ok().and_then(|c| c.room_relay).as_deref(), origin, "{value}");
+        }
+        assert!(Config::from_vars(vars(&[])).is_ok_and(|c| c.room_relay.is_none()));
     }
 
     #[test]

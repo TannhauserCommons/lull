@@ -27,6 +27,7 @@ lull-skins = { path = "../skins" }
 lull-subsonic = { path = "../subsonic" }
 lull-themes = { path = "../themes" }
 lull-youtube = { path = "../youtube" }
+lull-room = { path = "../room" }
 axum.workspace = true
 reqwest.workspace = true
 serde.workspace = true
