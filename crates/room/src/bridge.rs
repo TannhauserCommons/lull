@@ -137,7 +137,7 @@ async fn read_capped(mut answer: reqwest::Response) -> Option<Bytes> {
         return None;
     }
     let mut out = Vec::new();
-    while let Ok(Some(chunk)) = answer.chunk().await {
+    while let Some(chunk) = answer.chunk().await.ok()? {
         if out.len() + chunk.len() > MAX_ANSWER {
             return None;
         }

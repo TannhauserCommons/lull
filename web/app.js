@@ -560,9 +560,13 @@
   /* listen along (docs/context/listen-along.md): room.js and the screen load when its page is opened, and only with the
      hub's `listen-along` switch on; with it off, nothing here asks the hub for anything */
   App.needRoom = function () {
-    if (!App.flag('listen-along')) return Promise.reject(new Error('Listen along is off'));
+    /* opened cold (an invitation from the landing page) the route renders before the first /health has answered, so the
+       switch is read from the hub itself rather than from the still-empty flags */
+    var known = App.flag('listen-along') ? Promise.resolve() : App.checkHealth();
     var load = function (src, css) { return function () { return App.needScript(src, 'listen along', css); }; };
-    return load('room-rules.js')().then(load('room-player.js')).then(load('room.js')).then(load('screens/listen.js', 'screens/listen.css'));
+    return known.then(function () {
+      if (!App.flag('listen-along')) throw new Error('Listen along is off');
+    }).then(load('room-rules.js')).then(load('room-player.js')).then(load('room.js')).then(load('screens/listen.js', 'screens/listen.css'));
   };
   App.route('/listen', { title: 'Listen along', need: App.needRoom, render: function () { return ''; } });
   /* until classic.js replaces it: the router loads Classic mode, then renders the real route */
@@ -3592,7 +3596,7 @@
   function prefetchSoon() { clearTimeout(prefetchTimer); prefetchTimer = setTimeout(syncPrefetch, LullRules.PREFETCH_MS); }
   function upcoming(n) {
     if (!cur) return [];
-    var q = { index: ps.index, ids: ps.queue.map(function (e) { return e.unavailable ? '' : e.trackId; }), shuffle: ps.shuffle, repeat: ps.repeat };
+    var q = { index: ps.index, ids: ps.queue.map(function (e) { return e.unavailable ? null : e.trackId; }), shuffle: ps.shuffle, repeat: ps.repeat };
     return LullRules.upcoming(q, function (id) { return App.isSaved(id); }, n);
   }
   function syncPrefetch() {
