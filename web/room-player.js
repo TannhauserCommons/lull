@@ -9,7 +9,10 @@
   /* a guest's transport refuses unless P.follow is the one asking */
   'play pause next prev seekFraction cycleRepeat setShuffle playList jumpTo playNext removeAt move clear startRadio'.split(' ').forEach(function (name) {
     var run = P[name];
-    P[name] = function () { return roomLocked() ? undefined : run.apply(this, arguments); };
+    P[name] = function () {
+      if (!roomLocked()) return run.apply(this, arguments);
+      return name === 'startRadio' ? Promise.resolve(false) : false;      // callers chain .then() on a radio
+    };
   });
   function roomLocked() {
     if (!ps.room || ps.room.role !== 'guest' || ps.room.applying) return false;
@@ -41,7 +44,7 @@
     stop();
     ps.shuffle = !!prior.shuffle; ps.repeat = prior.repeat || 'off';
     if (prior.queue && prior.queue.length) P.adopt(prior, false);
-    else { ps.queue = []; ps.index = 0; ps.context = null; E.resetTrackState(); ps.status = 'idle'; E.queueChanged(); }
+    else { ps.queue = []; ps.index = 0; ps.context = null; E.resetTrackState(); ps.status = 'idle'; E.queueChanged(); E.changed('mode'); }
   };
   /* a guest that lost the room pauses and never plays on by itself */
   P.roomHold = function () {
@@ -63,7 +66,7 @@
       });
       var i = ps.queue.findIndex(function (e) { return e.roomId === view.active; }), target = ps.queue[i], nxt = E.next();
       if (target !== E.current() && nxt && nxt !== ps.queue[E.nextIndex(true)]) E.releaseNext();
-      var key = view.active + ps.queue.map(function (e) { return e.roomId; });     // announced only when it changes
+      var key = view.active + '|' + ps.queue.map(function (e) { return e.roomId + ':' + e.trackId; }).join(',');     // announced only when it changes
       if (i < 0) { if (ps.playing) { ps.playing = false; out.pause(); } ps.index = Math.min(ps.index, Math.max(0, ps.queue.length - 1)); }
       else ps.index = i;
       if (room.key !== key) { room.key = key; E.queueChanged(); }

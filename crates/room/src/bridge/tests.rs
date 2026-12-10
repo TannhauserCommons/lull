@@ -150,14 +150,36 @@ async fn an_unreachable_endpoint_is_a_bad_gateway_that_names_no_address() {
 #[tokio::test]
 async fn an_endpoint_that_answers_with_more_than_a_state_can_hold_is_a_bad_gateway() {
     let big = Router::new().route("/{*path}", any(|| async { vec![b'x'; MAX_ANSWER + 1] }));
-    let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:0").await else {
-        return;
-    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await;
+    assert!(listener.is_ok(), "no local port to serve the oversize answer");
+    let Ok(listener) = listener else { return };
     let origin = listener
         .local_addr()
         .map_or_else(|_| String::new(), |a| format!("http://{a}"));
     tokio::spawn(async move {
         let _ = axum::serve(listener, big).await;
+    });
+    let status = call(&bridge_to(Some(origin)), "GET", "/api/room/relay/v1/rooms/abc", &[]).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+}
+
+#[tokio::test]
+async fn an_endpoint_that_drops_mid_answer_is_a_bad_gateway_not_a_short_answer() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await;
+    assert!(listener.is_ok(), "no local port to serve the cut answer");
+    let Ok(listener) = listener else { return };
+    let origin = listener
+        .local_addr()
+        .map_or_else(|_| String::new(), |a| format!("http://{a}"));
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nshort")
+                .await;
+        }
     });
     let status = call(&bridge_to(Some(origin)), "GET", "/api/room/relay/v1/rooms/abc", &[]).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
