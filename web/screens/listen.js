@@ -35,7 +35,7 @@
     if (!p) return html`<p class="lis-help">Looking at your queue${S.looked ? ': ' + S.looked.done + ' of ' + S.looked.total + ' songs checked' : ''}…</p>`;
     if (!p.total) return html`<p class="lis-help">Your queue is empty. Play something first, then start a room.</p>`;
     var unnamed = p.shown - p.named;
-    return html`<p class="lis-help">${p.named === p.shown ? 'Everything in your queue can be named in the room.' : p.named + ' of ' + p.shown + ' songs can be named in the room. The other ' + unnamed + (unnamed === 1 ? ' is' : ' are') + ' only places in the queue: friends see an unavailable song there, never its name.'}${p.total > p.shown ? ' Only ' + p.shown + ' of your ' + p.total + ' songs are shared, around the one playing.' : ''}</p>
+    return html`<p class="lis-help">${p.named === p.shown ? 'Everything in your queue can be named in the room.' : p.named + ' of ' + p.shown + ' songs can be named in the room. ' + (unnamed === 1 ? 'The other one is only a place' : 'The other ' + unnamed + ' are only places') + ' in the queue: friends see an unavailable song there, never its name.'}${p.total > p.shown ? ' Only ' + p.shown + ' of your ' + p.total + ' songs are shared, around the one playing.' : ''}</p>
       <ol class="lis-songs">${p.songs.slice(0, 8).map(function (s) { return html`<li${s.named ? '' : raw(' class="is-unnamed"')}>${s.named ? html`<b>${s.title}</b> <span>${s.artist}</span>` : html`<span>A song only you can name</span>`}</li>`; })}${p.songs.length > 8 ? html`<li class="lis-more">and ${p.songs.length - 8} more</li>` : ''}</ol>`;
   }
 
@@ -130,6 +130,9 @@
   function mount(ctx) {
     var off = App.on('store', function (keys) { if (String(keys).indexOf('room') >= 0 || String(keys).indexOf('privateListening') >= 0) App.refresh(); });
     ctx.onCleanup(off);
+    /* the preview is of the queue as it is: a song played or added, or a room that ended, while this page is open changes it.
+       Registered before the refresh return below: every refresh runs the cleanups and mounts again */
+    ctx.onCleanup(App.on('player', function (k) { if (k === 'queue' || k === 'mode') loadPreview(); }));
     /* a form's Enter and its button are one thing: the action its data-act-submit names */
     ctx.on(ctx.el, 'submit', function (e) {
       var name = e.target.getAttribute && e.target.getAttribute('data-act-submit');
@@ -144,8 +147,6 @@
     }
     loadEndpoint();
     loadPreview();
-    /* the preview is of the queue as it is: a song played or added while this page is open changes it */
-    ctx.onCleanup(App.on('player', function (k) { if (k === 'queue') loadPreview(); }));
   }
   var previewAsk = 0;
   function loadPreview() {
