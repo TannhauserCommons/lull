@@ -1006,6 +1006,8 @@
 
     /* what plays: the app engine, or Webamp's window while Classic mode is open */
     var playingNow = function () {
+      /* in a listen-along room nothing is shown to Discord or the tray as listening (ADR-0106) */
+      if (P.roomActive()) return { track: null, playing: false, pos: 0, duration: 0 };
       if (classicNow) {
         return { track: classicNow.id ? App.data.track(classicNow.id) : null, playing: !!classicNow.playing,
           pos: classicNow.pos || 0, duration: classicNow.duration || 0 };

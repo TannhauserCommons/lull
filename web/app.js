@@ -467,6 +467,8 @@
      their route, App.classicSettings and the .wsz import, as they do when loaded at start) and the styles are in */
   var CLASSIC = ['desktop/webamp-session.js', 'screens/skins.js', 'screens/classic.js'], classicLoad = null;
   App.needClassic = function () {
+    /* Webamp plays on its own: while a listen-along room is on, its transport would bypass the room's */
+    if (App.player && App.player.roomActive()) return Promise.reject(new Error('Leave the listen-along room to use Classic mode.'));
     if (App.classicSettings && window.LullWebamp && !classicRoute().need) return Promise.resolve();
     return classicLoad || (classicLoad = Promise.all([loadStyle('screens/classic.css', 'Classic mode'),
       CLASSIC.reduce(function (p, src) { return p.then(function () { return loadScript(src, 'Classic mode'); }); }, Promise.resolve())])
@@ -557,6 +559,14 @@
       if (window.requestIdleCallback) requestIdleCallback(go, { timeout: 10000 }); else go();
     }, 15000);
   });
+  /* listen along (docs/context/listen-along.md): room.js and the screen load when its page is opened, and only with the
+     hub's `listen-along` switch on; with it off, nothing here asks the hub for anything */
+  App.needRoom = function () {
+    if (!App.flag('listen-along')) return Promise.reject(new Error('Listen along isn\'t turned on for this hub.'));
+    return App.needScript('room-rules.js', 'listen along').then(function () { return App.needScript('room.js', 'listen along'); })
+      .then(function () { return App.needScript('screens/listen.js', 'listen along', 'screens/listen.css'); });
+  };
+  App.route('/listen', { title: 'Listen along', need: App.needRoom, render: function () { return ''; } });
   /* until classic.js replaces it: the router loads Classic mode, then renders the real route */
   App.route('/classic', { title: 'Classic mode', need: App.needClassic, render: function () { return ''; } });
   /* a file opened by drop or by an Import button: a .wsz becomes the Classic skin (skins.js), anything else the
@@ -2171,7 +2181,8 @@
     received: 0, arrived: [], buffered: [], aheadS: null, durationKnown: false, seekWait: null,
     peer: null, peersFound: 0, queuePos: 0, fallback: null, failedPeers: [], source: null,
     crossfade: false, shuffle: !!saved0.shuffle, repeat: saved0.repeat || 'off',
-    volume: saved0.volume == null ? .7 : saved0.volume, muted: !!saved0.muted, radio: null, context: null, error: null
+    volume: saved0.volume == null ? .7 : saved0.volume, muted: !!saved0.muted, radio: null, context: null, error: null,
+    room: null                      // listen along (the room seam below): { role: 'host' | 'guest', ... } while in a room
   };
   var quSeq = 0, duration = 0;
   P.current = function () { var q = ps.queue[ps.index]; return q ? M.track(q.trackId) : null; };
@@ -2296,6 +2307,8 @@
     cur = e || null; nxt = null;
     was.forEach(letGo);
     if (!e || !M.track(e.trackId)) { out.pause(); out.setNext(null); ps.status = 'idle'; ps.playing = false; ps.source = null; changed('track'); return; }
+    /* a room entry this device has no compatible copy of keeps its place and plays nothing, never another edit (room seam) */
+    if (e.unavailable) { out.pause(); out.setNext(null); ps.status = 'failed'; ps.error = 'Source unavailable'; ps.playing = opts.autoplay !== false; ps.source = null; changed('track'); return; }
     e.attempt = null; e.job = null; e.better = null; e.last = null; if (opts.forceSoulseek) e.complete = false;
     ps.source = e.source || null;
     ps.playing = opts.autoplay !== false;
@@ -2320,6 +2333,7 @@
     itemFor(e).then(function (it) { if (it && cur === e) out.load(it, { at: at, autoplay: ps.playing }).catch(playRefused); });
   }
   P.play = function () {
+    if (roomLocked()) return;
     if (!ps.queue.length) { App.toast('Nothing queued. Search or pick something from Home.', { icon: 'info' }); return; }
     /* over: the first song added since the end, else the queue starts again */
     if (ps.status === 'ended') { load(ps.index + 1 < ps.queue.length ? ps.index + 1 : 0); return; }
@@ -2330,7 +2344,7 @@
     if (!cur) { ps.queue[ps.index].resumeAt = ps.pos; load(ps.index, { at: ps.pos }); return; }
     ps.playing = true; out.play().catch(playRefused); changed('play');
   };
-  P.pause = function () { ps.playing = false; out.pause(); changed('play'); };
+  P.pause = function () { if (roomLocked()) return; ps.playing = false; out.pause(); changed('play'); };
   P.toggle = function () { if (ps.playing) P.pause(); else P.play(); };
 
   /* Shuffle is an order, not a pick: turning it on shuffles the songs after the listener's "next up" in the queue
@@ -2353,7 +2367,7 @@
   /* the index the queue moves to next: repeat one (only when a song ends by itself), the next entry, wrap, or -1 */
   function nextIndex(auto) { return LullRules.nextIndex({ index: ps.index, length: ps.queue.length, repeat: ps.repeat }, auto); }
   P.next = function (auto) {
-    if (!ps.queue.length) return;
+    if (roomLocked() || !ps.queue.length) return;
     var i = nextIndex(auto);
     /* repeat one replays the same response, unless a better copy waits for the next play: that is now */
     if (i === ps.index && auto && !(ps.upgrade && ps.upgrade.state === 'next-play')) { endPlay('completed'); out.seek(0); out.play().catch(playRefused); return; }
@@ -2385,6 +2399,7 @@
     changed('ended');
   }
   P.prev = function () {
+    if (roomLocked()) return;
     var i = ps.status === 'ended' ? ps.index : LullRules.previous(ps.index, ps.pos);   // after the end: the last song again
     if (i < 0) { P.seek(0); return; }
     load(i);
@@ -2407,6 +2422,7 @@
      longer (the hub fetches from the byte the output asks for); otherwise the song plays on and the seek is kept until
      its bytes are here (landKept). The next seek, or another song, replaces a kept one */
   P.seekFraction = function (f) {
+    if (roomLocked()) return false;
     f = clamp(f, 0, 1);
     var dur = P.duration(); if (!dur || !P.current()) return false;
     /* a song restored after a reload (or the app starting) isn't loaded until it plays, and P.play then resumes it at
@@ -2470,6 +2486,7 @@
   P.seekBy = function (d) { return P.seek(P.seekTarget() + d); };
 
   P.setShuffle = function (on) {
+    if (roomLocked()) return;
     on = on == null ? !ps.shuffle : !!on;
     if (on !== ps.shuffle) {
       ps.shuffle = on;
@@ -2478,7 +2495,7 @@
     }
     changed('mode');
   };
-  P.cycleRepeat = function () { ps.repeat = LullRules.cycleRepeat(ps.repeat); releaseNext(); applyLevels(); changed('mode'); };
+  P.cycleRepeat = function () { if (roomLocked()) return; ps.repeat = LullRules.cycleRepeat(ps.repeat); releaseNext(); applyLevels(); changed('mode'); };
   P.setVolume = function (v) { ps.volume = clamp(v, 0, 1); ps.muted = false; applyLevels(); changed('volume'); };
   P.toggleMute = function () { ps.muted = !ps.muted; applyLevels(); changed('volume'); };
 
@@ -2498,6 +2515,7 @@
      Songs the listener queued themselves ("next up": Play next, Add to queue) that haven't played yet are theirs, not
      the context's: they stay, right after the new song, as Spotify keeps its "next in queue". */
   P.playList = function (ids, start, opts) {
+    if (roomLocked()) return;
     opts = opts || {};
     var group = opts.radio ? 'radio' : 'context', sources = opts.sources || {};
     ps.context = opts.context !== undefined ? opts.context : App.here();
@@ -2516,7 +2534,7 @@
     queueChanged();
   };
   /* move to queue[index] without touching the queue: jumpTo(index, { at, autoplay }) */
-  P.jumpTo = function (index, opts) { load(index, Object.assign({ reason: 'skipped' }, opts)); };
+  P.jumpTo = function (index, opts) { if (roomLocked()) return; load(index, Object.assign({ reason: 'skipped' }, opts)); };
   P.currentPlay = function () { return playOf(cur); };
   P.streamUrl = function (trackId, source, uid) { var t = M.track(trackId); return t ? streamUrl(t, source, false, uid ? playSalt + uid : null) : null; };
   /* The stream event a song's opening sends is lost when the player opens the stream before /api/events is
@@ -2547,6 +2565,7 @@
     if (ps.status === 'idle') load(0, opts); else if (ps.status === 'ended') load(at, opts);
   }
   P.playNext = function (ids, opts) {
+    if (roomLocked()) return;
     ids = [].concat(ids); if (!ids.length) return;
     var at = ps.queue.length ? ps.index + 1 : 0, sources = opts && opts.sources || {};
     ps.queue.splice.apply(ps.queue, [at, 0].concat(ids.map(function (id) { return entry(id, 'next', sources[id]); })));
@@ -2558,6 +2577,8 @@
      never starts music on its own) */
   P.addToQueue = function (ids, opts) {
     ids = [].concat(ids); if (!ids.length) return;
+    /* a guest's Add to queue asks the host, which adds it to the room's queue when it allows (room seam) */
+    if (ps.room && ps.room.role === 'guest' && !ps.room.applying) { ps.room.hooks.add(ids); return; }
     var at = ps.queue.length ? nextUpEnd() : 0, sources = opts && opts.sources || {};
     ps.queue.splice.apply(ps.queue, [at, 0].concat(ids.map(function (id) { return entry(id, 'next', sources[id]); })));
     startIfStopped(at, { autoplay: !(opts && opts.paused) });
@@ -2565,6 +2586,7 @@
     App.toast(ids.length > 1 ? 'Added ' + ids.length + ' songs to the queue' : 'Added to queue: ' + titleOf(ids[0]), { confirms: true, group: 'queue', n: ids.length, together: queued, icon: 'queue' });
   };
   P.removeAt = function (i) {
+    if (roomLocked()) return;
     if (i === ps.index) { App.toast('That song is playing. Skip it instead.', { icon: 'info' }); return; }
     var before = ps.queue[i - 1], after = ps.queue[i + 1];       // Undo anchors on the neighbours, not on the number
     var removed = ps.queue.splice(i, 1)[0]; if (i < ps.index) ps.index--;
@@ -2578,6 +2600,7 @@
   };
   function undoGone() { App.toast('Can\'t undo: the queue has changed since', { icon: 'info' }); }
   P.move = function (from, to) {
+    if (roomLocked()) return;
     if (from === to || from < 0 || to < 0 || from >= ps.queue.length || to >= ps.queue.length) return;
     var playingEntry = ps.queue[ps.index], item = ps.queue.splice(from, 1)[0];
     ps.queue.splice(to, 0, item); ps.index = ps.queue.indexOf(playingEntry);
@@ -2588,6 +2611,7 @@
     queueChanged();
   };
   P.clear = function () {
+    if (roomLocked()) return;
     var before = ps.queue.slice(), playingEntry = ps.queue[ps.index];
     ps.queue = playingEntry ? [playingEntry] : []; ps.index = 0; queueChanged();
     /* Undo restores the old queue around the entry still playing, with what was added since right after it; once another
@@ -2713,6 +2737,7 @@
   /* startRadio(from) replaces the queue with the radio and plays it; startRadio(from, { append: true }) leaves the
      queue and the playing song alone and adds the radio's songs after the queue (the queue's radio switch) */
   P.startRadio = function (from, opts) {
+    if (roomLocked()) return Promise.resolve();
     var seed = radioSeed(from), append = !!(opts && opts.append);
     var key = (append ? 'append:' : '') + seed.kind + ':' + seed.id;
     if (radioStart && radioStart.key === key) return radioStart.promise;
@@ -2759,6 +2784,7 @@
      With "radio when the queue ends" (Settings > Playback), the last song seeds a radio as it starts. */
   function topUpRadio() {
     if (topping) return topping;
+    if (ps.room && ps.room.role === 'guest') return Promise.resolve(0);   // the host's queue is the room's; a guest's has no radio
     var plan = LullRules.radio({ index: ps.index, length: ps.queue.length, repeat: ps.repeat, radio: ps.radio }, playback.radioWhenQueueEnds);
     if (plan.seed) {
       var last = ps.queue[ps.index];
@@ -2989,7 +3015,8 @@
   /* set the next song once the playing one is close to its end (or its transfer is done). The Android app's
      output wants it at once (eagerNext): its page may be asleep when the song ends. */
   function preloadNext() {
-    if (switching) return;                                // the second deck holds the better copy meanwhile
+    if (switching || ps.room && ps.room.role === 'guest') return;     // a guest moves on when the host does, never by itself
+                                   // the second deck holds the better copy meanwhile
     var i = nextIndex(true);
     if (i < 0 || i === ps.index || !playback.gapless && !playback.crossfade) { if (nxt) releaseNext(); return; }
     /* a Soulseek song still transferring gets the bandwidth to itself until its last half minute */
@@ -3013,6 +3040,7 @@
     if (out.eagerNext) preloadNext();
   }
   function onEnded(next) {
+    if (ps.room && ps.room.role === 'guest') return;                   // the host's next snapshot says what follows
     if (next) { if (nxt && nxt.uid === next) handOver(nxt); return; }
     /* a Soulseek response that ends early is a fallback in progress, not the song's end: the `stream` event
        with the next attempt reopens it */
@@ -3532,6 +3560,7 @@
   };
   var play = null;            // { uid (queue entry), rec, last (element time at the last timeupdate) }
   function beginPlay(t) {
+    if (ps.room) return;                                   // a room's listening is recorded nowhere (room seam)
     var e = ps.queue[ps.index];
     if (play && play.uid === e.uid) return;
     endPlay('skipped');
@@ -3588,11 +3617,12 @@
   /* ---------- the queue survives a reload on this device (localStorage, a convenience) ---------- */
   var persistTimer = null;
   function persistSoon() { clearTimeout(persistTimer); persistTimer = setTimeout(persist, 600); }
-  function persist() {
+  function persist() { if (!(ps.room && ps.room.role === 'guest')) storage('player', savedPlayer()); }   // a guest's room queue is not the listener's own
+  function savedPlayer() {
     var keep = {};
     ps.queue.forEach(function (q) { var t = M.track(q.trackId); if (t) keep[t.id] = t; });
-    storage('player', { volume: ps.volume, muted: ps.muted, shuffle: ps.shuffle, repeat: ps.repeat, radio: ps.radio, context: ps.context,
-      index: ps.index, pos: ps.pos, queue: ps.queue.map(function (q) { return { trackId: q.trackId, group: q.group, source: q.source, orig: q.orig }; }), tracks: keep });
+    return { volume: ps.volume, muted: ps.muted, shuffle: ps.shuffle, repeat: ps.repeat, radio: ps.radio, context: ps.context,
+      index: ps.index, pos: ps.pos, queue: ps.queue.map(function (q) { return { trackId: q.trackId, group: q.group, source: q.source, orig: q.orig }; }), tracks: keep };
   }
   function restore(saved) {
     if (!saved.queue || !saved.queue.length) return;
@@ -3619,6 +3649,79 @@
     if (!ps.queue.length) { changed('queue'); return; }
     load(ps.index, { reason: 'skipped', at: ps.pos, autoplay: !!playing });
     queueChanged(); changed('mode');
+  };
+
+  /* ---------- listen along: the room's seam in the player (docs/context/listen-along.md; web/room.js drives it) ----------
+     In a room the player is the host's (its queue and transport are the room's, sent as they change) or a guest's (it
+     follows the host's queue and position). While a room is on, nothing the player plays is recorded: no history, taste,
+     scrobble, Last.fm, Discord presence, Connect report or outbox entry (beginPlay, connect.js and desktop.js read
+     P.roomActive). A guest has no transport of its own: the public transport below refuses (roomLocked), and
+     P.follow, which the room drives, is the only thing that moves it. Add to queue is a request to the host. */
+  P.roomActive = function () { return !!ps.room; };
+  function roomLocked() {
+    if (!ps.room || ps.room.role !== 'guest' || ps.room.applying) return false;
+    App.toast('Only the host controls playback in this room', { icon: 'info', group: 'room-locked' });
+    return true;
+  }
+  /* a room's songs this device has no copy of: one stand-in song keeps their place in the queue and shows no names */
+  var ROOM_PLACEHOLDER = 'room-placeholder';
+  /* hooks: { add(trackIds) } for a guest */
+  P.roomEnter = function (role, hooks) {
+    if (ps.room) return false;
+    endPlay('skipped');
+    ps.room = { role: role, hooks: hooks || {}, prior: role === 'guest' ? savedPlayer() : null, applying: false };
+    if (role === 'guest') {
+      M.absorb({ tracks: [{ id: ROOM_PLACEHOLDER, title: 'A private song', artist: 'Not shared by the host', album: '', albumId: '', artistId: '', duration: 0 }] });
+      ps.playing = false; out.pause(); releaseNext(); cur = null; nxt = null; ++loadSeq;
+      ps.queue = []; ps.index = 0; ps.radio = null; ps.context = { kind: 'queue', id: '', name: 'the room' };
+      resetTrackState(); ps.status = 'idle';
+      queueChanged();
+    } else changed('mode');
+    return true;
+  };
+  /* leaving or ending: a guest's own queue comes back paused, where it was; a host stays where it is */
+  P.roomLeave = function () {
+    var room = ps.room; if (!room) return;
+    ps.room = null;
+    if (room.role !== 'guest') { changed('mode'); return; }
+    ps.playing = false; out.pause(); releaseNext(); cur = null; ++loadSeq;
+    var prior = room.prior;
+    if (prior && prior.queue && prior.queue.length) P.adopt(prior, false);
+    else { ps.queue = []; ps.index = 0; ps.context = null; resetTrackState(); ps.status = 'idle'; queueChanged(); }
+  };
+  /* a guest's pause when it can't hear the room (connection lost): it never plays on by itself */
+  P.roomHold = function () {
+    if (!ps.room || ps.room.role !== 'guest' || !ps.playing) return;
+    ps.playing = false; out.pause(); changed('play');
+  };
+  /* follow(view): entries [{ id, trackId | null }] in the host's order (null: no compatible copy here), active (an entry
+     id), playing, at (where the song is now, seconds) and correct (the position drifted: seek to `at`) */
+  P.follow = function (view) {
+    var room = ps.room; if (!room || room.role !== 'guest') return;
+    room.applying = true;
+    try {
+      var byId = {};
+      ps.queue.forEach(function (e) { if (e.roomId) byId[e.roomId] = e; });
+      ps.queue = view.entries.map(function (x) {
+        var e = byId[x.id], track = x.trackId || ROOM_PLACEHOLDER;
+        if (e && e.trackId === track) return e;
+        e = entry(track, 'context'); e.roomId = x.id; e.unavailable = !x.trackId;
+        return e;
+      });
+      var i = ps.queue.findIndex(function (e) { return e.roomId === view.active; }), target = ps.queue[i];
+      if (target !== cur && nxt && nxt !== ps.queue[nextIndex(true)]) releaseNext();
+      if (i < 0) { if (ps.playing) { ps.playing = false; out.pause(); } ps.index = Math.min(ps.index, Math.max(0, ps.queue.length - 1)); queueChanged(); return; }
+      ps.index = i;
+      if (target !== cur) { load(i, { reason: 'skipped', at: view.at, autoplay: view.playing }); queueChanged(); return; }
+      queueChanged();
+      if (target.unavailable) { ps.playing = view.playing; changed('play'); return; }
+      if (view.playing !== ps.playing) {
+        ps.playing = view.playing;
+        if (view.playing) out.play().catch(playRefused); else out.pause();
+        changed('play');
+      }
+      if (view.correct) P.seekFraction(view.at / (P.duration() || 1));
+    } finally { room.applying = false; }
   };
 
   /* when the status began (ms): the view's `since`, and the wait's count on the bar (5 s on, in a status that waits for a source) */
@@ -4524,8 +4627,9 @@
       { label: 'Device view', icon: 'device', run: actions['open-now'] },
       { label: 'Equaliser', icon: 'equaliser', run: function () {
         App.needEq().then(function () { App.eq.open(anchor); }, function (err) { App.toast(err.message, { kind: 'error', icon: 'warning' }); });
-      } }
-    ];
+      } },
+      App.flag('listen-along') ? { label: 'Listen along', icon: 'connect', run: function () { App.go('/listen'); } } : null
+    ].filter(Boolean);
     if (!t) { App.menu(anchor, views, { label: 'More player actions' }); return; }
     var liked = App.isLiked(t.id), saved = App.isSaved(t.id);
     var album = App.destination({ kind: 'album', id: t.albumId }), artist = App.destination({ kind: 'artist', id: t.artistId });

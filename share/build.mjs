@@ -15,6 +15,8 @@ const files = {
   'open.html': 'site/open.html',
   'open.css': 'site/open.css',
   'open.js': 'site/open.js',
+  'listen.html': 'site/listen.html',
+  'listen.js': 'site/listen.js',
   'app-icon.svg': 'web/assets/app-icon.svg',
   'nunito-latin.woff2': 'web/fonts/nunito-latin.woff2',
   'lull-card.png': 'web/assets/fallback-art-512.png',

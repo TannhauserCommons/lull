@@ -56,6 +56,8 @@ skins.js     Classic mode's skin and size, per device (App.classicSkin, App.clas
              Classic: the size, the skin browser, .wsz files kept on this device, the NSFW switch (docs/context/skins.md)
 stats.js     Stats and the taste profile (/stats), with stats.css; loaded on the first visit, built with system.js's kit
 open.js      opening a shared link (#/open?link=, and a share page's Add to queue); loaded on the first link
+listen.js    ADR-0106 (`listen-along` switch): the /listen page, with listen.css; loaded with room.js and room-rules.js (App.needRoom)
+             on the first visit, and only on a hub with the switch on (docs/context/listen-along.md)
 namesakes.js  ADR-0035 (`namesakes` switch): #/artists/named/<name>, the artists who share a name, the listener's songs
              nothing places, and their word ("Whose is this?", an album's "Not by …?"); its rules inside; loaded on use
 settings-fit.js  what keeps Settings whole in any window (its tab list on a short one, a choice wider than its row),
@@ -81,7 +83,7 @@ The way to do it (app.js, beside the router):
 - `App.needScript(src, what, style)`: a screen's script and, if it has one, its stylesheet (in the screens layer),
   loaded once; the promise resolves when both are in, so the screen never shows unstyled; a failed fetch is tried
   again next time and reported with `what`. Named helpers wrap it: `App.needStats`, `App.needHub`; `App.needClassic`
-  and `App.needEq` are the same pattern for Classic mode's several files and the equaliser's panel.
+  and `App.needEq` are the same pattern for Classic mode's several files and the equaliser's panel; `App.needRoom`, for listen along's.
 - A route's `need(params, query)`: a promise while there is code to load, nothing once it is here. The page showing
   stays until it resolves, then the route renders as if it had always been here. A route whose whole screen loads
   registers a stub with `need` up front (its nav, title and place work before it loads), and the screen's file

@@ -68,6 +68,7 @@
   function send(force) {
     clearTimeout(sendTimer); sendTimer = null;
     if (App.handingOver && !force) return;   // the service worker's hand-over: sent when it is done (below)
+    if (P.roomActive()) return;               // a room's listening is no device's state: nothing of it leaves for the other devices (ADR-0106)
     var body = stateBody(), key = JSON.stringify(body);
     if (!force && key === lastBody && Date.now() - lastSent < HEARTBEAT - 1000) return;   // nothing new since the last report
     lastSent = Date.now(); lastBody = key;
