@@ -146,3 +146,19 @@ async fn an_unreachable_endpoint_is_a_bad_gateway_that_names_no_address() {
         .unwrap_or_default();
     assert!(!String::from_utf8_lossy(&body).contains("127.0.0.1"), "{body:?}");
 }
+
+#[tokio::test]
+async fn an_endpoint_that_answers_with_more_than_a_state_can_hold_is_a_bad_gateway() {
+    let big = Router::new().route("/{*path}", any(|| async { vec![b'x'; MAX_ANSWER + 1] }));
+    let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:0").await else {
+        return;
+    };
+    let origin = listener
+        .local_addr()
+        .map_or_else(|_| String::new(), |a| format!("http://{a}"));
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, big).await;
+    });
+    let status = call(&bridge_to(Some(origin)), "GET", "/api/room/relay/v1/rooms/abc", &[]).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+}

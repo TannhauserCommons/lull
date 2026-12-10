@@ -118,7 +118,7 @@ async fn forward(
     };
     let status = StatusCode::from_u16(answer.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let time = answer.headers().get("x-room-time").cloned();
-    let Ok(bytes) = answer.bytes().await else {
+    let Some(bytes) = read_capped(answer).await else {
         return refuse(StatusCode::BAD_GATEWAY, "unreachable");
     };
     let mut out = (status, [(header::CONTENT_TYPE, "application/json")], bytes).into_response();
@@ -126,6 +126,24 @@ async fn forward(
         out.headers_mut().insert("x-room-time", t);
     }
     out
+}
+
+/// The most a room endpoint's answer may hold: the largest sealed state (256 KiB) with room for its envelope. An
+/// endpoint is outside the hub's control, so an answer past this is refused instead of read into memory.
+const MAX_ANSWER: usize = 1 << 20;
+
+async fn read_capped(mut answer: reqwest::Response) -> Option<Bytes> {
+    if answer.content_length().is_some_and(|n| n > MAX_ANSWER as u64) {
+        return None;
+    }
+    let mut out = Vec::new();
+    while let Ok(Some(chunk)) = answer.chunk().await {
+        if out.len() + chunk.len() > MAX_ANSWER {
+            return None;
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Some(Bytes::from(out))
 }
 
 #[cfg(test)]

@@ -135,7 +135,7 @@
     });
     if (ctx.refresh) return;
     if (ctx.query.invite) {
-      var text = ctx.query.invite;
+      var text = S.inviteText = ctx.query.invite;
       App.go('/listen', { replace: true });
       C.read(text).then(function (inv) { S.invite = inv; App.refresh(); });
     }
@@ -176,10 +176,17 @@
     var v = String(f.get('endpoint') || '').trim();
     step(function () { return setEndpoint(v || null); });
   };
+  /* the hub swaps its bridge while it restarts: the endpoint it names is read again until it is the one just saved */
+  function endpointIs(value, tries) {
+    return M.api('/api/room/endpoint').then(function (r) { return r.relay || null; }, function () { return undefined; }).then(function (relay) {
+      if (relay === (value ? C.origin(value) : null) || (tries || 0) >= 20) { S.endpoint = relay === undefined ? S.endpoint : relay; App.refresh(); return; }
+      return new Promise(function (ok) { setTimeout(ok, 750); }).then(function () { return endpointIs(value, (tries || 0) + 1); });
+    });
+  }
   function setEndpoint(value) {
     return M.api('/api/config', { method: 'PATCH', body: { LULL_ROOM_RELAY: value } }).then(function () {
       App.toast('Saved. lull restarts its services to use it, which takes a moment.', { kind: 'ok', icon: 'refresh' });
-      return loadEndpoint();
+      return endpointIs(value);
     });
   }
   App.emit('listen:ready');

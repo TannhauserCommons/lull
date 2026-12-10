@@ -1,7 +1,8 @@
-# lull's public "open" page (site/, ADR-0032) on GitHub Pages: https://tannhausercommons.github.io/lull/open.
+# lull's public pages (site/) on GitHub Pages: the "open" page (ADR-0032), https://tannhausercommons.github.io/lull/open,
+# and the listen-along invitation page (ADR-0106), https://tannhausercommons.github.io/lull/listen.
 # The repository's Pages source must be "GitHub Actions" (Settings > Pages). The share Worker's build gathers its
-# files (the page, lull's icon, font and base tokens from web/), so both hosts serve the same page and it has no
-# copy of its own.
+# files (the pages, lull's icon, font and base tokens from web/), so both hosts serve the same pages and they have no
+# copy of their own.
 name: pages
 
 # main.yml starts it when a merged change touches the site; by hand too.

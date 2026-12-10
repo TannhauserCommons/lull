@@ -157,9 +157,12 @@
   function entryGuard() {
     if (!App.flag('listen-along')) return 'Listen along isn\'t turned on for this hub.';
     if (S) return 'You are in a room already.';
+    if (!subtle) return 'Listen along needs a secure page: open lull over https (or on localhost) to use it.';
+    if (/^#\/classic(?:[/?]|$)/.test(location.hash)) return 'Close Classic mode first.';
     if (App.store.get('privateListening')) return 'Turn off Private listening first: nothing of a room is private from the people in it.';
     return null;
   }
+  C.origin = R.origin;
   C.view = function () { return ui; };
   C.active = function () { return !!S; };
 
@@ -196,8 +199,20 @@
   };
 
   /* ---- publishing: one snapshot per committed change ---- */
-  var pubTimer = 0, publishing = Promise.resolve(), refRetry = 0;
-  function touch() { clearTimeout(pubTimer); pubTimer = setTimeout(function () { publishing = publishing.then(publish).then(null, function (e) { console.warn('Room update failed:', e); }); }, 40); }
+  var pubTimer = 0, publishing = Promise.resolve(), refRetry = 0, retryTimer = 0;
+  /* the host's writes to the endpoint (snapshots, grants, a new room key) run one at a time, so a snapshot is never sealed
+     with a room key that is being replaced; the caller sees the task's own failure */
+  function serial(task) {
+    var run = publishing.then(task);
+    publishing = run.then(null, function (e) { console.warn('Room update failed:', e); });
+    return run;
+  }
+  function touch() { clearTimeout(pubTimer); pubTimer = setTimeout(function () { serial(publish).then(null, function () { retrySoon(); }); }, 40); }
+  /* a write the endpoint did not take is tried again, so a pause or an edit is never left unsent */
+  function retrySoon() {
+    var s = S; if (!s || s.role !== 'host' || retryTimer) return;
+    retryTimer = setTimeout(function () { retryTimer = 0; if (S === s) touch(); }, 2000);
+  }
   App.on('player', function () { if (S && S.role === 'host') touch(); });
   /* a seek or any jump the events did not announce (a media key, Classic's hand-back): the clock notices */
   setInterval(function () {
@@ -216,29 +231,43 @@
     var cur = ps.queue[ps.index];
     return { list: list, entries: entries, active: cur && list.indexOf(cur) >= 0 ? cur.uid : null };
   }
+  /* the entries of the shared window the hub has not been asked about, nearest the playing one first */
+  function unnamed(list, at) {
+    return list.map(function (e, i) { return { e: e, d: Math.abs(i - at) }; })
+      .filter(function (x) { return !(x.e.trackId in refs); })
+      .sort(function (x, y) { return x.d - y.d; }).map(function (x) { return x.e; });
+  }
   function publish() {
     var s = S; if (!s || s.role !== 'host') return;
-    var first = build(), near = first.list.slice(Math.max(0, first.list.indexOf(ps.queue[ps.index])), 12);
-    /* the songs about to play are named before the update goes, the rest as they are asked; one the hub can't say yet is a place for now */
-    return Promise.race([Promise.all(first.list.slice(0, 40).filter(function (e) { return !(e.trackId in refs); }).slice(0, 12).map(function (e) { return refFor(e.trackId); })), later(4000)])
+    var w = build(), want = unnamed(w.list, Math.max(0, w.list.indexOf(ps.queue[ps.index]))).slice(0, 12);
+    /* the songs nearest the playing one are named before the update goes, the rest as the hub answers; one it can't say yet is a place for now */
+    return Promise.race([Promise.all(want.map(function (e) { return refFor(e.trackId); })), later(4000)])
       .then(function () {
         if (S !== s) return;
         var b = build(), snap = R.snapshot({ rev: s.rev + 1, entries: b.entries, active: b.active, state: hostState(), pos: ps.pos, clock: relayNow(),
           listeners: count(s), adds: s.adds });
         var sig = JSON.stringify([snap.entries, snap.active, snap.state, snap.listeners, snap.adds, s.epoch]);
         var moved = s.last && snap.state === s.last.state && Math.abs(ps.pos - R.positionAt(s.last, snap.clock)) > 0.4;
-        if (s.last && sig === s.sig && !moved) return;
-        s.rev = snap.rev; s.sig = sig;
-        return seal(s.key, utf(JSON.stringify(snap)), sAad(s.room, s.epoch, snap.rev)).then(function (sealed) {
-          return call('PUT', 'v1/rooms/' + s.room + '/state', { token: s.token, body: { rev: snap.rev, epoch: s.epoch, sealed: sealed } });
-        }).then(function (res) {
-          if (res.status === 200) s.last = snap;
-          else if (res.status === 410 || res.status === 404) C.end('The room endpoint dropped the room.');
-        });
+        if (!(s.last && sig === s.sig && !moved)) return send(s, snap, sig);
       }).then(function () {
-        var unknown = ps.queue.some(function (e) { return !(e.trackId in refs); });
-        if (unknown && !refRetry) refRetry = setTimeout(function () { refRetry = 0; touch(); }, 2000);
+        var left = unnamed(build().list, 0).length;
+        /* asked again while the count shrinks; a hub that keeps failing is given up on after a few rounds, not asked forever */
+        s.refMiss = left < (s.refLeft == null ? Infinity : s.refLeft) ? 0 : (s.refMiss || 0) + 1;
+        s.refLeft = left;
+        if (left && s.refMiss < 5 && !refRetry) refRetry = setTimeout(function () { refRetry = 0; touch(); }, 2000);
       });
+  }
+  /* the revision and what was sent are kept only when the endpoint took the snapshot; any other answer is tried again */
+  function send(s, snap, sig) {
+    return seal(s.key, utf(JSON.stringify(snap)), sAad(s.room, s.epoch, snap.rev)).then(function (sealed) {
+      return call('PUT', 'v1/rooms/' + s.room + '/state', { token: s.token, body: { rev: snap.rev, epoch: s.epoch, sealed: sealed } });
+    }).then(function (res) {
+      if (S !== s) return;
+      if (res.status === 200) { s.rev = snap.rev; s.sig = sig; s.last = snap; return; }
+      if (res.status === 410 || res.status === 404) { C.end('The room endpoint dropped the room.'); return; }
+      if (res.status === 409) s.rev++;     // the endpoint holds a newer revision (an answer was lost): go past it
+      throw new Error('The room endpoint answered ' + res.status);
+    });
   }
   function count(s) { return Object.keys(s.members).filter(function (m) { return s.members[m].admitted; }).length; }
 
@@ -280,6 +309,7 @@
       if (ids[id]) return;
       var gone = s.members[id]; delete s.members[id];
       if (s.invites[gone.invite]) s.invites[gone.invite].status = 'left';
+      if (gone.admitted) serial(function () { return rekey(s); }).then(touch);    // one who has left still holds the room's key
     });
     hostUi(s); touch();
   }
@@ -319,9 +349,11 @@
     if (!m || !inv) return Promise.resolve();
     return pairKey(inv.priv, m.pub, inv.secret).then(function (gk) {
       m.gk = gk;
-      return seal(gk, s.raw, gAad(s.room, id, s.epoch));
-    }).then(function (sealed) {
-      return call('PUT', 'v1/rooms/' + s.room + '/members/' + id + '/grant', { token: s.token, body: { epoch: s.epoch, sealed: sealed } });
+      return serial(function () {
+        return seal(gk, s.raw, gAad(s.room, id, s.epoch)).then(function (sealed) {
+          return call('PUT', 'v1/rooms/' + s.room + '/members/' + id + '/grant', { token: s.token, body: { epoch: s.epoch, sealed: sealed } });
+        });
+      });
     }).then(function (res) {
       if (res.status !== 200) throw new Error('The room endpoint refused the guest.');
       m.admitted = true; inv.status = 'admitted';
@@ -332,7 +364,7 @@
     var s = S; if (!s || s.role !== 'host') return Promise.resolve();
     var was = s.members[id]; delete s.members[id];
     return call('DELETE', 'v1/rooms/' + s.room + '/members/' + id, { token: s.token }).then(function () {
-      return was && was.admitted ? rekey(s) : null;
+      return was && was.admitted ? serial(function () { return rekey(s); }) : null;
     }).then(function () { hostUi(s); touch(); });
   };
   /* a guest who left or was removed has the room's key: the others get a new one, and the next snapshot is sealed with it */
@@ -344,6 +376,9 @@
         var m = s.members[id];
         return seal(m.gk, s.raw, gAad(s.room, id, s.epoch)).then(function (sealed) {
           return call('PUT', 'v1/rooms/' + s.room + '/members/' + id + '/grant', { token: s.token, body: { epoch: s.epoch, sealed: sealed } });
+        }).then(function (res) {
+          /* a guest the new key can't reach is removed rather than left on the old one */
+          if (res.status !== 200) { delete s.members[id]; return call('DELETE', 'v1/rooms/' + s.room + '/members/' + id, { token: s.token }); }
         });
       }));
     });
@@ -351,15 +386,15 @@
   C.setAdds = function (on) { var s = S; if (!s || s.role !== 'host') return; s.adds = !!on; hostUi(s); touch(); };
 
   /* ---- a guest asks for a song ---- */
-  var ASK_GAP_MS = 1500, ASKS_EACH = 50;
+  var ASKS_EACH = 50;       // songs one guest may have added in a room: a batch of 20 is fine, a flood is not
   function heard(s, item) {
     open(s.key, item.sealed, qAad(s.room)).then(function (bytes) {
       var ask = JSON.parse(new TextDecoder().decode(bytes)), from = String(item.member || '');
       /* the host's switch is read as each request arrives, never as it was when the guest asked */
       if (!s.adds || !s.members[from] || !s.members[from].admitted || !R.refOk(ask.ref) || !/^[A-Za-z0-9_-]{8,32}$/.test(String(ask.id))) return;
-      var m = s.members[from], now = Date.now();
-      if (s.asked[ask.id] || (m.asks || 0) >= ASKS_EACH || now - (m.askedAt || 0) < ASK_GAP_MS) return;
-      s.asked[ask.id] = 1; m.asks = (m.asks || 0) + 1; m.askedAt = now;
+      var m = s.members[from];
+      if (s.asked[ask.id] || (m.asks || 0) >= ASKS_EACH) return;
+      s.asked[ask.id] = 1; m.asks = (m.asks || 0) + 1;
       return trackFor(ask.ref).then(function (id) { if (id && S === s && s.adds) P.addToQueue([id], { paused: true }); });
     }).then(null, function () { /* sealed under another room or epoch, or not a request: nothing to do */ });
   }
@@ -432,7 +467,8 @@
     P.roomEnter('guest', { add: requestAdd });
     publishUi({ phase: 'following', connected: true, listeners: 0, adds: false });
     guestLoop(s);
-    setInterval(function tick() { if (S !== s) return clearInterval(tick); follow(s, false); }, 1000);
+    /* not while the endpoint is out of reach: a guest that holds must not be set playing again by its own clock */
+    var tick = setInterval(function () { if (S !== s) clearInterval(tick); else if (s.connected) follow(s, false); }, 1000);
   };
   function guestLoop(s) {
     (function again(n) {
@@ -488,10 +524,15 @@
   function resolveFor(s, ref) {
     return trackFor(ref).then(function (id) { if (id !== undefined && S === s && !(ref in s.resolved)) { s.resolved[ref] = id; if (s.snap) apply(s); } return id; });
   }
-  var applyTimer = 0;
   function apply(s) {
     var snap = s.snap; if (!snap || S !== s) return;
     var cur = ps.queue[ps.index], now = relayNow();
+    /* a song the hub opened by its link has the link's own length, so the length the copy really has is checked once it plays:
+       another edit never fills the place (docs/context/listen-along.md) */
+    var playing = snap.entries.filter(function (e) { return e.id === snap.active; })[0];
+    if (playing && playing.ref && s.resolved[playing.ref] && cur && cur.roomId === snap.active && ps.durationKnown && !R.compatible(playing.ref, P.duration())) {
+      s.resolved[playing.ref] = null; found[playing.ref] = null;
+    }
     var plan = R.plan(snap, { active: cur && cur.roomId, pos: ps.pos, ready: /^(library|streaming)$/.test(ps.status), lastCorrection: s.lastCorrection, now: now });
     var entries = snap.entries.map(function (e) { return { id: e.id, trackId: e.ref ? s.resolved[e.ref] || null : null }; });
     /* the playing entry waits for its song to be found rather than showing as unavailable while the hub looks */
@@ -499,7 +540,6 @@
     if (wanted && wanted.ref && !(wanted.ref in s.resolved) && plan.load) return;
     if (plan.correct) s.lastCorrection = now;
     P.follow({ entries: entries, active: snap.active, playing: plan.playing, at: plan.at, correct: plan.correct });
-    clearTimeout(applyTimer);
   }
   /* a tap when the browser refused to start the audio by itself */
   C.nudge = function () { if (S && S.role === 'guest' && S.snap) { S.lastCorrection = 0; apply(S); } };
