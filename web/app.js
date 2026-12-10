@@ -4223,7 +4223,9 @@
     var line = P.statusText(true), stEl = $('#pbar-state');
     if (line && st !== 'idle') {
       var err = st === 'failed' || st === 'jellyfin-error';
-      var acts = st === 'failed' ? (place ? '' : html`<button class="btn btn--quiet" data-act="retry-search">Retry search</button><button class="btn btn--quiet" data-act="pick-source">Pick another source</button>${ps.room ? '' : html`<button class="btn btn--quiet" data-act="next">Skip</button>`}`)
+      /* a guest's player is the host's: it has no source or skip choices to offer (and the private place has none either) */
+      var acts = ps.room && ps.room.role === 'guest' ? ''
+        : st === 'failed' ? (place ? '' : html`<button class="btn btn--quiet" data-act="retry-search">Retry search</button><button class="btn btn--quiet" data-act="pick-source">Pick another source</button><button class="btn btn--quiet" data-act="next">Skip</button>`)
         : st === 'jellyfin-error' ? html`<button class="btn btn--quiet" data-act="try-soulseek">Try Soulseek instead</button>`
         : st === 'stalled' || (st === 'buffering' && ps.fallback) ? html`<button class="btn btn--quiet" data-act="pick-source">Choose manually</button>`
         : st === 'ended' ? html`<button class="btn btn--quiet" data-act="start-radio-current">Start radio</button>` : '';
@@ -4660,7 +4662,7 @@
     /* the volume button mutes; when the bar had no room for its slider and the pointer isn't showing it (the keyboard),
        it opens the slider instead (M still mutes) */
     'mute': function (el) { var vol = el.closest('.vol'), slider = vol && $('.seek[data-fit-out]', vol); if (slider && !vol.matches(':hover')) slider.focus(); else P.toggleMute(); },
-    'retry-search': function () { P.retry(); App.toast('Searching Soulseek again', { confirms: true, group: 'retry', icon: 'refresh' }); },
+    'retry-search': function () { if (P.retry() !== false) App.toast('Searching Soulseek again', { confirms: true, group: 'retry', icon: 'refresh' }); },
     'try-soulseek': function () { P.trySoulseek(); },
     'reload-read': function (el) { var path = el.getAttribute('data-id'); if (path) M.reload(path); else { M.invalidate(); App.refresh(); } },
     'toggle-panel': function (el) { App.togglePanel(el.getAttribute('data-tab')); },
