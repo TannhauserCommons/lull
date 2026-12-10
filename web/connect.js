@@ -114,7 +114,7 @@
 
   /* ---------- commands for this device ---------- */
   App.on('server:device.command', function (e) {
-    if (e.deviceId !== devices().me || !acting) return;
+    if (e.deviceId !== devices().me || !acting || P.roomActive()) return;
     var from = C.byId(e.from), name = from ? from.name : 'Another device';
     switch (e.action) {
       case 'play': P.play(); break;
@@ -124,12 +124,10 @@
       case 'seek': P.seek(+e.value || 0); break;
       case 'volume': P.setVolume(+e.value); break;
       case 'takeover':
-        if (P.roomActive()) break;                // a room's player is not handed over (docs/context/listen-along.md)
         send(true); P.pause();
         App.toast(name + ' took over the music', { icon: 'connect' });
         break;
       case 'enqueue':
-        if (P.roomActive()) break;
         learnTracks(e.tracks || []).then(function () {
           var known = (e.tracks || []).filter(function (id) { return M.track(id); });
           if (known.length) P.addToQueue(known, { paused: true });

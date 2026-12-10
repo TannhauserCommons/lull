@@ -8,7 +8,7 @@
    - A snapshot lists the queue as verified public references (R.refOf) or unnamed places, the playing entry, play, pause
      or buffering, and a position anchored to the endpoint's clock. The host publishes one per committed change; guests
      take the newest, drop stale ones, and catch up when their own source is ready. Guests never move the host.
-   - The player's side is the room seam in app.js (P.roomEnter, P.follow, P.roomLeave).
+   - The player's side is room-player.js (P.roomEnter, P.follow, P.roomHold, P.roomLeave).
    App.room: { view() }, and the store key `room` holds what the screen (screens/listen.js) draws. */
 (function () {
   'use strict';
