@@ -214,6 +214,17 @@ fn random_id() -> String {
     B64.encode(bytes)
 }
 
+/// Only the host of a room that has not ended: an ended room takes no writes and frees the host's waits.
+fn host_only(room: &Room, headers: &HeaderMap) -> Result<(), Refusal> {
+    if !is_host(room, headers) {
+        return Err(deny(StatusCode::FORBIDDEN, "host"));
+    }
+    if room.ended {
+        return Err(deny(StatusCode::GONE, "ended"));
+    }
+    Ok(())
+}
+
 /// The answer to a caller that is no member: the room ended, the guest was removed (its token's id is no longer a
 /// member), or the token is simply wrong.
 fn refuse(room: &Room, headers: &HeaderMap) -> Refusal {
@@ -311,9 +322,7 @@ async fn add_invite(
         return fail(StatusCode::BAD_REQUEST, "invite");
     }
     let result = with_room(&relay, &room, |r| {
-        if !is_host(r, &headers) {
-            return Err(deny(StatusCode::FORBIDDEN, "host"));
-        }
+        host_only(r, &headers)?;
         r.touched = Instant::now();
         let now = Instant::now();
         r.invites.retain(|_, i| i.expires > now);
@@ -338,9 +347,7 @@ async fn drop_invite(
     headers: HeaderMap,
 ) -> Response {
     let result = with_room(&relay, &room, |r| {
-        if !is_host(r, &headers) {
-            return Err(deny(StatusCode::FORBIDDEN, "host"));
-        }
+        host_only(r, &headers)?;
         r.touched = Instant::now();
         r.invites.remove(&invite);
         Ok(())
@@ -396,9 +403,7 @@ async fn members(
     headers: HeaderMap,
 ) -> Response {
     let found = waiting(&relay, &room, poll.wait, |r| {
-        if !is_host(r, &headers) {
-            return Err(deny(StatusCode::FORBIDDEN, "host"));
-        }
+        host_only(r, &headers)?;
         r.touched = Instant::now();
         if r.members_version <= poll.after {
             return Ok(None);
@@ -435,9 +440,7 @@ async fn give(
         Err(e) => return e.into_response(),
     };
     let result = with_room(&relay, &room, |r| {
-        if !is_host(r, &headers) {
-            return Err(deny(StatusCode::FORBIDDEN, "host"));
-        }
+        host_only(r, &headers)?;
         r.touched = Instant::now();
         let m = r
             .members
@@ -580,9 +583,7 @@ async fn publish(
         Err(e) => return e.into_response(),
     };
     let result = with_room(&relay, &room, |r| {
-        if !is_host(r, &headers) {
-            return Err(deny(StatusCode::FORBIDDEN, "host"));
-        }
+        host_only(r, &headers)?;
         r.touched = Instant::now();
         // A revision at or below the newest is a stale or replayed write, never a newer state.
         if r.state.as_ref().is_some_and(|s| (s.epoch, s.rev) >= (p.epoch, p.rev)) {
@@ -663,9 +664,7 @@ async fn requests(
     headers: HeaderMap,
 ) -> Response {
     let found = waiting(&relay, &room, poll.wait, |r| {
-        if !is_host(r, &headers) {
-            return Err(deny(StatusCode::FORBIDDEN, "host"));
-        }
+        host_only(r, &headers)?;
         r.touched = Instant::now();
         while r.requests.front().is_some_and(|(n, ..)| *n <= poll.after) {
             r.requests.pop_front();

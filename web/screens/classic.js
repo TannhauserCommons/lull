@@ -556,6 +556,12 @@
       return '';
     },
     mount: function (ctx) {
+      /* Webamp plays on its own, so it would bypass a listen-along room's transport and record what it plays */
+      if (P.roomActive()) {
+        App.toast('Leave the listen-along room to use Classic mode.', { icon: 'info' });
+        App.go(lastHref(), { replace: true });
+        return;
+      }
       var D = desktopApp();
       if (D && !open) {
         /* Classic lives in its own window: back to the page it came from. An app without that window (older than

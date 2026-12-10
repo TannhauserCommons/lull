@@ -1,8 +1,9 @@
 // The Worker's static files (docs/adr/0034), gathered into public/ from where each one lives, so nothing is copied
 // into the repository twice: the open page and its script and style (site/, also GitHub Pages' copy for older
-// links), lull's icon and font (web/), lull's card (the app's own fallback art), Android's App Links statement
-// (packaging/android/) and robots.txt (static/). Run by wrangler before every dev, test and deploy build, and by
-// .github/workflows/pages.yml for GitHub Pages' copy of the open page.
+// links), the listen-along invitation page (site/listen.*, which only GitHub Pages serves), lull's icon and font
+// (web/), lull's card (the app's own fallback art), Android's App Links statement (packaging/android/) and robots.txt
+// (static/). Run by wrangler before every dev, test and deploy build, and by .github/workflows/pages.yml for GitHub
+// Pages' copy of the site's pages.
 //
 // It also writes look.css, the page's colours and type: lull's base tokens (web/tokens.css). The app switches day and
 // night with data-theme; a share page follows the viewer's own setting instead, so the night block becomes a

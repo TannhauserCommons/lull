@@ -54,7 +54,7 @@ The host publishes one snapshot per committed change (player events, a 1 s check
 
 ## The room endpoint
 
-Anyone can run one: `lull-room-relay` (`cargo build -p lull-room --release --bin lull-room-relay`). It serves plain HTTP (`LULL_ROOM_RELAY_LISTEN`, default `127.0.0.1:8099`) and keeps everything in memory, bounded: 256 rooms, 12 members each, 24 invitations, state 256 KiB, small bodies 8 KiB, 64 pending guest requests. A room whose host is silent for 15 minutes ends; ended rooms are swept after 60 s. Put it behind an HTTPS reverse proxy (Caddy, nginx or a tunnel) that logs no request bodies; lull only accepts an `https://` origin (or loopback `http://`). It is not in the container image or the release.
+Anyone can run one: `lull room-relay` (the hub's own binary and container image, so `docker run … ghcr.io/tannhausercommons/lull room-relay`), or the standalone `lull-room-relay` (`cargo build -p lull-room --release --bin lull-room-relay`). It serves plain HTTP (`LULL_ROOM_RELAY_LISTEN`, default `127.0.0.1:8099`) and keeps everything in memory, bounded: 256 rooms, 12 members each, 24 invitations, state 256 KiB, small bodies 8 KiB, 64 pending guest requests. A room whose host is silent for 15 minutes ends; ended rooms are swept after 60 s. Put it behind an HTTPS reverse proxy (Caddy, nginx or a tunnel) that logs no request bodies; lull only accepts an `https://` origin (or loopback `http://`).
 
 Then give every hub that uses it the same origin: `LULL_ROOM_RELAY=https://rooms.example.org` (Settings, or `/listen`'s endpoint field), and turn on the switch `listen-along` (`LULL_FLAGS`). Everyone in a room uses the same endpoint.
 

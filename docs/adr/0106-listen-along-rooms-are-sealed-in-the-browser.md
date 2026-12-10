@@ -25,7 +25,7 @@ lull has no accounts, and devices pair only with the listener's own hub (PROJECT
 
 ## Consequences
 
-- Someone has to run the endpoint, and every hub in a room must use the same one (`LULL_ROOM_RELAY`). It is documented, not packaged.
+- Someone has to run the endpoint, and every hub in a room must use the same one (`LULL_ROOM_RELAY`). It ships in the hub's binary and image as `lull room-relay`, so no source build is needed, and nothing starts it unasked.
 - The endpoint learns a room's size and when things change, not what is in it. A guest who learns the invitation and the phrase is a guest the host admitted, which is why the phrase is compared elsewhere.
 - Songs without a public identity appear to guests as unavailable places.
 - Mobile browsers may suspend a backgrounded page; a guest then pauses and catches up on return. Android background playback in the app's webview is untested.

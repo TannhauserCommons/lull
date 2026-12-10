@@ -17,6 +17,7 @@ Each area has one owner at a time. Edit only what your brief says you own.
 | `share/`, `.github/workflows/share.yml` | Share links on Cloudflare: the card pages, covers, App Links statement (share.md, ADR-0034) | Discovery session |
 | `crates/lastfm` | Last.fm auth, now playing, scrobbles + retry queue, the built-in app key | Collection session |
 | `crates/lyrics` | LRCLIB lyrics + cache | Discovery session (idle) |
+| `crates/room` | Listen along: the room endpoint (`lull-room-relay`, `lull room-relay`) and the hub's bridge to it ([listen-along.md](listen-along.md)) | Web UI session (with `web/room*.js`, `web/screens/listen.*`, `site/listen.*`) |
 | `crates/collection` | Likes, follows, plays/history, playlists + M3U, stats, settings, the `Collection` seam, `/api/sync`, imports | Collection session |
 | `crates/skins` | Winamp Skin Museum proxy, `.wsz` cache, favourites | Collection session |
 | `crates/subsonic` | OpenSubsonic API over the seams | Subsonic session |

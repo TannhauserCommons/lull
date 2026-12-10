@@ -12,6 +12,8 @@ async fn main() -> ExitCode {
     let outcome = match args.first().map(String::as_str) {
         None | Some("serve") => serve().await,
         Some("healthcheck") => healthcheck().await.map(|()| ExitCode::SUCCESS),
+        // The listen-along room endpoint (docs/context/listen-along.md), for a host that runs it from the same image.
+        Some("room-relay") => lull_room::serve_relay().await.map(|()| ExitCode::SUCCESS),
         #[cfg(unix)]
         Some(_) => lull_server::cli::run(&args).await.map(|()| ExitCode::SUCCESS),
         #[cfg(not(unix))]

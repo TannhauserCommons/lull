@@ -224,6 +224,21 @@ async fn a_guest_without_the_room_key_a_stranger_and_a_removed_guest_read_nothin
         send(&app, call(Method::GET, &state, None, Value::Null)).await.0,
         StatusCode::FORBIDDEN
     );
+    let invite = format!("/v1/rooms/{ROOM}/invites/second-aaaaaaaaaaaaaa");
+    send(&app, host(Method::PUT, &invite, json!({ "ttl": 60 }))).await;
+    let (_, claimed) = send(
+        &app,
+        call(Method::POST, &format!("{invite}/claim"), None, json!({ "pub": "k2" })),
+    )
+    .await;
+    let ungranted = claimed["token"].as_str().unwrap_or_default().to_owned();
+    assert_eq!(
+        send(&app, call(Method::GET, &state, Some(&ungranted), Value::Null))
+            .await
+            .0,
+        StatusCode::FORBIDDEN,
+        "a guest the host has not admitted reads no state"
+    );
     let member = guest.split('.').next().unwrap_or_default();
     send(
         &app,
@@ -294,6 +309,25 @@ async fn ending_the_room_tells_every_guest_and_a_guest_who_waits_for_admission_r
     );
     let (status, body) = send(&app, call(Method::GET, &state, Some(&guest), Value::Null)).await;
     assert_eq!((status, body["error"].clone()), (StatusCode::GONE, json!("ended")));
+    for (method, path, body) in [
+        (
+            Method::PUT,
+            state.clone(),
+            json!({ "rev": 9, "epoch": 1, "sealed": "late" }),
+        ),
+        (
+            Method::PUT,
+            format!("/v1/rooms/{ROOM}/invites/third-aaaaaaaaaaaaaaa"),
+            json!({ "ttl": 60 }),
+        ),
+        (Method::GET, format!("/v1/rooms/{ROOM}/members?after=0"), Value::Null),
+    ] {
+        assert_eq!(
+            send(&app, host(method, &path, body)).await.0,
+            StatusCode::GONE,
+            "an ended room takes nothing from its host: {path}"
+        );
+    }
 }
 
 #[tokio::test]

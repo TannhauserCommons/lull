@@ -124,10 +124,12 @@
       case 'seek': P.seek(+e.value || 0); break;
       case 'volume': P.setVolume(+e.value); break;
       case 'takeover':
+        if (P.roomActive()) break;                // a room's player is not handed over (docs/context/listen-along.md)
         send(true); P.pause();
         App.toast(name + ' took over the music', { icon: 'connect' });
         break;
       case 'enqueue':
+        if (P.roomActive()) break;
         learnTracks(e.tracks || []).then(function () {
           var known = (e.tracks || []).filter(function (id) { return M.track(id); });
           if (known.length) P.addToQueue(known, { paused: true });
@@ -162,6 +164,7 @@
   }
   /* "Play here": the other device sends its state and pauses; its whole queue, modes and position continue on this one */
   C.takeover = function (d) {
+    if (P.roomActive()) { App.toast('Leave the listen-along room first', { icon: 'info' }); return Promise.resolve(); }
     var waited = new Promise(function (resolve) {
       var off = App.on('server:device.state', function (e) { if (e.deviceId === d.id) { off(); resolve(); } });
       setTimeout(function () { off(); resolve(); }, 3000);
