@@ -218,7 +218,15 @@ async fn wire(ctx: &Ctx) -> Result<Router, Error> {
     let skins = lull_skins::start(ctx).await?;
     let themes = lull_themes::start(ctx).await?;
 
+    // Listen along (ADR-0106): the bridge to the room endpoint exists only while its switch is on.
+    let rooms = if ctx.config.flags.on(&lull_core::flags::LISTEN_ALONG) {
+        lull_room::router(ctx)?
+    } else {
+        Router::new()
+    };
+
     Ok(Router::new()
+        .merge(rooms)
         .merge(lull_soulseek::router(soulseek, library.clone()))
         .merge(lull_youtube::router(youtube))
         .merge(lull_library::router(library))

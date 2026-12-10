@@ -35,6 +35,14 @@ pub const KEEP_RUNNING: Flag = Flag {
     area: "apps",
 };
 
+/// Listen along: friends follow the host's queue and position in a private, end-to-end encrypted room (ADR-0106).
+pub const LISTEN_ALONG: Flag = Flag {
+    name: "listen-along",
+    about: "Listen along with friends: they follow your queue and position in a private room, through a room endpoint",
+    owner: "web",
+    area: "playing",
+};
+
 /// Namesakes are told apart by anchors, and a name shared by several artists is a page of them (ADR-0035).
 pub const NAMESAKES: Flag = Flag {
     name: "namesakes",
@@ -65,7 +73,14 @@ pub const SONG_GROUPS: Flag = Flag {
 const FINISHED: &[&str] = &["personal-search"];
 
 /// Every switch there is. Empty while nothing is unfinished.
-pub const FLAGS: &[&Flag] = &[&HUB_SELF_UPDATE, &KEEP_RUNNING, &NAMESAKES, &SECRETS, &SONG_GROUPS];
+pub const FLAGS: &[&Flag] = &[
+    &HUB_SELF_UPDATE,
+    &KEEP_RUNNING,
+    &LISTEN_ALONG,
+    &NAMESAKES,
+    &SECRETS,
+    &SONG_GROUPS,
+];
 
 /// The switches that are on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
