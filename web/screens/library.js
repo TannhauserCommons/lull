@@ -1524,7 +1524,7 @@
      ===================================================================== */
   /* named: what is being added when it is more than a song (an album, a playlist); except: the playlist it comes from */
   function openPicker(ids, named, except) {
-    ids = [].concat(ids).filter(Boolean).filter(function (id, i, all) { return all.indexOf(id) === i; });
+    ids = [].concat(ids).filter(function (id) { return id && !App.player.isRoomPlaceholder(id); }).filter(function (id, i, all) { return all.indexOf(id) === i; });
     if (!ids.length) return;
     var first = M.track(ids[0]), what = named || (ids.length === 1 && first ? first.title : plural(ids.length, 'song'));
     var lists = playlists().filter(function (p) { return p.id !== except; }).sort(newestFirst);

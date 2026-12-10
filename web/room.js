@@ -168,9 +168,9 @@
 
   /* ================================ the host ================================ */
   /* what the room shows of the queue before it opens: how many songs are named and how many are only places */
-  C.preview = function () {
-    var from = R.windowOf(ps.queue.length, ps.index), list = ps.queue.slice(from[0], from[1]);
-    return Promise.all(list.map(function (e) { return refFor(e.trackId); })).then(function (rs) {
+  C.preview = function (progress) {
+    var from = R.windowOf(ps.queue.length, ps.index), list = ps.queue.slice(from[0], from[1]), done = 0;
+    return Promise.all(list.map(function (e) { return refFor(e.trackId).then(function (r) { if (progress) progress(++done, list.length); return r; }); })).then(function (rs) {
       var songs = list.map(function (e, i) { var t = M.track(e.trackId) || {}; return { title: t.title || '', artist: t.artist || '', named: !!rs[i], played: from[0] + i < ps.index }; });
       return { songs: songs, named: songs.filter(function (s) { return s.named; }).length, total: ps.queue.length, shown: songs.length };
     });

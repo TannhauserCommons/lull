@@ -7,7 +7,7 @@
   var App = window.App, M = App.data, P = App.player, E = P.engine(), ps = E.ps, out = E.out;
 
   /* a guest's transport refuses unless P.follow is the one asking */
-  'play pause next prev seekFraction cycleRepeat setShuffle playList jumpTo playNext removeAt move clear startRadio'.split(' ').forEach(function (name) {
+  'play pause next prev seekFraction cycleRepeat setShuffle playList jumpTo playNext removeAt move clear startRadio retry trySoulseek useSource answerAsk'.split(' ').forEach(function (name) {
     var run = P[name];
     P[name] = function () {
       if (!roomLocked()) return run.apply(this, arguments);
@@ -20,7 +20,7 @@
     return true;
   }
   /* stands in for a room's song this device has no copy of: it keeps the place and shows no name */
-  var PLACEHOLDER = 'room-placeholder';
+  var PLACEHOLDER = E.placeholder;
   function stop() { ps.playing = false; out.pause(); E.releaseNext(); E.stop(); }
   /* hooks: { add(trackIds) } for a guest */
   P.roomEnter = function (role, hooks) {

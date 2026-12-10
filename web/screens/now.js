@@ -350,7 +350,7 @@
       case 'finding': return html`${icon('soulseek')}<span>Finding a source${ps.peersFound ? html`, <b>${ps.peersFound}</b> peers answered` : ''}</span>`;
       case 'choose': return html`${icon('warning')}<span><b>No copy meets your streaming minimum.</b> Pick one or skip.</span><button class="btn btn--sm" data-act="pick-source" data-fk="src-choose">Pick a copy</button>`;
       case 'queued': return html`${icon('clock')}<span>Queued at <b>${peerName()}</b>${ps.queuePos ? ', position ' + ps.queuePos : ''}</span>`;
-      case 'failed': return html`${icon('warning')}<span><b>${P.statusText()}</b></span><button class="btn btn--sm" data-act="retry-search" data-fk="src-retry">Retry search</button>`;
+      case 'failed': return html`${icon('warning')}<span><b>${P.statusText()}</b></span>${P.isRoomPlaceholder(P.currentId()) ? '' : html`<button class="btn btn--sm" data-act="retry-search" data-fk="src-retry">Retry search</button>`}`;
       case 'stalled': return html`${icon('refresh')}<span><b>${peerName()}</b> stalled, switching to source ${rankOf(nextRank())}</span><button class="btn btn--sm" data-act="pick-source" data-fk="src-pick">Choose manually</button>`;
       case 'ended': return html`${icon('info')}<span>End of queue</span><button class="btn btn--sm" data-act="start-radio-current" data-fk="src-radio">Start radio</button>`;
       default: return html`${icon('soulseek')}<span>Streaming from <b>${peerName()}</b></span>${ui.qualityChip(P.playingCopy().format, { solid: true })}${ps.belowMinimum ? ui.belowBadge() : ''}<span class="source-card__stat">${mbps(ps.peer && ps.peer.speed)}</span><span class="source-card__stat"><span data-bind="received">${Math.round(ps.received * 100)}%</span> of ${App.fmt.size(size)}</span>`;
@@ -431,7 +431,7 @@
       </div>
       <div class="now-src__foot">
         <button class="now-src__toggle" data-act="now-details" aria-expanded="${String(open)}" aria-controls="now-src-details" data-fk="src-toggle">${icon(open ? 'chevron-up' : 'chevron-down', null, 'ic-16')}${open ? 'Hide details' : 'Source details'}</button>
-        <button class="btn btn--quiet btn--sm" data-act="pick-source" data-fk="src-pick">Pick another source</button>
+        ${P.isRoomPlaceholder(t.id) ? '' : html`<button class="btn btn--quiet btn--sm" data-act="pick-source" data-fk="src-pick">Pick another source</button>`}
       </div>
       <div class="now-src__details" id="now-src-details" ${open ? '' : raw('hidden')}>${open ? sourceDetails(t) : ''}</div>`;
   }

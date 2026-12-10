@@ -35,7 +35,7 @@ A snapshot is JSON, sealed before it leaves the browser:
 
 A **reference** is a share path (`/1/song/<artist>/<title>?…public ids…&len=`), built from `GET /api/share/track/{id}` and only when its source is `songlink` (a public catalogue lists the song). A song with no public identity is a `null` place: guests see an unavailable song there and learn nothing of it. Never shared: audio, tags, file paths, peer names, device ids, hub addresses, credentials. A queue over 300 shares 300 songs around the playing one.
 
-A guest finds each reference on its own hub (`GET /api/open?link=`) and plays that audio only when its length is within 3 s of the shared one (`len`), so another edit never stands in for the song; otherwise the entry shows "Source unavailable".
+A guest finds each reference on its own hub (`GET /api/open?link=`) and plays that audio only when its length is within 3 s of the shared one (`len`), so another edit never stands in for the song; otherwise the entry shows "Source unavailable". That stand-in has no identity of its own: a guest has no retry, source or skip buttons on it (transport, retry and source choices are locked, and Skip is the host's), and nothing can be liked, saved or put in a playlist under it. The Listen along screen shows Join a friend first when an invitation was opened, and the host's preview counts the queue it checked while the lookups run.
 
 ## Following
 
