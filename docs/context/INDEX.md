@@ -24,6 +24,7 @@ Curated pages for what is expensive to rediscover: boundaries, contracts, invari
 | Subsonic API | [subsonic.md](subsonic.md) *(owner writes)* | `crates/subsonic/` |
 | Themes: format, hooks, Theme Studio | [../themes.md](../themes.md) *(owner writes)*, ADR-0004, ADR-0083 (what the gates check) | `web/designs/`, `crates/themes/` |
 | Offline downloads, outbox, lull Connect (UI) | [web.md](web.md) *(owner writes)*, ADR-0005 | `web/` |
+| Listen along: rooms, the room endpoint, the hub's bridge, privacy | [listen-along.md](listen-along.md), ADR-0106 | `crates/room/`, `web/room.js`, `web/room-rules.js`, `web/screens/listen.js`, `site/listen.*` |
 | Visual tests, performance budgets, asset pipeline | [quality.md](quality.md) *(owner writes)*, ADR-0083 | `tests/ui/` |
 | The `check` workflow, `main.yml` and `after`: the jobs, tasks, tool pins, the shared CI scripts | [quality.md](quality.md#the-check-one-gate) | `.github/workflows/check.yml`, `.github/ci/`, `scripts/ci/`, `mise.toml`, `mise.lock` |
 | UI sounds, sound packs, easter eggs | [../themes.md](../themes.md) section 13, ADR-0081, [web.md](web.md) | `web/sounds.js`, `web/eggs.js`, `web/packs/`, `scripts/sounds/`, `crates/themes/src/pack.rs` |

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="light dark">
+<title>Listen along in lull</title>
+<link rel="icon" href="app-icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="look.css">
+<link rel="stylesheet" href="open.css">
+<script src="listen.js" defer></script>
+</head>
+<body>
+<main class="card" aria-labelledby="title">
+  <img class="icon" src="app-icon.svg" alt="" width="64" height="64">
+  <p class="kicker">listen along</p>
+  <h1 id="title">A friend invited you to listen along</h1>
+  <p class="by">Open this in your own lull. Nothing on this page is sent anywhere.</p>
+
+  <section id="ready" hidden>
+    <div class="actions">
+      <button type="button" class="primary" id="open-there" hidden>Open it in your lull</button>
+      <button type="button" id="copy">Copy the invitation</button>
+    </div>
+    <p class="help" id="copied" role="status"></p>
+    <form id="hub-form" hidden novalidate>
+      <label for="hub">Your lull's address</label>
+      <input id="hub" type="url" inputmode="url" autocomplete="url" placeholder="https://lull.example.ts.net" spellcheck="false" aria-describedby="hub-help hub-error">
+      <p class="help" id="hub-help">The address you open lull at. It stays in this browser and is never sent to this page.</p>
+      <p class="error" id="hub-error" role="alert"></p>
+      <div class="actions"><button type="submit" class="primary">Open it there</button></div>
+    </form>
+    <p class="help">Or open lull, choose Listen along from the player's menu, and paste the invitation.</p>
+  </section>
+
+  <section id="none" hidden>
+    <p class="note" role="alert">This page has no invitation. Open the link your friend sent exactly as it was.</p>
+  </section>
+</main>
+</body>
+</html>

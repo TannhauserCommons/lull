@@ -1,0 +1,27 @@
+/* screens/listen.css: Listen along (screens/listen.js), loaded with it on the first visit. Semantic tokens only, so
+   every design and theme restyles it; the cards and buttons are the shared ones. */
+
+.lis { display: grid; gap: var(--sp-4); align-content: start; max-width: 720px; }
+.lis-card { display: grid; gap: var(--sp-3); }
+.lis-card p { margin: 0; }
+.lis-help { font: var(--t-meta); color: var(--fg-2); }
+.lis-label { font: var(--t-row); }
+.lis-note { display: flex; gap: var(--sp-2); align-items: flex-start; padding: var(--sp-3) var(--sp-4); border-radius: 14px; background: var(--bg-2); font: var(--t-meta); color: var(--fg); }
+.lis-note .ic { flex: none; margin-top: 1px; }
+.lis-note--warn .ic { color: var(--warn); }
+.lis-form { display: grid; gap: var(--sp-2); }
+.lis-inline { display: flex; gap: var(--sp-2); align-items: center; flex-wrap: wrap; }
+.lis-inline .input { flex: 1 1 14em; min-width: 0; }
+.lis-actions { display: flex; gap: var(--sp-2); align-items: center; flex-wrap: wrap; }
+.lis-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-2); }
+.lis-list > li { display: flex; gap: var(--sp-3); align-items: center; justify-content: space-between; flex-wrap: wrap; min-height: 44px; }
+.lis-switch { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px var(--sp-4); align-items: center; }
+.lis-switch > span { font: var(--t-row); }
+.lis-switch > .lis-help { grid-column: 1; }
+.lis-switch > .switch { grid-column: 2; grid-row: 1 / span 2; }
+.lis-songs { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font: var(--t-meta); }
+.lis-songs span { color: var(--fg-2); }
+.lis-songs .is-unnamed, .lis-songs .lis-more { color: var(--fg-2); }
+.lis-preview > summary { cursor: pointer; font: var(--t-row); margin-bottom: var(--sp-2); }
+.lis-phrase { font: 800 1.0625rem/1.3 var(--f-ui); letter-spacing: .01em; }
+.lis-phrase--big { font-size: 1.5rem; text-align: center; padding: var(--sp-4); border-radius: 14px; background: var(--bg-2); }

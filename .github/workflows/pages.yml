@@ -35,7 +35,7 @@ jobs:
         run: |
           node share/build.mjs
           mkdir -p _site
-          cd share/public && cp open.html open.css open.js look.css app-icon.svg nunito-latin.woff2 ../../_site/
+          cd share/public && cp open.html open.css open.js listen.html listen.js look.css app-icon.svg nunito-latin.woff2 ../../_site/
           touch ../../_site/.nojekyll
       - uses: actions/upload-pages-artifact@v4
       - id: deployment

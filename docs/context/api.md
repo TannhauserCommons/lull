@@ -60,6 +60,15 @@ ADR-0002; how it works: [hub.md](hub.md). A device token travels as the HttpOnly
 | `PUT /api/credentials { keep: file\|keyring }` (`secrets` switch) | The listener's choice of vault (ADR-0091): lull's own file instead of a keyring that won't open, or the keyring again. The crates restart and move what they can read; what a locked keyring holds is typed again. 404 with the switch off |
 | `PATCH /api/config { LULL_X: value\|null }` | 200 `{ items }`. `null` or `""` goes back to the default. The whole merged configuration is checked with `Config::from_vars` before anything is stored; a 400 names the key (unknown, environment-only, set in the environment, or invalid). `LULL_LIBRARY` is refused: switch with `PUT /api/library/source`, which reconciles the library first. `LULL_SOULSEEK_USERNAME` and `LULL_SOULSEEK_PASSWORD` (set together) are refused unless `soulseekManaged`: "Soulseek is configured where slskd runs". After the restart, lull writes the account into slskd's config file, waits for slskd to reload it and logs in again (`DELETE`, then `PUT /api/v0/server`); the `soulseek` service shows the result. Then the hub restarts its crates (`hub.restart`) |
 
+## Listen along (`crates/room`, only with the `listen-along` switch)
+
+[listen-along.md](listen-along.md), ADR-0106. Without the switch these routes do not exist (404).
+
+| Route | Does |
+|---|---|
+| `GET /api/room/endpoint` | `{ relay }`: the room endpoint origin this hub is set to (`LULL_ROOM_RELAY`, an `https` origin or loopback `http`), or `null` |
+| `ANY /api/room/relay/v1/rooms/…` | the bridge: forwards a room call to that origin and nothing else. Only the `x-room-token` header, the body and the numeric `after` and `wait` queries pass; no cookie, `Origin`, `Referer` or hub credential. 503 with no endpoint set, 502 (no address in the answer) when it is unreachable, 404 for any other path. The answer's `t` (or `x-room-time`) is the endpoint's clock |
+
 ## Events
 
 Topic → payload. Published on the bus and streamed to the browser. Owners add their topics here.

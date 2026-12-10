@@ -61,6 +61,7 @@ export function connectPage({ known = [], items = [], me = 'me', locks, post } =
   const player = {
     state: { queue: [], index: 0, pos: 0, playing: false, muted: false, volume: 1, shuffle: false, repeat: 'off', radio: null },
     currentId() { const q = this.state.queue[this.state.index]; return q ? q.trackId : null; },
+    roomActive() { return false; },
     adopt: (...args) => adopted.push(plain(args)),
     play: called('play'), pause: called('pause'), next: called('next'), prev: called('prev'), seek: called('seek'),
     setVolume: called('volume'), addToQueue: called('enqueue'),
