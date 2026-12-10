@@ -56,7 +56,7 @@ skins.js     Classic mode's skin and size, per device (App.classicSkin, App.clas
              Classic: the size, the skin browser, .wsz files kept on this device, the NSFW switch (docs/context/skins.md)
 stats.js     Stats and the taste profile (/stats), with stats.css; loaded on the first visit, built with system.js's kit
 open.js      opening a shared link (#/open?link=, and a share page's Add to queue); loaded on the first link
-listen.js    ADR-0106 (`listen-along` switch): the /listen page, with listen.css; loaded with room.js and room-rules.js (App.needRoom)
+listen.js    ADR-0106 (`listen-along` switch): the /listen page, with listen.css; loaded with room.js, room-rules.js and room-player.js (App.needRoom)
              on the first visit, and only on a hub with the switch on (docs/context/listen-along.md)
 namesakes.js  ADR-0035 (`namesakes` switch): #/artists/named/<name>, the artists who share a name, the listener's songs
              nothing places, and their word ("Whose is this?", an album's "Not by …?"); its rules inside; loaded on use

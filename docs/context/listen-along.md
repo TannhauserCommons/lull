@@ -9,7 +9,7 @@ A host shares what the player is playing, a few friends follow it on their own h
 | Rooms, sealing, host and guest | `web/room.js` |
 | What a snapshot may hold, invitations, the phrase, where a guest should be | `web/room-rules.js` (tests: `tests/web/room-rules.test.mjs`) |
 | The `/listen` page | `web/screens/listen.js`, `listen.css` |
-| The player's seam (`P.roomEnter`, `P.follow`, `P.roomHold`, `P.roomLeave`) | `web/app.js`, search for "listen along" |
+| The player's side (`P.roomEnter`, `P.follow`, `P.roomHold`, `P.roomLeave`, a guest's transport lock), loaded with the room through `P.engine` | `web/room-player.js`; the hooks that stay at start (`P.roomActive`, no recording, no radio) are in `web/app.js`, search "listen along" |
 | The invitation's landing page (GitHub Pages) | `site/listen.html`, `site/listen.js` |
 
 ## What a room is

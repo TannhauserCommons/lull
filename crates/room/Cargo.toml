@@ -8,6 +8,10 @@ publish.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[[bin]]
+name = "lull-room-relay"
+path = "src/bin/relay.rs"
+
 [dependencies]
 lull-core.workspace = true
 axum.workspace = true
