@@ -98,11 +98,13 @@
 .studio__frame.is-phone .studio__view iframe { transform: scale(calc(min(100cqw, 300px) / (var(--w) * 1px))); }
 
 @media (max-width: 1099px) {
-  .studio { grid-template-columns: 1fr; overflow: auto; }
-  .studio__side { overflow: visible; }
-  .studio-sheet .sheet__body { overflow: auto; }
+  .studio { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+  .studio__side { min-width: 0; }
 }
 @media (max-width: 639px) {
   .studio__frames { grid-template-columns: 1fr; }
-  .studio__meta { grid-template-columns: 1fr; }
+  .studio__meta { grid-template-columns: minmax(0, 1fr); }
+  .studio__meta .field, .studio__meta .seg { min-width: 0; }
+  .studio__meta .seg { grid-auto-columns: minmax(0, 1fr); }
+  .studio__meta .seg__btn { white-space: normal; }
 }
