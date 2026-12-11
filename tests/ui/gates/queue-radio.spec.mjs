@@ -42,6 +42,15 @@ async function showQueue(page, size, surface, withRadio) {
 
 const radioOf = (page) => page.evaluate(() => { const r = App.player.state.radio; return r && { keepsAdding: r.keepsAdding, seed: r.seed }; });
 
+async function expectActionLabel(page, where) {
+  const row = page.locator(`${where} .now-q__keep`).first();
+  await expect(row.locator('.switch-row__label')).toHaveText('Add similar songs');
+  await expect(row.getByRole('switch', { name: 'Add similar songs', exact: true })).toBeVisible();
+  const label = row.locator('.switch-row__label');
+  await expect(label).toHaveCSS('font-size', /^(?!0px)/);
+  expect(await label.evaluate((el) => getComputedStyle(el, '::before').content)).toMatch(/^(none|normal)$/);
+}
+
 for (const [size, use] of Object.entries(sizes)) {
   test.describe(size, () => {
     test.use(use);
@@ -52,6 +61,7 @@ for (const [size, use] of Object.entries(sizes)) {
           const where = await showQueue(page, size, surface, true);
           const sw = page.locator(`${where} ${SWITCH}`).first();
           await expect(sw).toHaveAttribute('aria-checked', 'true');
+          await expectActionLabel(page, where);
           await expect(page.locator(`${where} .now-q__steer`).first()).toBeAttached();
 
           // why it stopped is told in every design, with a way to try again
@@ -66,6 +76,7 @@ for (const [size, use] of Object.entries(sizes)) {
           await sw.click();
           await expect(sw, 'the switch is still there to switch on').toBeVisible();
           await expect(sw).toHaveAttribute('aria-checked', 'false');
+          await expectActionLabel(page, where);
           await expect(page.locator(`${where} .now-q__radio-name`).first()).toContainText('stopped');
           await expect(page.locator(`${where} .now-q__steer`), 'Steer is for a running radio').toHaveCount(0);
           expect((await radioOf(page)).keepsAdding).toBe(false);
@@ -118,6 +129,7 @@ for (const [size, use] of Object.entries(sizes)) {
         const sw = page.locator(`${where} ${SWITCH}`).first();
         await expect(sw).toBeVisible();
         await expect(sw).toHaveAttribute('aria-checked', 'false');
+        await expectActionLabel(page, where);
         expect(await radioOf(page)).toBeNull();
         const queueNow = () => page.evaluate(() => ({ ids: App.player.state.queue.map((q) => q.trackId), groups: App.player.state.queue.map((q) => q.group), index: App.player.state.index, pos: App.player.state.pos }));
         const before = await queueNow();

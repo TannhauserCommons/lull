@@ -653,8 +653,8 @@
     var steer = r && r.steer != null ? r.steer : .4, steerId = App.uid('now-steer');
     return html`<div class="now-q__radio">
       <div class="now-q__radio-row">${icon('radio')}<span class="now-q__radio-name">${r ? html`Radio${on ? '' : ' stopped'}: <b>${r.name}</b>` : 'Radio: off'}</span></div>
-      <label class="switch-row now-q__keep"><span class="switch-row__label">Keeps adding songs</span>
-        <button class="switch" role="switch" aria-checked="${on ? 'true' : 'false'}" data-act="now-radio-keep" aria-label="Radio keeps adding songs" data-fk="radio-keep"></button></label>
+      <label class="switch-row now-q__keep"><span class="switch-row__label">Add similar songs</span>
+        <button class="switch" role="switch" aria-checked="${on ? 'true' : 'false'}" data-act="now-radio-keep" aria-label="Add similar songs" data-fk="radio-keep"></button></label>
       ${on ? html`<div class="now-q__steer">
         <label class="now-q__steer-label" for="${steerId}">Steer</label>
         <input class="range" id="${steerId}" type="range" min="0" max="100" step="5" value="${Math.round(steer * 100)}" style="--fill:${Math.round(steer * 100)}%" data-now-steer aria-valuetext="${steerText(steer)}" data-fk="radio-steer">

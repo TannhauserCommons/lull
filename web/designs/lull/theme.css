@@ -375,7 +375,7 @@
 :root[data-design="lull"] .ctx__head [data-act="close-panel"] .ic { width: 13px; height: 13px; filter: drop-shadow(0 1px 0 rgba(255, 255, 255, .8)); }
 @media (hover: hover) { :root[data-design="lull"] .ctx__head [data-act="close-panel"]:hover { background: var(--v-chrome-key); filter: brightness(1.06); } }
 :root[data-design="lull"] .ctx .trow.is-playing { background: color-mix(in srgb, var(--v-edge-2) 12%, transparent); box-shadow: inset 3px 0 0 var(--v-edge-2); }
-/* queue window: the radio is a 40 px pink strip (name, "keeps adding", switch). Steer drops down
+/* queue window: the radio is a pink strip (status, action, switch). Steer drops down
    from it as a little paper panel while the strip is hovered or holds focus, so the queue keeps its rows and ends
    on its own footer. Touch screens keep Steer in the flow. */
 :root[data-design="lull"] .now-q__radio {
@@ -383,11 +383,9 @@
   border-radius: 12px; border: 1px solid color-mix(in srgb, var(--pink) 70%, transparent); background: var(--reason-bg); color: var(--reason-fg);
 }
 :root[data-design="lull"] .now-q__radio-row > .ic { color: var(--reason-fg); width: 17px; height: 17px; }
-:root[data-design="lull"] .now-q__radio-name { font: 800 .8125rem/1.2 var(--f-ui); }
+:root[data-design="lull"] .now-q__radio-name { font: 800 .8125rem/1.2 var(--f-ui); white-space: normal; overflow-wrap: anywhere; }
 :root[data-design="lull"] .now-q__keep { min-height: 36px; gap: 8px; }
-:root[data-design="lull"] .now-q__keep .switch-row__label { font: 800 0/1 var(--f-ui); color: var(--reason-fg); }
-/* the strip words it "keeps adding" (the switch itself is named "Radio keeps adding songs") */
-:root[data-design="lull"] .now-q__keep .switch-row__label::before { content: "keeps adding"; font-size: .75rem; }
+:root[data-design="lull"] .now-q__keep .switch-row__label { font: 800 .75rem/1 var(--f-ui); color: var(--reason-fg); }
 :root[data-design="lull"] .now-q__radio .switch:not([aria-checked="true"]) { background: var(--l-card); }
 :root[data-design="lull"] .now-q__steer { grid-column: 1 / -1; padding-bottom: 8px; color: var(--fg-panel); }
 @media (hover: hover) {
