@@ -1,6 +1,6 @@
 # Fingerprint trial
 
-The measurements behind [ADR-0016](../../docs/adr/0016-checking-a-copy-by-its-sound.md): is a YouTube upload the recording the listener asked for, judged by its sound? Not part of the hub; run by hand on a workstation, never against a listener's hub or Soulseek account.
+Measurements for whether a YouTube upload the recording the listener asked for, judged by its sound? Not part of the hub; run by hand on a workstation, never against a listener's hub or Soulseek account.
 
 - `src/main.rs` (`fptrial <reference> <candidate>...`): decodes each file (symphonia: AAC/M4A, MP3, FLAC, Vorbis, ALAC, WAV; Opus in WebM through ruopus), fingerprints it with rusty-chromaprint (Chromaprint's algorithm 2, the one AcoustID uses), and slides the reference over the candidate for the offset with the fewest differing bits. One JSON line per candidate: `ber` (bit error rate at the best offset: 0 is identical, about 0.5 is unrelated), `offset_s` (where the reference sits in the candidate), timings.
 - `scripts/fpcands.py <dir> <songs.txt>`: per song (`artist | title | length_s`), Apple's 30 s preview as the reference and YouTube uploads found by searching, labelled by their titles (the song, fan uploads, live, cover, sped-up, slowed, karaoke, instrumental, remaster, radio edit, acoustic, other artists' songs of the title). `LIGHT=1` asks for fewer. The labels are guesses: correct them by hand in `<dir>/labels.json` (`{ "<file>": { "kind", "expect": "pass"|"refuse"|"either" } }`) before counting.

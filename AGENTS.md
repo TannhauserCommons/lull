@@ -54,7 +54,6 @@ A music app for one listener who hosts it themselves (PROJECT.md). It streams fr
 - **A flaky check is a bug:** its area's owner fixes the cause that day. CI gives a failing UI test one retry, and one that passes on it gets a `flaky` issue instead of holding the merge; a run whose failure is all infrastructure is rerun once, nothing else is retried, and no budget is loosened (quality.md, Flaky checks).
 - **Stage only the files you changed.** Other agents may have uncommitted work here.
 - **Keep docs current.** A change that makes a `docs/context/` page wrong updates that page in the same commit.
-- **Record decisions as ADRs.** A decision with alternatives worth remembering gets an ADR in `docs/adr/`, numbered from your range in `workspace.md`.
 
 ## Boundaries
 
