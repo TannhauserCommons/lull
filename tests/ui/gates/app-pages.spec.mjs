@@ -396,3 +396,19 @@ test('a theme\'s picture drawn in the app\'s window tells the app nothing and an
   expect(await page.evaluate(() => window.__fromFrames || []), 'what the picture\'s frame said to the app or listened for').toEqual([]);
   expect(await page.evaluate(() => window.__bridge.last.appearance), 'the design main last told the app').toMatchObject({ design: 'lull' });
 });
+
+test('Glasshouse recovery actions fit on arrival at the Windows minimum', async ({ page }) => {
+  await page.setViewportSize({ width: 480, height: 600 });
+  for (const theme of ['day', 'night']) {
+    await openWrapper(page, `view=offline&url=https%3A%2F%2Fhub.invalid&design=glasshouse&theme=${theme}&opaque=1`, null,
+      () => { window.__LULL_DESKTOP__ = { os: 'win', titlebar: 'win' }; });
+    await page.evaluate(() => document.fonts.ready);
+    for (const name of ['Change hub', 'Retry now']) {
+      const button = page.getByRole('button', { name, exact: true });
+      const box = await button.boundingBox();
+      expect(box, `${theme}: ${name}`).not.toBeNull();
+      expect(box.y + box.height, `${theme}: ${name} fits without scrolling`).toBeLessThanOrEqual(600);
+    }
+    expect(await page.evaluate(() => window.scrollY), 'the page has not scrolled').toBe(0);
+  }
+});

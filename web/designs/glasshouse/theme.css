@@ -1345,6 +1345,8 @@
    ===================================================================== */
 :root[data-design="glasshouse"] .empty { padding: var(--sp-6) var(--sp-4); }
 :root[data-design="glasshouse"] .empty__art { width: auto; height: auto; color: inherit; }
+/* Leave room for the recovery text and actions in short windows; taller windows keep the full illustration. */
+:root[data-design="glasshouse"] [data-dk-offline] .empty__art { width: min(100%, max(7rem, calc(100dvh - 20rem))); }
 /* the little window stands in a pool of moonlight (baked), lit as it comes in; an error window's bar is tinted rose */
 :root[data-design="glasshouse"] .empty__art { position: relative; isolation: isolate; }
 :root[data-design="glasshouse"] .empty__art::before { content: ""; position: absolute; z-index: -1; left: 50%; top: 50%; width: 340px; height: 170px; margin: -80px 0 0 -170px; pointer-events: none;
