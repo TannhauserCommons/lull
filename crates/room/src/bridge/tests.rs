@@ -55,7 +55,7 @@ async fn call(app: &Router, method: &str, path: &str, headers: &[(&str, &str)]) 
 
 fn bridge_to(origin: Option<String>) -> Router {
     // No client leaves an empty router, whose 404s fail every test that uses it.
-    Bridge::new(origin).map_or_else(|_| Router::new(), |b| router(Arc::new(b)))
+    Bridge::new(origin, None).map_or_else(|_| Router::new(), |b| router(Arc::new(b)))
 }
 
 #[tokio::test]
@@ -183,4 +183,197 @@ async fn an_endpoint_that_drops_mid_answer_is_a_bad_gateway_not_a_short_answer()
     });
     let status = call(&bridge_to(Some(origin)), "GET", "/api/room/relay/v1/rooms/abc", &[]).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
+}
+
+/// A SOCKS5 proxy that records the destination each client asked for, by name when it was sent as one, and then
+/// connects to `target` instead, standing in for Tor's exit.
+async fn socks_proxy(target: std::net::SocketAddr) -> (String, Arc<Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let log = asked.clone();
+    let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:0").await else {
+        return (String::new(), asked);
+    };
+    let address = listener.local_addr().map_or_else(|_| String::new(), |a| a.to_string());
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = listener.accept().await {
+            let log = log.clone();
+            tokio::spawn(async move {
+                let mut head = [0u8; 2];
+                client.read_exact(&mut head).await.ok()?;
+                let mut methods = vec![0u8; usize::from(head[1])];
+                client.read_exact(&mut methods).await.ok()?;
+                client.write_all(&[5, 0]).await.ok()?;
+                let mut req = [0u8; 4];
+                client.read_exact(&mut req).await.ok()?;
+                let asked = match req[3] {
+                    3 => {
+                        let mut len = [0u8; 1];
+                        client.read_exact(&mut len).await.ok()?;
+                        let mut name = vec![0u8; usize::from(len[0])];
+                        client.read_exact(&mut name).await.ok()?;
+                        format!("name:{}", String::from_utf8_lossy(&name))
+                    }
+                    1 => {
+                        let mut ip = [0u8; 4];
+                        client.read_exact(&mut ip).await.ok()?;
+                        format!("ip:{}", std::net::Ipv4Addr::from(ip))
+                    }
+                    other => format!("atyp:{other}"),
+                };
+                let mut port = [0u8; 2];
+                client.read_exact(&mut port).await.ok()?;
+                log.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(asked);
+                let mut upstream = tokio::net::TcpStream::connect(target).await.ok()?;
+                client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await.ok()?;
+                tokio::io::copy_bidirectional(&mut client, &mut upstream).await.ok()
+            });
+        }
+    });
+    (address, asked)
+}
+
+fn host_port(origin: &str) -> std::net::SocketAddr {
+    origin
+        .trim_start_matches("http://")
+        .parse()
+        .unwrap_or_else(|_| std::net::SocketAddr::from(([127, 0, 0, 1], 1)))
+}
+
+fn bridge_via(relay: &str, proxy: Option<String>) -> Router {
+    Bridge::new(Some(relay.to_owned()), proxy).map_or_else(|_| Router::new(), |b| router(Arc::new(b)))
+}
+
+#[tokio::test]
+async fn with_a_proxy_the_endpoint_name_goes_to_the_proxy_unresolved_and_the_headers_stay_the_same() {
+    let (origin, seen) = recording_endpoint().await;
+    let (proxy, asked) = socks_proxy(host_port(&origin)).await;
+    // A name nothing resolves: the call can only arrive if the proxy was given the name.
+    let app = bridge_via("http://relay.invalid:8099", Some(proxy));
+    let player = [
+        ("x-room-token", "member.secret-0123456789"),
+        ("x-room-route", "tor"),
+        ("x-forwarded-for", "10.0.0.2"),
+        ("cookie", "lull_device=abc"),
+    ];
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            "/api/room/relay/v1/rooms/abc/state?after=1&wait=0",
+            &player
+        )
+        .await,
+        StatusCode::OK
+    );
+    let asked = asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    assert_eq!(asked, vec!["name:relay.invalid".to_owned()]);
+    let seen = seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    let (_, names) = seen.first().cloned().unwrap_or_default();
+    for private in [
+        "x-room-route",
+        "x-forwarded-for",
+        "cookie",
+        "origin",
+        "referer",
+        "forwarded",
+        "via",
+    ] {
+        assert!(
+            !names.iter().any(|n| n == private),
+            "{private} reached the endpoint: {names:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_proxy_that_is_down_fails_the_call_and_nothing_goes_out_directly() {
+    let (origin, seen) = recording_endpoint().await;
+    // A port nothing listens on: bound once to get a free number, then closed.
+    let dead = match tokio::net::TcpListener::bind("127.0.0.1:0").await {
+        Ok(l) => l.local_addr().map_or_else(|_| String::new(), |a| a.to_string()),
+        Err(_) => String::new(),
+    };
+    let app = bridge_via(&origin, Some(dead));
+    assert_eq!(
+        call(&app, "PUT", "/api/room/relay/v1/rooms/abc", &[("x-room-token", "t")]).await,
+        StatusCode::BAD_GATEWAY
+    );
+    assert!(
+        seen.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty(),
+        "the endpoint was reached without the proxy"
+    );
+}
+
+#[tokio::test]
+async fn a_room_begun_on_tor_is_refused_by_a_hub_that_lost_its_proxy_and_sends_nothing() {
+    let (origin, seen) = recording_endpoint().await;
+    let app = bridge_to(Some(origin));
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            "/api/room/relay/v1/rooms/abc/state",
+            &[("x-room-route", "tor")]
+        )
+        .await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            "/api/room/relay/v1/rooms/abc/state",
+            &[("x-room-route", "elsewhere")]
+        )
+        .await,
+        StatusCode::BAD_REQUEST
+    );
+    assert!(
+        seen.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty(),
+        "a refused call reached the endpoint"
+    );
+}
+
+async fn endpoint_status(app: Router) -> serde_json::Value {
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/room/endpoint")
+                .body(Body::empty())
+                .unwrap_or_default(),
+        )
+        .await;
+    let bytes = match res {
+        Ok(r) => axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap_or_default(),
+        Err(_) => Bytes::new(),
+    };
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn the_endpoint_answer_names_the_proxy_and_how_it_is_doing_without_asking_the_internet() {
+    let (origin, _seen) = recording_endpoint().await;
+    let (proxy, _asked) = socks_proxy(host_port(&origin)).await;
+    let app = bridge_via(&origin, Some(proxy.clone()));
+    let before = endpoint_status(app.clone()).await;
+    assert_eq!(
+        before["proxy"],
+        json!({ "address": proxy, "reachable": true, "link": "unknown" })
+    );
+    assert_eq!(
+        call(&app, "GET", "/api/room/relay/v1/rooms/abc/state", &[]).await,
+        StatusCode::OK
+    );
+    assert_eq!(endpoint_status(app).await["proxy"]["link"], "ok");
+    assert_eq!(
+        endpoint_status(bridge_to(Some(origin))).await["proxy"],
+        serde_json::Value::Null
+    );
 }

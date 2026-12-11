@@ -55,6 +55,7 @@ pub const KEYS: &[Key] = &[
     Key::plain("LULL_CATALOG_COUNTRY"),
     Key::plain("LULL_SKINS_DIR"),
     Key::plain("LULL_ROOM_RELAY"),
+    Key::plain("LULL_ROOM_PROXY"),
     Key::plain("LULL_FLAGS"),
     Key::plain("LULL_SELF_UPDATE"),
 ];

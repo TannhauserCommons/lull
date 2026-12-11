@@ -15,6 +15,7 @@
   var App = window.App, M = App.data, P = App.player, R = window.LullRoomRules, ps = P.state;
   var C = App.room = {};
   var subtle = window.crypto && window.crypto.subtle;
+  var routeTor = false;         // the room being opened or held began on the hub's Tor proxy: every call says so, so a hub that lost the setting refuses instead of sending directly
   var S = null;                 // the room this device is in: host or guest; null when in none
   var ui = { phase: 'idle' };   // what the screen draws (App.store 'room')
 
@@ -92,6 +93,7 @@
     o = o || {};
     var headers = {}, t0 = Date.now();
     if (o.token) headers['x-room-token'] = o.token;
+    if (routeTor) headers['x-room-route'] = 'tor';
     if (o.body !== undefined) headers['Content-Type'] = 'application/json';
     return fetch(M.url('api/room/relay/' + path + (o.q ? '?' + o.q : '')), {
       method: method, headers: headers, credentials: 'same-origin', signal: o.signal, keepalive: !!o.keepalive,
@@ -153,7 +155,8 @@
     ui = Object.assign({}, ui, patch);
     App.store.set('room', ui);
   }
-  function relayOrigin() { return M.api('/api/room/endpoint').then(function (r) { return r.relay || null; }); }
+  /* pin: a room is about to open, so the route this hub sends on is fixed now for as long as the room lasts */
+  function relayOrigin(pin) { return M.api('/api/room/endpoint').then(function (r) { if (pin) routeTor = !!r.proxy; return r.relay || null; }); }
   function entryGuard() {
     if (!App.flag('listen-along')) return 'Listen along isn\'t turned on for this hub.';
     if (S) return 'You are in a room already.';
@@ -180,7 +183,7 @@
     var why = entryGuard();
     if (why) return Promise.reject(new Error(why));
     publishUi({ phase: 'starting', role: 'host', error: null });
-    return relayOrigin().then(function (relay) {
+    return relayOrigin(true).then(function (relay) {
       if (!relay) throw new Error('Set a room endpoint first (Settings › or the field below).');
       var room = b64(randomBytes(16)), token = b64(randomBytes(24)), raw = randomBytes(32);
       return aesKey(raw).then(function (key) {
@@ -325,7 +328,7 @@
   C.invite = function () {
     var s = S; if (!s || s.role !== 'host') return Promise.reject(new Error('Open a room first.'));
     var secret = b64(randomBytes(16));
-    return Promise.all([inviteId(secret), keyPair()]).then(function (a) {
+    return Promise.all([inviteId(secret), keyPair(), relayOrigin(true)]).then(function (a) {
       var id = a[0], pair = a[1];
       return call('PUT', 'v1/rooms/' + s.room + '/invites/' + id, { token: s.token, body: { ttl: R.INVITE_TTL_S } }).then(function (res) {
         if (res.status !== 200) throw new Error(res.status === 429 ? 'Too many invitations are open. Withdraw one first.' : 'The room endpoint refused an invitation.');

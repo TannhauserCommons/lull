@@ -7,7 +7,7 @@
   'use strict';
   var html = App.html, raw = App.raw, esc = App.esc, ui = App.ui, M = App.data, P = App.player, icon = App.icon, C = App.room;
 
-  var S = { endpoint: undefined, invite: null, error: '', preview: null, busy: false, copied: '', inviteText: '' };
+  var S = { endpoint: undefined, proxy: null, invite: null, error: '', preview: null, busy: false, copied: '', inviteText: '' };
 
   function room() { return App.store.get('room') || { phase: 'idle' }; }
   function say(error) { S.error = error || ''; App.refresh(); }
@@ -16,7 +16,7 @@
     S.busy = true; S.error = ''; App.refresh();
     return Promise.resolve().then(task).then(null, function (e) { S.error = e && e.message || 'That didn\'t work.'; }).then(function () { S.busy = false; App.refresh(); });
   }
-  function loadEndpoint() { return M.api('/api/room/endpoint').then(function (r) { S.endpoint = r.relay || null; }, function () { S.endpoint = null; }).then(App.refresh); }
+  function loadEndpoint() { return M.api('/api/room/endpoint').then(function (r) { S.endpoint = r.relay || null; S.proxy = r.proxy || null; }, function () { S.endpoint = null; }).then(App.refresh); }
 
   /* ---------- the pieces ---------- */
   function sentence(text, kind) { return text ? html`<p class="lis-note${kind ? ' lis-note--' + kind : ''}" role="${kind === 'warn' ? 'alert' : 'status'}">${icon(kind === 'warn' ? 'warning' : 'info', null, 'ic-16')}<span>${text}</span></p>` : ''; }
@@ -24,12 +24,24 @@
     return html`<div class="lis-switch"><span id="${id}">${label}</span><p id="${id}-h" class="lis-help">${help}</p>
       <button type="button" class="switch" role="switch" aria-checked="${on ? 'true' : 'false'}" aria-labelledby="${id}" aria-describedby="${id}-h" data-act="${act}"></button></div>`;
   }
+  /* what the endpoint can see of this hub: its address when sending directly, a Tor exit when a proxy is set */
+  function routeNote() {
+    var p = S.proxy;
+    if (S.endpoint === undefined) return '';
+    if (!p) return sentence('Direct: the room endpoint can see this hub\'s IP address and region. Add a Tor proxy under Room endpoint to hide them.', 'warn');
+    if (!p.reachable) return sentence('This hub can\'t reach its Tor proxy at ' + p.address + ', so rooms will not connect. They never fall back to a direct connection.', 'warn');
+    return sentence('Room traffic goes through the Tor proxy at ' + p.address + (p.link === 'failed' ? '. The last room call through it failed.' : p.link === 'ok' ? '. The last room call through it worked.' : '.') + ' The endpoint sees a Tor exit, not this hub.');
+  }
   function endpointForm() {
     return html`<form class="lis-form" data-act-submit="listen-endpoint">
       <label class="lis-label" for="lis-endpoint">Room endpoint</label>
       <p class="lis-help" id="lis-endpoint-h">The address of the room endpoint you or a friend run (docs/context/listen-along.md). It sees only sealed updates and never what is in them. Everyone in a room uses the same one.</p>
       <div class="lis-inline"><input id="lis-endpoint" name="endpoint" class="input" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://rooms.example.org" aria-describedby="lis-endpoint-h" value="${S.endpoint || ''}">
-      <button class="btn" type="submit" ${S.busy ? raw('disabled') : ''}>Save</button></div></form>`;
+      </div>
+      <label class="lis-label" for="lis-proxy">Tor proxy (optional)</label>
+      <p class="lis-help" id="lis-proxy-h">The host and port of a Tor SOCKS5 proxy this hub can reach, such as 127.0.0.1:9050. Only room traffic uses it. Leave it empty to connect directly, which shows this hub's IP address to the endpoint. lull does not include Tor.</p>
+      <div class="lis-inline"><input id="lis-proxy" name="proxy" class="input" inputmode="url" autocomplete="off" spellcheck="false" placeholder="127.0.0.1:9050" aria-describedby="lis-proxy-h" value="${S.proxy ? S.proxy.address : ''}">
+      <button class="btn" type="submit" ${S.busy ? raw('disabled') : ''}>Save</button></div>${routeNote()}</form>`;
   }
   function previewList(p) {
     if (!p) return html`<p class="lis-help">Looking at your queue${S.looked ? ': ' + S.looked.done + ' of ' + S.looked.total + ' songs checked' : ''}…</p>`;
@@ -50,6 +62,7 @@
         ${S.endpoint === undefined ? html`<p class="lis-help">Checking this hub…</p>` : S.endpoint ? html`
           <details class="lis-preview" open><summary>What the room will show</summary>${previewList(S.preview)}</details>
           <p class="lis-help">Friends see how many people are listening, never who. Their songs and names stay on their own hubs.</p>
+          ${routeNote()}
           <div class="lis-actions"><button class="btn btn--primary" data-act="listen-start" ${S.busy || priv || !S.preview || !S.preview.total ? raw('disabled') : ''}>${icon('connect')}Start a room</button></div>` : sentence('Set a room endpoint to start or join a room.')}
       </section>`;
     var joinCard = html`
@@ -70,7 +83,7 @@
       return html`${sentence('This invitation uses a different room endpoint from this hub\'s' + (inv.mine ? '' : ' (none is set)') + '. Set this hub\'s to ' + inv.relay + ' to join. Only do that if you trust whoever runs it.', 'warn')}
         <div class="lis-actions"><button class="btn" data-act="listen-adopt">Use ${inv.relay}</button><button class="btn btn--quiet" data-act="listen-forget">Cancel</button></div>`;
     }
-    return html`<p>Join a room? The host will confirm it is you with a short phrase before you're let in. Your own queue is set aside while you listen and comes back when you leave.</p>
+    return html`${routeNote()}<p>Join a room? The host will confirm it is you with a short phrase before you're let in. Your own queue is set aside while you listen and comes back when you leave.</p>
       <div class="lis-actions"><button class="btn btn--primary" data-act="listen-claim" ${S.busy || priv ? raw('disabled') : ''}>Join the room</button><button class="btn btn--quiet" data-act="listen-forget">Cancel</button></div>`;
   }
 
@@ -180,26 +193,30 @@
   }
   App.action('listen-forget', function () { S.invite = null; S.inviteText = ''; App.refresh(); });
   App.action('listen-claim', function () { step(function () { return C.claim(S.invite).then(function () { S.invite = null; }); }); });
-  App.action('listen-adopt', function () { step(function () { return setEndpoint(S.invite.relay).then(function () { return C.read(S.inviteText); }).then(function (inv) { S.invite = inv; }); }); });
+  App.action('listen-adopt', function () { step(function () { return save({ LULL_ROOM_RELAY: S.invite.relay }).then(function () { return C.read(S.inviteText); }).then(function (inv) { S.invite = inv; }); }); });
   forms['listen-read'] = function (f) {
     S.inviteText = String(f.get('invite') || '');
     C.read(S.inviteText).then(function (inv) { S.invite = inv; App.refresh(); });
   };
   forms['listen-endpoint'] = function (f) {
-    var v = String(f.get('endpoint') || '').trim();
-    step(function () { return setEndpoint(v || null); });
+    var v = String(f.get('endpoint') || '').trim(), p = String(f.get('proxy') || '').trim();
+    step(function () { return save({ LULL_ROOM_RELAY: v || null, LULL_ROOM_PROXY: p || null }); });
   };
-  /* the hub swaps its bridge while it restarts: the endpoint it names is read again until it is the one just saved */
-  function endpointIs(value, tries) {
-    return M.api('/api/room/endpoint').then(function (r) { return r.relay || null; }, function () { return undefined; }).then(function (relay) {
-      if (relay === (value ? C.origin(value) : null) || (tries || 0) >= 20) { S.endpoint = relay === undefined ? S.endpoint : relay; App.refresh(); return; }
-      return new Promise(function (ok) { setTimeout(ok, 750); }).then(function () { return endpointIs(value, (tries || 0) + 1); });
+  /* the hub swaps its bridge while it restarts: what it names is read again until it is what was just saved */
+  function settled(changes, tries) {
+    return M.api('/api/room/endpoint').then(function (r) { return r; }, function () { return undefined; }).then(function (now) {
+      var relay = now && (now.relay || null), proxy = now && (now.proxy ? now.proxy.address : null);
+      var same = now && ('LULL_ROOM_RELAY' in changes ? relay === (changes.LULL_ROOM_RELAY ? C.origin(changes.LULL_ROOM_RELAY) : null) : true)
+        && ('LULL_ROOM_PROXY' in changes ? proxy === (changes.LULL_ROOM_PROXY ? changes.LULL_ROOM_PROXY.toLowerCase() : null) : true);
+      if (same || (tries || 0) >= 20) { if (now) { S.endpoint = relay; S.proxy = now.proxy || null; } App.refresh(); return; }
+      return new Promise(function (ok) { setTimeout(ok, 750); }).then(function () { return settled(changes, (tries || 0) + 1); });
     });
   }
-  function setEndpoint(value) {
-    return M.api('/api/config', { method: 'PATCH', body: { LULL_ROOM_RELAY: value } }).then(function () {
+  /* changes: hub settings, null to clear. The hub refuses an invalid one and keeps the route it had. */
+  function save(changes) {
+    return M.api('/api/config', { method: 'PATCH', body: changes }).then(function () {
       App.toast('Saved. lull restarts its services to use it, which takes a moment.', { kind: 'ok', icon: 'refresh' });
-      return endpointIs(value);
+      return settled(changes);
     });
   }
   App.emit('listen:ready');

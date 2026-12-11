@@ -31,6 +31,9 @@ pub struct Config {
     /// The room endpoint listen-along rooms go through (`LULL_ROOM_RELAY`, ADR-0106): an https origin, or a loopback
     /// http one for tests. Unset: no room can be opened or joined.
     pub room_relay: Option<String>,
+    /// A Tor SOCKS5 proxy (`host:port`, `LULL_ROOM_PROXY`) that carries this hub's room traffic and nothing else.
+    /// Unset: rooms go out directly and the endpoint sees the hub's own address.
+    pub room_proxy: Option<String>,
     /// The switches that are on (`LULL_FLAGS`, ADR-0096); all are off by default.
     pub flags: crate::flags::Flags,
     /// A paired device may update this hub (ADR-0090; the Linux package and the image). `LULL_SELF_UPDATE=off`
@@ -334,6 +337,7 @@ impl Config {
             },
             skins_dir: v.opt("LULL_SKINS_DIR").map(PathBuf::from),
             room_relay: v.opt("LULL_ROOM_RELAY").map(|u| room_relay(&u)).transpose()?,
+            room_proxy: v.opt("LULL_ROOM_PROXY").map(|p| room_proxy(&p)).transpose()?,
             flags: crate::flags::Flags::parse(&v.or("LULL_FLAGS", "")).map_err(|e| invalid("LULL_FLAGS", e))?,
             self_update: match v.or("LULL_SELF_UPDATE", "on").as_str() {
                 "on" => true,
@@ -435,6 +439,30 @@ fn room_relay(url: &str) -> Result<String, ConfigError> {
         return Err(bad("must be an origin only: no login, path, query or fragment"));
     }
     Ok(parsed.origin().ascii_serialization())
+}
+
+/// The room proxy's address: a host (name, IPv4 or bracketed IPv6) and a port, nothing else. A scheme, login or path
+/// would be read as part of the address, and a proxy that answers on a guessed port would hide a typo.
+fn room_proxy(address: &str) -> Result<String, ConfigError> {
+    let bad = |why: &str| invalid("LULL_ROOM_PROXY", format!("{address:?} {why}"));
+    let address = address.trim();
+    if address.contains("://") {
+        return Err(bad("must be host:port, without a scheme"));
+    }
+    let parsed = url::Url::parse(&format!("socks5h://{address}")).map_err(|_| bad("is not a host:port address"))?;
+    let (Some(host), Some(port)) = (parsed.host_str(), parsed.port()) else {
+        return Err(bad("must be host:port, with a port"));
+    };
+    if port == 0
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || !matches!(parsed.path(), "" | "/")
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(bad("must be host:port only, with a port from 1 to 65535"));
+    }
+    Ok(format!("{}:{port}", host.to_ascii_lowercase()))
 }
 
 fn invalid(key: &'static str, reason: String) -> ConfigError {
@@ -571,6 +599,29 @@ mod tests {
             assert_eq!(config.ok().and_then(|c| c.room_relay).as_deref(), origin, "{value}");
         }
         assert!(Config::from_vars(vars(&[])).is_ok_and(|c| c.room_relay.is_none()));
+    }
+
+    #[test]
+    fn the_room_proxy_is_a_host_and_a_port_and_nothing_more() {
+        for (value, address) in [
+            ("127.0.0.1:9050", Some("127.0.0.1:9050")),
+            (" tor:9050 ", Some("tor:9050")),
+            ("Tor.Internal:9150", Some("tor.internal:9150")),
+            ("[::1]:9050", Some("[::1]:9050")),
+            ("127.0.0.1", None),
+            ("127.0.0.1:0", None),
+            ("127.0.0.1:99999", None),
+            ("socks5h://127.0.0.1:9050", None),
+            ("user:pw@127.0.0.1:9050", None),
+            ("127.0.0.1:9050/path", None),
+            ("127.0.0.1:9050?x=1", None),
+            ("tor host:9050", None),
+            (":9050", None),
+        ] {
+            let config = Config::from_vars(vars(&[("LULL_ROOM_PROXY", value)]));
+            assert_eq!(config.ok().and_then(|c| c.room_proxy).as_deref(), address, "{value}");
+        }
+        assert!(Config::from_vars(vars(&[])).is_ok_and(|c| c.room_proxy.is_none()));
     }
 
     #[test]

@@ -5,8 +5,14 @@
 //! of a poll, the JSON body, and the room token. Never the player's Origin, Referer, cookies, authorization or
 //! device token, and never the hub's own address, because nothing of the incoming request is copied but those.
 //! The destination is the configured origin alone, so a player (or an invitation) can't aim the hub elsewhere.
+//!
+//! With a Tor proxy configured (`LULL_ROOM_PROXY`) every call goes through it, the endpoint's name resolved by the
+//! proxy (`socks5h`), so the endpoint sees the proxy's exit and the hub's resolver never learns the endpoint. There
+//! is no direct fallback: a proxy that is down fails the call. A player that started its room on the proxy says so
+//! with `x-room-route: tor`, and a hub that has since lost the setting refuses instead of sending directly.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use axum::Router;
@@ -21,22 +27,58 @@ use serde_json::json;
 const TIMEOUT: Duration = Duration::from_secs(35);
 const MAX_BODY: usize = 256 * 1024;
 
+/// The request header a player sets when its room was opened on the Tor proxy.
+const ROUTE: &str = "x-room-route";
+
+/// How the last call through the proxy ended, for the status the listener reads.
+const LINK_UNKNOWN: u8 = 0;
+const LINK_OK: u8 = 1;
+const LINK_FAILED: u8 = 2;
+
 pub struct Bridge {
     /// The room endpoint's origin; `None` until the listener sets one.
     relay: Option<String>,
+    /// The Tor proxy (`host:port`) every call goes through; `None` sends directly.
+    proxy: Option<String>,
+    link: AtomicU8,
     client: reqwest::Client,
 }
 
 impl Bridge {
-    pub fn new(relay: Option<String>) -> Result<Bridge, reqwest::Error> {
+    pub fn new(relay: Option<String>, proxy: Option<String>) -> Result<Bridge, reqwest::Error> {
         // No redirects (the endpoint is where it is), no cookie jar, and a fixed generic agent.
-        let client = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .user_agent("lull-room")
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
-            .timeout(TIMEOUT)
-            .build()?;
-        Ok(Bridge { relay, client })
+            .timeout(TIMEOUT);
+        if let Some(address) = &proxy {
+            // `no_proxy` first: it drops the environment's proxies, and the proxy added after it has no bypass list,
+            // so `NO_PROXY` can never send a room call around Tor.
+            builder = builder
+                .no_proxy()
+                .proxy(reqwest::Proxy::all(format!("socks5h://{address}"))?);
+        }
+        Ok(Bridge {
+            relay,
+            proxy,
+            link: AtomicU8::new(LINK_UNKNOWN),
+            client: builder.build()?,
+        })
+    }
+
+    fn note_link(&self, state: u8) {
+        if self.proxy.is_some() {
+            self.link.store(state, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether the proxy accepts a connection now. This asks the proxy alone, never the internet, so nothing about the
+    /// hub's address leaves it.
+    async fn proxy_reachable(&self, address: &str) -> bool {
+        tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect(address))
+            .await
+            .is_ok_and(|r| r.is_ok())
     }
 }
 
@@ -51,8 +93,22 @@ pub fn router(bridge: Arc<Bridge>) -> Router {
 }
 
 /// The endpoint's origin, or `null`: the player shows it (and the origin an invitation names) to the listener.
+/// `proxy` is `null` for a hub that sends directly, else the proxy's address, whether it accepts connections now and how
+/// the last room call through it ended (`ok`, `failed` or `unknown` before any).
 async fn endpoint(State(bridge): State<Arc<Bridge>>) -> axum::Json<serde_json::Value> {
-    axum::Json(json!({ "relay": bridge.relay }))
+    let proxy = match &bridge.proxy {
+        None => serde_json::Value::Null,
+        Some(address) => json!({
+            "address": address,
+            "reachable": bridge.proxy_reachable(address).await,
+            "link": match bridge.link.load(Ordering::Relaxed) {
+                LINK_OK => "ok",
+                LINK_FAILED => "failed",
+                _ => "unknown",
+            },
+        }),
+    };
+    axum::Json(json!({ "relay": bridge.relay, "proxy": proxy }))
 }
 
 fn refuse(status: StatusCode, error: &str) -> Response {
@@ -93,6 +149,13 @@ async fn forward(
     if !matches!(method, Method::GET | Method::PUT | Method::POST | Method::DELETE) || !path_ok(&path) {
         return refuse(StatusCode::BAD_REQUEST, "path");
     }
+    match headers.get(ROUTE).map(|v| v.as_bytes()) {
+        None => {}
+        // The room began on Tor and this hub no longer has the proxy: nothing may go out directly.
+        Some(b"tor") if bridge.proxy.is_none() => return refuse(StatusCode::CONFLICT, "route_changed"),
+        Some(b"tor") => {}
+        Some(_) => return refuse(StatusCode::BAD_REQUEST, "route"),
+    }
     let mut url = format!("{relay}/{path}");
     if let Some(q) = query.filter(|q| !q.is_empty()) {
         if !query_ok(&q) {
@@ -111,11 +174,13 @@ async fn forward(
     let answer = match request.send().await {
         Ok(a) => a,
         Err(e) => {
+            bridge.note_link(LINK_FAILED);
             // The reason (a timeout, a refused connection) is the listener's own to read in their log.
             tracing::debug!("room endpoint unreachable: {e}");
             return refuse(StatusCode::BAD_GATEWAY, "unreachable");
         }
     };
+    bridge.note_link(LINK_OK);
     let status = StatusCode::from_u16(answer.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let time = answer.headers().get("x-room-time").cloned();
     let Some(bytes) = read_capped(answer).await else {

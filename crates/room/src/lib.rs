@@ -30,7 +30,7 @@ pub async fn serve_relay() -> std::result::Result<(), Box<dyn std::error::Error 
 
 /// The hub's bridge, for a hub with the `listen-along` switch on.
 pub fn router(ctx: &Ctx) -> Result<Router> {
-    let bridge =
-        bridge::Bridge::new(ctx.config.room_relay.clone()).map_err(|e| Error::internal(format!("room bridge: {e}")))?;
+    let bridge = bridge::Bridge::new(ctx.config.room_relay.clone(), ctx.config.room_proxy.clone())
+        .map_err(|e| Error::internal(format!("room bridge: {e}")))?;
     Ok(bridge::router(Arc::new(bridge)))
 }
