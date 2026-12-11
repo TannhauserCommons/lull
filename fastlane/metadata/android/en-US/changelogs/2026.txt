@@ -1,0 +1,3 @@
+* Answer a theme's pictures from the browser cache in the service worker
+* Show no preview before its hash is listed and keep a theme's rev across a bare theme.json read
+* Keep Appearance previews for good at their content hash and keep the last made picture
