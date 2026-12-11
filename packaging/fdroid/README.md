@@ -1,6 +1,6 @@
 # F-Droid and IzzyOnDroid
 
-How lull's Android app gets into F-Droid's main repository and IzzyOnDroid. Why it's built this way: [ADR-0061](../../docs/adr/0061-fdroid-reproducible-builds.md). The build itself: [android.md](../../docs/context/android.md#build-it).
+How lull's Android app gets into F-Droid's main repository and IzzyOnDroid. The build itself: [android.md](../../docs/context/android.md#build-it).
 
 | File | What |
 |---|---|

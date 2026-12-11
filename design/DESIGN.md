@@ -28,7 +28,7 @@ Contents: 1 Principles · 2 The five designs · 3 Architecture · 4 Tokens · 5 
 - **Layout is the design's own, within what lull must do.** Where each part sits, its shape and size, and what the
   player bar, a list or a card is follow the design's idea. Neither lull's usual layout nor a far-out one is the
   default: a design keeps the usual where that fits its idea and leaves it where its idea asks. The gates check
-  function, never form ([ADR-0083](../docs/adr/0083-gates-check-what-works-not-the-shape.md)): every control can be
+  function, never form: every control can be
   clicked and every text read, at every width. Where a check can't tell a deliberate shape from a bug, the design
   frees it with `--gate-free` and a reason ([docs/themes.md](../docs/themes.md), section 5).
 - **Accessible in every design and theme:** text 4.5:1, large text and UI parts 3:1, visible focus, full keyboard use.
@@ -230,7 +230,7 @@ Live values: every slot, a built-in design's as a listener's theme's, takes the 
 bindings that stay current (`<b data-bind="clock.time"></b>`), as fields drawn with the slot (`{{clock.time}}`), as
 custom properties on the live hosts (`--clock-minute`) and, for a state, on `:root` (`data-clock-daypart`). A design
 pays only for the values it names: `designs/live.js` loads only then. The model, its forms and its costs are
-docs/themes.md section 14 ([ADR-0101](../docs/adr/0101-one-live-model-for-themes.md)).
+docs/themes.md section 14.
 
 Markup in every region, parts in every slot (the same ADR): a theme may also write `slots/before.<name>.html` and
 `after.<name>.html` for each shell region and screen, drawn in a `.region-slot[data-slot]` box as the region's or the
@@ -631,7 +631,7 @@ and petal's `.pv-flip` mirrors the whole `.cover` (limit it to covers without ar
 The base layout at each width. A design keeps or reshapes it as its idea asks (section 1); what every design keeps at
 every width is in section 10 and the gates. Each width below that lull's script acts on (where the panel docks, the
 phone's way, the size classes, the Now column's room) is the default of a layout switch, a custom property a design or
-theme sets on `.app` to move it ([ADR-0101](../docs/adr/0101-one-live-model-for-themes.md); docs/themes.md, section 5,
+theme sets on `.app` to move it (docs/themes.md, section 5,
 Layout switches): lull's script reads the switch, never the window.
 
 | Width | Layout |
