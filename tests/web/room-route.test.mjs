@@ -53,7 +53,8 @@ test('a host whose hub lost the proxy mid-room stops locally, says so and sends 
   assert.equal(p.view().phase, 'live');
   hub.proxy = null;
   hub.lost = true;
-  await p.room.invite().catch(() => {});
+  const refused = await p.room.invite().then(() => null, (e) => e.message);
+  assert.match(refused, /Tor proxy setting is gone/);
   await settle();
   assert.equal(p.view().phase, 'idle');
   assert.match(p.view().error, /Tor proxy setting is gone/);

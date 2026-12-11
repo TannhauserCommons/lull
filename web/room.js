@@ -110,8 +110,11 @@
   }
   /* the hub no longer has the Tor proxy this room began on: stop here, sending nothing more, rather than go direct */
   function routeLost() {
-    if (S) C.end('This hub\'s Tor proxy setting is gone, so the room was stopped on this device instead of connecting directly.', true);
+    if (S) C.end(ROUTE_LOST, true);
   }
+  var ROUTE_LOST = 'This hub\'s Tor proxy setting is gone, so the room was stopped on this device instead of connecting directly.';
+  /* the error for a call the endpoint refused: a lost route is said as such, not as a generic refusal that would hide the warning */
+  function refusal(res, text) { return new Error(res.status === 409 && res.body && res.body.error === 'route_changed' ? ROUTE_LOST : text); }
   var aborted = function (err) { return err && err.name === 'AbortError'; };
   var later = function (ms) { return new Promise(function (ok) { setTimeout(ok, ms); }); };
   /* a few quick samples, then one every 10 s, so the position anchor and the guest's reading share a clock */
@@ -343,7 +346,7 @@
     return Promise.all([inviteId(secret), keyPair()]).then(function (a) {
       var id = a[0], pair = a[1];
       return call('PUT', 'v1/rooms/' + s.room + '/invites/' + id, { token: s.token, body: { ttl: R.INVITE_TTL_S } }).then(function (res) {
-        if (res.status !== 200) throw new Error(res.status === 429 ? 'Too many invitations are open. Withdraw one first.' : 'The room endpoint refused an invitation.');
+        if (res.status !== 200) throw refusal(res, res.status === 429 ? 'Too many invitations are open. Withdraw one first.' : 'The room endpoint refused an invitation.');
         s.invites[id] = { id: id, secret: secret, priv: pair.priv, pub: pair.pub, status: 'waiting', expires: Date.now() + R.INVITE_TTL_S * 1000,
           link: R.inviteLink({ room: s.room, secret: secret, hostKey: pair.pub, relay: s.relay }) };
         hostUi(s);
@@ -370,7 +373,7 @@
         });
       });
     }).then(function (res) {
-      if (res.status !== 200) throw new Error('The room endpoint refused the guest.');
+      if (res.status !== 200) throw refusal(res, 'The room endpoint refused the guest.');
       m.admitted = true; inv.status = 'admitted';
       hostUi(s); touch();
     });
@@ -422,9 +425,9 @@
     var gone = offline ? Promise.resolve() : s.role === 'host' ? call('DELETE', 'v1/rooms/' + s.room, { token: s.token }) : call('DELETE', 'v1/rooms/' + s.room + '/members/' + s.member, { token: s.token });
     P.roomLeave();
     publishUi({ phase: s.role === 'host' || !reason ? 'idle' : 'ended', role: null, error: offline ? reason : null, reason: reason || null, invites: [], pending: [], guests: 0, connected: true, phrase: '' });
-    /* the route is let go once the last request is done, unless another room has been opened meanwhile */
-    function release() { if (!S) routeTor = false; }
-    return gone.then(release, release);
+    /* routeTor stays as it was: a call of this room still in flight must keep saying it was sent on Tor, so a hub without the
+       proxy refuses it. The next room's start or claim sets it again before its first call. */
+    return gone.then(null, function () {});
   };
   C.leave = C.end;
 
@@ -448,7 +451,7 @@
       return call('POST', 'v1/rooms/' + inv.room + '/invites/' + id + '/claim', { body: { pub: pair.pub } }).then(function (res) {
         if (res.status === 404) throw new Error('This invitation was already used, has expired or was withdrawn. Ask for a new one.');
         if (res.status === 503) throw new Error('That room is full.');
-        if (res.status !== 200) throw new Error(res.status === 502 || res.status === 0 ? 'The room endpoint isn\'t reachable.' : 'The room endpoint refused the invitation.');
+        if (res.status !== 200) throw refusal(res, res.status === 502 || res.status === 0 ? 'The room endpoint isn\'t reachable.' : 'The room endpoint refused the invitation.');
         S = { role: 'guest', room: inv.room, relay: inv.relay, member: res.body.member, token: res.body.token, secret: secret, hostKey: inv.hostKey,
           priv: pair.priv, pub: pair.pub, epoch: 0, rev: 0, snap: null, abort: new AbortController(), connected: true, fails: 0, lastCorrection: 0, key: null, live: false, resolved: {} };
         return phraseOf(inv.room, id, inv.hostKey, pair.pub);
