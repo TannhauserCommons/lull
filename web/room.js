@@ -103,9 +103,14 @@
       if (res.status === 204) { if (!o.wait) sample(parseFloat(res.headers.get('x-room-time')), t0, t1); return { status: 204, body: null }; }
       return res.json().then(null, function () { return {}; }).then(function (body) {
         if (!o.wait && body && typeof body.t === 'number') sample(body.t, t0, t1);
+        if (res.status === 409 && body && body.error === 'route_changed') routeLost();
         return { status: res.status, body: body };
       });
     });
+  }
+  /* the hub no longer has the Tor proxy this room began on: stop here, sending nothing more, rather than go direct */
+  function routeLost() {
+    if (S) C.end('This hub\'s Tor proxy setting is gone, so the room was stopped on this device instead of connecting directly.', true);
   }
   var aborted = function (err) { return err && err.name === 'AbortError'; };
   var later = function (ms) { return new Promise(function (ok) { setTimeout(ok, ms); }); };
@@ -190,7 +195,7 @@
         return call('PUT', 'v1/rooms/' + room, { token: token }).then(function (res) {
           if (res.status !== 200) throw new Error(res.status === 0 || res.status === 502 ? 'The room endpoint isn\'t reachable.' : 'The room endpoint refused a new room (' + (res.body && res.body.error || res.status) + ').');
           S = { role: 'host', room: room, token: token, relay: relay, epoch: 1, raw: raw, key: key, rev: 0, members: {}, invites: {}, adds: false,
-            sig: '', last: null, abort: new AbortController(), asked: {}, mv: 0, rn: 0, spoken: 0 };
+            sig: '', last: null, abort: new AbortController(), asked: {}, mv: 0, rn: 0, spoken: 0, connected: true, fails: 0 };
           P.roomEnter('host');
           hostLoops(S);
           keepClock(S);
@@ -275,17 +280,24 @@
   function count(s) { return Object.keys(s.members).filter(function (m) { return s.members[m].admitted; }).length; }
 
   /* ---- guests coming and going ---- */
+  /* the members poll is the host's heartbeat with the endpoint (and the Tor proxy before it): two misses in a row show */
+  function hostLink(s, ok) {
+    s.fails = ok ? 0 : (s.fails || 0) + 1;
+    var connected = ok || s.fails < 2;
+    if (connected !== s.connected) { s.connected = connected; publishUi({ connected: connected }); }
+  }
   function hostLoops(s) {
     function backoff(err, n) { return aborted(err) || S !== s ? null : later(Math.min(8000, 1000 * Math.pow(2, n))); }
     (function members(n) {
       if (S !== s) return;
       call('GET', 'v1/rooms/' + s.room + '/members', { token: s.token, q: 'after=' + s.mv + '&wait=20', wait: true, signal: s.abort.signal }).then(function (res) {
         if (S !== s) return;
-        if (res.status === 200) { s.mv = res.body.v; reconcile(s, res.body.members || []); return members(0); }
-        if (res.status === 204) return members(0);
+        if (res.status === 200) { hostLink(s, true); s.mv = res.body.v; reconcile(s, res.body.members || []); return members(0); }
+        if (res.status === 204) { hostLink(s, true); return members(0); }
         if (res.status === 404 || res.status === 410) return C.end('The room endpoint dropped the room.');
+        hostLink(s, false);
         return later(2000).then(function () { members(n + 1); });
-      }, function (err) { var w = backoff(err, n); if (w) w.then(function () { members(n + 1); }); });
+      }, function (err) { if (!aborted(err) && S === s) hostLink(s, false); var w = backoff(err, n); if (w) w.then(function () { members(n + 1); }); });
     })(0);
     (function asks(n) {
       if (S !== s) return;
@@ -328,7 +340,7 @@
   C.invite = function () {
     var s = S; if (!s || s.role !== 'host') return Promise.reject(new Error('Open a room first.'));
     var secret = b64(randomBytes(16));
-    return Promise.all([inviteId(secret), keyPair(), relayOrigin(true)]).then(function (a) {
+    return Promise.all([inviteId(secret), keyPair()]).then(function (a) {
       var id = a[0], pair = a[1];
       return call('PUT', 'v1/rooms/' + s.room + '/invites/' + id, { token: s.token, body: { ttl: R.INVITE_TTL_S } }).then(function (res) {
         if (res.status !== 200) throw new Error(res.status === 429 ? 'Too many invitations are open. Withdraw one first.' : 'The room endpoint refused an invitation.');
@@ -403,13 +415,16 @@
   }
 
   /* ---- ending ---- */
-  C.end = function (reason) {
+  /* offline: stop on this device alone, with nothing sent to the endpoint (the route it needs is gone) */
+  C.end = function (reason, offline) {
     var s = S; if (!s) return Promise.resolve();
     S = null; s.abort.abort();
-    var gone = s.role === 'host' ? call('DELETE', 'v1/rooms/' + s.room, { token: s.token }) : call('DELETE', 'v1/rooms/' + s.room + '/members/' + s.member, { token: s.token });
+    var gone = offline ? Promise.resolve() : s.role === 'host' ? call('DELETE', 'v1/rooms/' + s.room, { token: s.token }) : call('DELETE', 'v1/rooms/' + s.room + '/members/' + s.member, { token: s.token });
     P.roomLeave();
-    publishUi({ phase: s.role === 'host' || !reason ? 'idle' : 'ended', role: null, error: null, reason: reason || null, invites: [], pending: [], guests: 0, connected: true, phrase: '' });
-    return gone.then(null, function () {});
+    publishUi({ phase: s.role === 'host' || !reason ? 'idle' : 'ended', role: null, error: offline ? reason : null, reason: reason || null, invites: [], pending: [], guests: 0, connected: true, phrase: '' });
+    /* the route is let go once the last request is done, unless another room has been opened meanwhile */
+    function release() { if (!S) routeTor = false; }
+    return gone.then(release, release);
   };
   C.leave = C.end;
 
@@ -428,7 +443,7 @@
     if (why) return Promise.reject(new Error(why));
     publishUi({ phase: 'claiming', role: 'guest', error: null, phrase: '' });
     var secret = inv.secret;
-    return Promise.all([inviteId(secret), keyPair()]).then(function (a) {
+    return Promise.all([inviteId(secret), keyPair(), relayOrigin(true)]).then(function (a) {
       var id = a[0], pair = a[1];
       return call('POST', 'v1/rooms/' + inv.room + '/invites/' + id + '/claim', { body: { pub: pair.pub } }).then(function (res) {
         if (res.status === 404) throw new Error('This invitation was already used, has expired or was withdrawn. Ask for a new one.');

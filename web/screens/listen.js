@@ -7,6 +7,7 @@
   'use strict';
   var html = App.html, raw = App.raw, esc = App.esc, ui = App.ui, M = App.data, P = App.player, icon = App.icon, C = App.room;
 
+  var lastSeen = '';
   var S = { endpoint: undefined, proxy: null, invite: null, error: '', preview: null, busy: false, copied: '', inviteText: '' };
 
   function room() { return App.store.get('room') || { phase: 'idle' }; }
@@ -14,7 +15,7 @@
   /* run one step of a room: its failure shows as the page's sentence rather than a thrown error */
   function step(task) {
     S.busy = true; S.error = ''; App.refresh();
-    return Promise.resolve().then(task).then(null, function (e) { S.error = e && e.message || 'That didn\'t work.'; }).then(function () { S.busy = false; App.refresh(); });
+    return Promise.resolve().then(task).then(null, function (e) { S.error = e && e.message || 'That didn\'t work.'; }).then(function () { S.busy = false; loadEndpoint(); });
   }
   function loadEndpoint() { return M.api('/api/room/endpoint').then(function (r) { S.endpoint = r.relay || null; S.proxy = r.proxy || null; }, function () { S.endpoint = null; }).then(App.refresh); }
 
@@ -30,7 +31,7 @@
     if (S.endpoint === undefined) return '';
     if (!p) return sentence('Direct: the room endpoint can see this hub\'s IP address and region. Add a Tor proxy under Room endpoint to hide them.', 'warn');
     if (!p.reachable) return sentence('This hub can\'t reach its Tor proxy at ' + p.address + ', so rooms will not connect. They never fall back to a direct connection.', 'warn');
-    return sentence('Room traffic goes through the Tor proxy at ' + p.address + (p.link === 'failed' ? '. The last room call through it failed.' : p.link === 'ok' ? '. The last room call through it worked.' : '.') + ' The endpoint sees a Tor exit, not this hub.');
+    return sentence('Room traffic goes through the Tor proxy at ' + p.address + (p.link === 'failed' ? '. The last room call through it failed.' : p.link === 'ok' ? '. The last room call through it worked.' : '.') + ' The endpoint sees a Tor exit, not this hub.', p.link === 'failed' ? 'warn' : '');
   }
   function endpointForm() {
     return html`<form class="lis-form" data-act-submit="listen-endpoint">
@@ -93,7 +94,9 @@
     var invites = r.invites || [], pending = r.pending || [];
     return html`
       <section class="card lis-card" aria-labelledby="lis-live">${ui.labelRule('your room', { id: 'lis-live', end: (r.guests || 0) + (r.guests === 1 ? ' friend listening' : ' friends listening') })}
+        ${r.connected === false ? sentence('Lost touch with the room endpoint. Friends are paused until it is back.', 'warn') : ''}
         <p>Your queue and position are shared as they change. You keep every control.</p>
+        ${routeNote()}
         ${toggle('lis-adds', 'Let guests add songs', 'Friends you let in can add songs from public catalogues to the end of your queue. They can never skip, reorder or remove anything. Songs already added stay if you turn this off.', !!r.adds, 'listen-adds')}
         <div class="lis-actions"><button class="btn btn--danger" data-act="listen-end">End the room</button></div>
       </section>
@@ -141,7 +144,14 @@
     return reason === 'removed' ? 'The host removed you from the room.' : reason === 'private' ? 'You left the room because Private listening is on.' : 'The room ended. Your queue is back, paused.';
   }
   function mount(ctx) {
-    var off = App.on('store', function (keys) { if (String(keys).indexOf('room') >= 0 || String(keys).indexOf('privateListening') >= 0) App.refresh(); });
+    var off = App.on('store', function (keys) {
+      if (String(keys).indexOf('room') >= 0) {
+        /* a room starting, ending or losing its endpoint changes what the proxy's status says */
+        var r = room(), seen = r.phase + ':' + r.connected;
+        if (seen !== lastSeen) { lastSeen = seen; loadEndpoint(); }
+      }
+      if (String(keys).indexOf('room') >= 0 || String(keys).indexOf('privateListening') >= 0) App.refresh();
+    });
     ctx.onCleanup(off);
     /* the preview is of the queue as it is: a song played or added, or a room that ended, while this page is open changes it.
        Registered before the refresh return below: every refresh runs the cleanups and mounts again */
@@ -199,8 +209,11 @@
     C.read(S.inviteText).then(function (inv) { S.invite = inv; App.refresh(); });
   };
   forms['listen-endpoint'] = function (f) {
-    var v = String(f.get('endpoint') || '').trim(), p = String(f.get('proxy') || '').trim();
-    step(function () { return save({ LULL_ROOM_RELAY: v || null, LULL_ROOM_PROXY: p || null }); });
+    var v = String(f.get('endpoint') || '').trim(), p = String(f.get('proxy') || '').trim(), changes = {};
+    /* only what changed: a setting the hub's environment fixes is refused if sent again, and every save restarts the hub's services */
+    if (v !== (S.endpoint || '')) changes.LULL_ROOM_RELAY = v || null;
+    if (p !== (S.proxy ? S.proxy.address : '')) changes.LULL_ROOM_PROXY = p || null;
+    step(function () { return Object.keys(changes).length ? save(changes) : undefined; });
   };
   /* the hub swaps its bridge while it restarts: what it names is read again until it is what was just saved */
   function settled(changes, tries) {
