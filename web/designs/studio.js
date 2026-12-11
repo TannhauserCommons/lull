@@ -79,8 +79,9 @@
           <button class="seg__btn" role="tab" id="studio-t-css" aria-controls="studio-p-css" aria-selected="false" tabindex="-1" data-studio-tab="css">CSS</button></div>
         <div class="studio__panel" id="studio-p-tokens" role="tabpanel" aria-labelledby="studio-t-tokens"><div class="studio__tokens" data-studio-tokens>${ui.skeleton('text', 4)}</div></div>
         <div class="studio__panel" id="studio-p-css" role="tabpanel" aria-labelledby="studio-t-css" hidden>
+          <label class="field__help"><input type="checkbox" data-studio-indent> Use Tab to indent CSS</label>
+          <p class="field__help" id="studio-css-help">Tab moves focus unless indentation is on. Ctrl+M toggles indentation without closing the editor; Shift+Tab unindents and Ctrl+S saves. Plain selectors win over the starting design. Hooks and examples: docs/themes.md.</p>
           <div class="studio__editor"><pre class="studio__lines" aria-hidden="true" data-studio-lines>1</pre><textarea class="studio__css" data-studio="css" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off" aria-label="theme.css" aria-describedby="studio-css-help"></textarea></div>
-          <p class="field__help" id="studio-css-help">Any CSS, loaded after the design you start from, so plain selectors win. Tab indents, Ctrl+S saves. Hooks and examples: docs/themes.md.</p>
         </div>
         <section class="studio__check" aria-labelledby="studio-check-h"><h3 class="studio__h" id="studio-check-h">Contrast</h3><ul class="studio__warnings" role="list" data-studio-warnings><li>${'Checking...'}</li></ul></section>
         <section class="studio__check" aria-labelledby="studio-loops-h"><h3 class="studio__h" id="studio-loops-h">Loops</h3><div data-studio-loops aria-live="polite"><ul class="studio__warnings" role="list"><li>${'Checking...'}</li></ul></div></section>
@@ -297,13 +298,16 @@
     $('#studio-p-tokens', S.el).hidden = tab !== 'tokens';
     $('#studio-p-css', S.el).hidden = tab !== 'css';
   }
-  /* the editor: Tab / Shift+Tab indent, Enter keeps the indent, Ctrl+S saves; elsewhere arrows move along a segment */
   function onKey(e) {
     var t = e.target;
     if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); save(); return; }
     if (t.getAttribute('data-studio') !== 'css') return;
+    var mode = $('[data-studio-indent]', S.el);
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'm') {
+      e.preventDefault(); mode.checked = !mode.checked; return;
+    }
     var v = t.value, a = t.selectionStart, z = t.selectionEnd;
-    if (e.key === 'Tab') {
+    if (e.key === 'Tab' && mode.checked) {
       e.preventDefault();
       var start = v.lastIndexOf('\n', a - 1) + 1, block = v.slice(start, z);
       var next = e.shiftKey ? block.replace(/^ {1,2}/gm, '') : (a === z ? null : block.replace(/^/gm, '  '));
