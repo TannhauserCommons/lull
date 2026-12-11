@@ -542,7 +542,7 @@
   var SLSK_REST_MS = 1500, SONGS_MAX = 20, PENDING_MAX_MS = 20000, TYPE_PAUSE_MS = 350;
   var CATALOG = { deezer: 'Deezer', itunes: 'iTunes', musicbrainz: 'MusicBrainz', 'musicbrainz-albums': 'MusicBrainz', 'youtube-music': 'YouTube Music', 'youtube-uploads': 'YouTube', library: 'your library' };
   var S = { q: null, seq: 0, showAll: false, showAllOnly: false, tab: 'all', loading: false, error: null, cat: null,
-    slsk: false, slskStarted: false, slskTimer: null, slskMissing: false, searchId: null, files: 0, peers: 0, done: true, slskError: null,
+    slsk: false, slskStarted: false, slskTimer: null, slskMissing: false, searchId: null, files: 0, peers: 0, done: true, slskError: null, submittedError: null,
     peerSongs: {}, peerOrder: [], albums: {}, albumOrder: [], onlySoulseek: [] };
 
   function slskDown() { var s = App.store.get('services'); return !!(s && s.soulseek && s.soulseek.state === 'down'); }
@@ -553,7 +553,7 @@
     /* while the next answer comes, the last one stays on screen, dimmed, instead of a skeleton per keystroke */
     var stale = q ? (S.cat && !S.loading ? S.cat : S.stale) : null;
     Object.assign(S, { stale: stale, q: q, showAll: false, showAllOnly: false, loading: !!q, error: null, cat: null, slsk: q.length >= 3, slskStarted: false, slskMissing: false,
-      searchId: null, files: 0, peers: 0, done: true, slskError: null, peerSongs: {}, peerOrder: [], albums: {}, albumOrder: [], onlySoulseek: [] });
+      searchId: null, files: 0, peers: 0, done: true, slskError: null, submittedError: null, peerSongs: {}, peerOrder: [], albums: {}, albumOrder: [], onlySoulseek: [] });
     if (!q) return;
     M.api('/api/search?q=' + encodeURIComponent(q)).then(function (res) {
       if (mine !== S.seq) return;
@@ -584,7 +584,11 @@
        the answer merges like search.more */
     M.api('/api/search?q=' + encodeURIComponent(S.q) + '&submitted=1').then(function (res) {
       if (mine === S.seq && S.cat) { mergeCatalog(res); setPending(res.pending, mine); paint('results', resultsBody()); }
-    }, function (err) { console.warn('Submitted catalog search failed:', err.message); });
+    }, function (err) {
+      if (mine !== S.seq) return;
+      S.submittedError = err.message;
+      paint('results', resultsBody());
+    });
     M.api('/api/soulseek/search?q=' + encodeURIComponent(S.q)).then(function (res) {
       if (mine !== S.seq) return;
       S.searchId = res.searchId;
@@ -762,8 +766,15 @@
     var tracks = C.tracks.map(M.track).filter(Boolean), artists = C.artists.map(M.artist).filter(Boolean), albums = C.albums.map(M.album).filter(Boolean);
     var lists = C.playlists.filter(function (p) { return !top || top.kind !== 'playlist' || top.item.id !== p.id; });
     if (!top && !tracks.length && !artists.length && !albums.length && !lists.length) {
+      var incomplete = Object.keys(C.errors).length > 0 || S.submittedError;
+      var peerText = !S.slsk ? 'Type at least three characters to ask Soulseek peers too.'
+        : slskDown() || S.slskMissing || S.slskError ? 'Soulseek search is incomplete: see below.'
+        : !S.slskStarted ? 'Soulseek has not been asked yet: see below.'
+        : !S.done ? 'Soulseek is still searching: see below.'
+        : S.peerOrder.length || S.albumOrder.length ? 'See the Soulseek results below.' : 'Soulseek has finished searching too.';
       return html`<section class="card disc-card">${pendingLine()}${C.pending.length ? ui.skeleton('row', 3)
-        : ui.emptyState({ art: 'moon', title: 'Nothing matches ' + S.q, text: S.slsk ? 'Soulseek peers may still share it: see below.' : 'Type at least three characters to ask Soulseek peers too.' })}</section>`;
+        : ui.emptyState({ art: 'moon', title: incomplete ? 'Catalog search incomplete' : 'Nothing in the catalogs matches ' + S.q, text: peerText,
+          action: incomplete ? { label: 'Try again', act: 'disc-search-again' } : null })}${catalogErrors()}</section>`;
     }
     var shown = S.showAll ? tracks : tracks.slice(0, SONGS_MAX);
     if (groupsOn() && App.songGroups) {
@@ -801,8 +812,8 @@
   /* a quiet line: which catalogs didn't answer (their own sentences as a tooltip) */
   function catalogErrors() {
     var e = S.cat.errors, keys = Object.keys(e), names = unique(keys.map(function (k) { return CATALOG[k] || k; }));
-    if (!names.length) return '';
-    return html`<p class="disc-note" title="${keys.map(function (k) { return (CATALOG[k] || k) + ': ' + e[k]; }).join('\n')}">${names.join(' and ')} didn't answer, so ${names.length > 1 ? 'their' : 'its'} results are missing.</p>`;
+    return html`${names.length ? html`<p class="disc-note" title="${keys.map(function (k) { return (CATALOG[k] || k) + ': ' + e[k]; }).join('\n')}">${names.join(' and ')} didn't answer, so ${names.length > 1 ? 'their' : 'its'} results are missing.</p>` : ''}
+      ${S.submittedError ? html`<p class="disc-note">The expanded catalog search failed: ${S.submittedError}</p>` : ''}`;
   }
   function songRow(t, i, list) {
     var row = S.peerSongs[t.id], saved = App.isSaved(t.id);
