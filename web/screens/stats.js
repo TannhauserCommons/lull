@@ -78,6 +78,7 @@
     var tracks = d.topTracks.filter(function (x) { return M.track(x[0]); });
     var maxA = topValue(artists), maxT = topValue(tracks), maxG = topValue(d.topTags);
     var listening = d.minutes / 60 < 100 ? (d.minutes / 60).toFixed(1) : num(Math.round(d.minutes / 60));
+    var clock = heatCells(d.clock);
 
     return html`<div class="sys-tiles">
         ${tile('clock', 'Listening', listening + ' h', days ? 'about ' + hours(Math.round(d.minutes / days)) + ' a day' : 'in total')}
@@ -103,11 +104,15 @@
           <p class="sys-card__lede">When you listen, by hour of the day. Darker squares mean more plays.</p>
           <div class="sys-heat" role="img" aria-label="${'Listening clock. Most listening between ' + peakRange(d.clock) + '.'}">
             <span></span>${[0, 6, 12, 18].map(function (h) { return html`<span class="sys-heat__hour" style="grid-column:${h + 2} / span 6">${hh(h)}</span>`; })}
-            <span class="sys-heat__day">All</span>${heatCells(d.clock).map(function (c) {
+            <span class="sys-heat__day">All</span>${clock.map(function (c) {
               return html`<i class="sys-heat__cell" style="--c:var(${HEAT[c.level]})" data-l="${c.level}" data-tip="${hh(c.h)}: ${shareText(c.share)} of your plays"></i>`;
             })}
           </div>
           <div class="sys-legend" aria-hidden="true"><span>less</span>${HEAT.map(function (v, i) { return html`<i class="sys-heat__cell" style="--c:var(${v})" data-l="${i}"></i>`; })}<span>more</span></div>
+          <details class="sys-hourly"><summary>Hourly breakdown</summary>
+            <table><caption>Listening by local hour ${per[2]}</caption><thead><tr><th scope="col">Hour</th><th scope="col">Share of plays</th></tr></thead>
+              <tbody>${clock.map(function (c) { return html`<tr><th scope="row">${hh(c.h)}</th><td>${shareText(c.share)}</td></tr>`; })}</tbody></table>
+          </details>
         </section>
         <section class="card sys-card" aria-labelledby="sys-h-tags">${ui.labelRule('top tags', { id: 'sys-h-tags' })}
           <ol class="sys-bars sys-bars--tags">${d.topTags.map(function (x) {
