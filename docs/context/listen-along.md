@@ -56,6 +56,16 @@ The host publishes one snapshot per committed change (player events, a 1 s check
 
 Anyone can run one: `lull room-relay` (the hub's own binary and container image, so `docker run … ghcr.io/tannhausercommons/lull room-relay`), or the standalone `lull-room-relay` (`cargo build -p lull-room --release --bin lull-room-relay`). It serves plain HTTP (`LULL_ROOM_RELAY_LISTEN`, default `127.0.0.1:8099`) and keeps everything in memory, bounded: 256 rooms, 12 members each, 24 invitations, state 256 KiB, small bodies 8 KiB, 64 pending guest requests. A room whose host is silent for 15 minutes ends; ended rooms are swept after 60 s. Put it behind an HTTPS reverse proxy (Caddy, nginx or a tunnel) that logs no request bodies; lull only accepts an `https://` origin (or loopback `http://`).
 
+### Hiding a hub's address (optional Tor proxy)
+
+The endpoint sees the address its callers connect from, so a direct hub shows its own address and region. A hub can instead send room traffic through a Tor SOCKS5 proxy: **Listen along → Room endpoint → Tor proxy**, or `LULL_ROOM_PROXY=host:port`. Blank means Direct, and the screen says the endpoint can see the hub's address before a room starts or is joined.
+
+- **Only room traffic.** The bridge's own client uses the proxy (`socks5h`: the proxy resolves the endpoint's name; the hub does not) with the usual HTTPS verification, no redirect and no environment proxy or `NO_PROXY`. Music, downloads, other services and the endpoint's protocol are untouched.
+- **Per hub, host or guest.** Each hub chooses alone; a room can mix Tor and Direct hubs. The endpoint still sees room membership and timing, and Tor adds latency.
+- **Never Direct by accident.** A proxy that is down fails the call (a guest holds as for any lost endpoint). A room opened on Tor sends `x-room-route: tor`; a hub restarted without the setting answers 409 instead of connecting directly.
+- **Status without a probe.** `GET /api/room/endpoint` reports whether the proxy accepts a connection and how the last room call ended. Nothing asks an outside service for the hub's address.
+- **Running Tor.** lull does not bundle it. Use Tor's `SocksPort` on a private listener the hub can reach: loopback for a hub on the same machine (`127.0.0.1:9050`), or a Tor container on the hub's private compose network (`tor:9050`, port not published). Never expose a SOCKS port to the internet.
+
 Then give every hub that uses it the same origin: `LULL_ROOM_RELAY=https://rooms.example.org` (Settings, or `/listen`'s endpoint field), and turn on the switch `listen-along` (`LULL_FLAGS`). Everyone in a room uses the same endpoint.
 
 ### Endpoint API

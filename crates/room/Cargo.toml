@@ -15,7 +15,8 @@ path = "src/bin/relay.rs"
 [dependencies]
 lull-core.workspace = true
 axum.workspace = true
-reqwest.workspace = true
+# `socks`: the bridge's Tor proxy (socks5h, so the proxy resolves the endpoint's name). Adds tokio-socks to the tree.
+reqwest = { workspace = true, features = ["socks"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

@@ -66,8 +66,8 @@ ADR-0002; how it works: [hub.md](hub.md). A device token travels as the HttpOnly
 
 | Route | Does |
 |---|---|
-| `GET /api/room/endpoint` | `{ relay }`: the room endpoint origin this hub is set to (`LULL_ROOM_RELAY`, an `https` origin or loopback `http`), or `null` |
-| `ANY /api/room/relay/v1/rooms/…` | the bridge: forwards a room call to that origin and nothing else. Only the `x-room-token` header, the body and the numeric `after` and `wait` queries pass; no cookie, `Origin`, `Referer` or hub credential. 503 with no endpoint set, 502 (no address in the answer) when it is unreachable, 404 for any other path. The answer's `t` (or `x-room-time`) is the endpoint's clock |
+| `GET /api/room/endpoint` | `{ relay, proxy }`: the room endpoint origin this hub is set to (`LULL_ROOM_RELAY`, an `https` origin or loopback `http`), or `null`; `proxy` is `null` for a direct hub, else `{ address, reachable, link }` for its Tor proxy (`LULL_ROOM_PROXY`): whether it accepts a connection now and how the last room call through it ended (`ok`, `failed`, `unknown`) |
+| `ANY /api/room/relay/v1/rooms/…` | the bridge: forwards a room call to that origin and nothing else. Only the `x-room-token` header, the body and the numeric `after` and `wait` queries pass; no cookie, `Origin`, `Referer` or hub credential. 409 `route_changed` when the player says its room began on Tor (`x-room-route: tor`) and this hub has no proxy, 503 with no endpoint set, 502 (no address in the answer) when it is unreachable, 404 for any other path. The answer's `t` (or `x-room-time`) is the endpoint's clock |
 
 ## Events
 
