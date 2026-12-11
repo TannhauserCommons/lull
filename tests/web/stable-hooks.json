@@ -327,6 +327,7 @@
     "sys-group",
     "sys-head",
     "sys-heat",
+    "sys-hourly",
     "sys-ios",
     "sys-lede",
     "sys-nav",

@@ -827,7 +827,7 @@ Every class lull's CSS styles and every `data-*` attribute lull's markup sets, e
   - structure: `.sys-settings`, `.sys-nav` (with `--nav-lift` beside a section: how far below where it sticks it still sits, the page's heading's height until the page scrolls past it; lull's list is `--view-h` less that tall, and less `--sys-nav-clear` (0 unless a design sets it to the depth of an overlay at the view's foot); a design lays the list out through `--sys-nav-display` (`flex`, `grid`), never `display`, which would keep the section list on a phone beside an open section), `.sys-page`, `.sys-section`, `.sys-card`, `.sys-group`, `.sys-row`, `.sys-grid`, `.sys-span`, `.sys-head`, `.sys-lede`;
   - controls: `.sys-period`, `.sys-pal`, `.sys-usage`, `.sys-ios`;
   - the design picker: `.sys-designs`, `.sys-design` (`data-value` is the design's id; on other elements `data-value` is wiring).
-- **Stats:** `.sys-stats`, `.sys-tiles`, `.sys-tile`, `.sys-bars`, `.sys-bar`, `.sys-heat` (`data-l`: the cell's level, 0 to 4), `.sys-empty-stats`.
+- **Stats:** `.sys-stats`, `.sys-tiles`, `.sys-tile`, `.sys-bars`, `.sys-bar`, `.sys-heat` (`data-l`: the cell's level, 0 to 4), `.sys-hourly` (the hourly breakdown disclosure), `.sys-empty-stats`.
 - **First run and pairing:** `.sys-welcome`, `.sys-gate` (the pairing gate), `.setup`, `.setup-step`, `.setup-code`, `.sys-step`, `.hub-pair` and `.hub-qr` (the pair dialog).
 - **Connect:** `.cx-pop` (the device picker), `.cx-dev`, `.cx-remote`.
 - **Equaliser:** `.eqp` (the panel: `.eqp--full` in Settings > Playback, `.is-off` while it is off), `.eq-pop` (the player's popover), `.eq-sheet` (the same on phones). Its sliders are `.range.range--centred` (filled from 0 dB).
