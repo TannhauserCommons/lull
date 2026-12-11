@@ -308,6 +308,7 @@
 .app[data-screen="stats"] .sys-grid { --v1-sys-grid: 1; }
 .app[data-screen="stats"] .sys-head { --v1-sys-head: 1; }
 .app[data-screen="stats"] .sys-heat { --v1-sys-heat: 1; }
+.app[data-screen="stats"] .sys-hourly { --v1-sys-hourly: 1; }
 .app[data-screen="stats"] .sys-lede { --v1-sys-lede: 1; }
 .app[data-screen="stats"] .sys-period { --v1-sys-period: 1; }
 .app[data-screen="stats"] .sys-span { --v1-sys-span: 1; }

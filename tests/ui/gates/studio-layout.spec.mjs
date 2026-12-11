@@ -31,8 +31,12 @@ for (const size of [{ name: 'phone', width: 390, height: 844 }, { name: 'windows
         const stage = page.locator('.studio__stage');
         await expect(side.locator('[data-studio="name"]')).toBeVisible();
         await expect(stage.locator('iframe')).toHaveCount(2);
+        await expect(page.locator('.studio')).toHaveCSS('display', 'grid');
         if (process.env.STUDIO_EVIDENCE) await page.screenshot({ path: join(process.env.STUDIO_EVIDENCE, `${size.name}-${theme}.png`) });
-        const a = await side.boundingBox(), b = await stage.boundingBox();
+        const { a, b } = await page.evaluate(() => {
+          const box = (selector) => { const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect(); return { x, y, width, height }; };
+          return { a: box('.studio__side'), b: box('.studio__stage') };
+        });
         expect(a && b, 'both regions have a box').toBeTruthy();
         if (size.name === 'wide') expect(a.x + a.width).toBeLessThanOrEqual(b.x);
         else expect(a.y + a.height).toBeLessThanOrEqual(b.y);
