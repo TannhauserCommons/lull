@@ -89,6 +89,7 @@ export default defineConfig({
     { name: 'sheet-tip', testMatch: 'sheet-tip.spec.mjs', fullyParallel: true },
     // loading, empty and failed screens: each state keeps its panel's name, says things once, and keeps its way out in reach
     { name: 'states', testMatch: 'states.spec.mjs', fullyParallel: true },
+    { name: 'stats-clock', testMatch: 'stats-clock.spec.mjs', use: { viewport: { width: 1440, height: 900 } } },
     // Settings, the Library's tabs and the phone's tab bar show where you are
     { name: 'where-you-are', testMatch: 'where-you-are.spec.mjs', fullyParallel: true },
     // Esc on search goes back to the page before it, where it was
