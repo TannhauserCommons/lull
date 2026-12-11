@@ -68,6 +68,33 @@ test.describe('stats', () => {
 test.describe('search finds nothing', () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
+  // Approved search audit: completed zero searches and partial failures must not suggest sources are still searching.
+  test('completed zero search reports both sources and keeps retry', async ({ page }) => {
+    await openScreen(page, '/search?q=xqzzp9');
+    await expect(view(page)).toContainText('Soulseek found nothing');
+    await expect(view(page)).toContainText('Nothing in the catalogs matches xqzzp9');
+    await expect(view(page)).toContainText('Soulseek has finished searching too');
+    await expect(view(page)).not.toContainText('peers may still share it');
+    await expect(view(page).getByRole('button', { name: 'Search again' })).toBeVisible();
+  });
+
+  test('partial catalog failure remains visible with zero matches and with results', async ({ page }) => {
+    await page.route('**/api/search?*', async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      body.errors = { musicbrainz: 'unavailable' };
+      await route.fulfill({ response, json: body });
+    });
+    await openScreen(page, '/search?q=xqzzp9');
+    await expect(view(page)).toContainText('Soulseek found nothing');
+    await expect(view(page)).toContainText('Catalog search incomplete');
+    await expect(view(page)).toContainText("MusicBrainz didn't answer");
+    await expect(view(page).getByRole('button', { name: 'Try again' })).toBeVisible();
+    await openScreen(page, '/search?q=velvet');
+    await expect(view(page)).toContainText("MusicBrainz didn't answer");
+    await expect(view(page).locator('.disc-top, .disc-songs').first()).toBeVisible();
+  });
+
   test('lull draws the centred card, and Soulseek\'s nothing is said once', async ({ page }) => {
     await openScreen(page, '/search?q=zzzqq', { design: 'lull' });
     const card = page.locator('.disc-card > .empty').first();
