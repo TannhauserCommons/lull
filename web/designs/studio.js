@@ -59,6 +59,17 @@
     }
   }
 
+  function confirmDismiss() {
+    if (!S.dirty || S.discarding) return true;
+    var studio = S, focus = studio.lastFocus;
+    App.confirm({ title: 'Discard changes?', text: 'Your Theme Studio changes have not been saved.',
+      cancel: 'Keep editing', confirm: 'Discard changes', danger: true,
+      onClose: function () { if (S === studio && focus && focus.isConnected) focus.focus(); } }, function () {
+      if (S === studio) { studio.discarding = true; studio.close(); }
+    });
+    return false;
+  }
+
   function studioBody() {
     var d = S.draft;
     return html`<div class="studio">

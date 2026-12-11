@@ -1798,8 +1798,8 @@
   function escapeTop() { var l = layers[layers.length - 1]; if (!l) return false; if (l.dismissible) l.close(); return true; }
   /* confirm dialog: App.confirm({ title, text, confirm: 'Delete', danger: true }).then-style callback */
   App.confirm = function (o, onYes) {
-    var d = App.openDialog({ title: o.title, body: html`<p class="prose">${o.text}</p>`,
-      foot: html`<button class="btn" data-close>Cancel</button><button class="btn ${o.danger ? 'btn--danger' : 'btn--primary'}" data-yes>${o.confirm || 'OK'}</button>` });
+    var d = App.openDialog({ title: o.title, body: html`<p class="prose">${o.text}</p>`, onClose: o.onClose,
+      foot: html`<button class="btn" data-close>${o.cancel || 'Cancel'}</button><button class="btn ${o.danger ? 'btn--danger' : 'btn--primary'}" data-yes>${o.confirm || 'OK'}</button>` });
     $('[data-yes]', d.el).addEventListener('click', function () { d.close(); if (onYes) onYes(); });
     return d;
   };
