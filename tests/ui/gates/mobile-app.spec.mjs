@@ -107,7 +107,7 @@ async function playing(page) {
     window.__ms = { actions: {}, positions: [] };
     if (!navigator.mediaSession) return;
     const ms = navigator.mediaSession, set = ms.setActionHandler.bind(ms);
-    ms.setActionHandler = (a, fn) => { window.__ms.actions[a] = !!fn; try { set(a, fn); } catch { /* not in this browser */ } };
+    ms.setActionHandler = (a, fn) => { set(a, fn); window.__ms.actions[a] = fn; };
     if (ms.setPositionState) { const sp = ms.setPositionState.bind(ms); ms.setPositionState = (s) => { window.__ms.positions.push(s); sp(s); }; }
   });
   await open(page, `/album/${ids.album}`);
@@ -129,13 +129,34 @@ test('the lock screen shows the song, its cover and where it is', async ({ page 
   expect(m.positions, 'the lock screen\'s scrubber has the song\'s position').toBeGreaterThan(0);
 });
 
-// a listener's report (2026-11): the lock screen offered 10-second skips, and no next or previous song
-test('the lock screen skips songs, not 10 seconds', async ({ page }) => {
+// The lock-screen report: the browser must play the next and previous song, not just advertise the buttons.
+test('the lock screen skips songs, not 10 seconds', async ({ page }, testInfo) => {
   await playing(page);
   const set = await page.evaluate(() => Object.keys(window.__ms.actions).filter((a) => window.__ms.actions[a]).sort());
   expect(set).toEqual(expect.arrayContaining(['nexttrack', 'pause', 'play', 'previoustrack', 'seekto']));
   expect(set, 'iOS puts these where next and previous go').not.toContain('seekbackward');
   expect(set).not.toContain('seekforward');
+
+  const rows = page.locator('#view .trow[data-track-id]');
+  const first = await rows.nth(0).getAttribute('data-track-id');
+  const second = await rows.nth(1).getAttribute('data-track-id');
+  const playingTrack = (id) => page.waitForFunction((id) => {
+    const t = App.player.current(), media = navigator.mediaSession;
+    if (t?.id === id && App.player.heard() && media.metadata?.title === t.title && media.playbackState === 'playing') {
+      return { id, title: t.title, state: media.playbackState };
+    }
+  }, id, { timeout: 5000 }).then((handle) => handle.jsonValue());
+  const before = await playingTrack(first);
+  await page.evaluate(() => window.__ms.actions.nexttrack({ action: 'nexttrack' }));
+  const next = await playingTrack(second);
+  await page.evaluate(() => {
+    const actions = window.__ms.actions;
+    // Near the start, Previous goes to the preceding track instead of restarting this one.
+    actions.seekto({ action: 'seekto', seekTime: 0 });
+    actions.previoustrack({ action: 'previoustrack' });
+  });
+  const previous = await playingTrack(first);
+  await testInfo.attach('media-session-transport', { body: JSON.stringify({ before, next, previous }, null, 2), contentType: 'application/json' });
 });
 
 // a listener's report (2026-11): with the screen locked, the lock screen counted on and nothing sounded. iOS stops a

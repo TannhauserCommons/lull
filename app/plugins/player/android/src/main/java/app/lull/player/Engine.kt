@@ -446,11 +446,33 @@ object Engine {
             Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
         )
 
-        override fun getAvailableCommands(): Player.Commands =
-            super.getAvailableCommands().buildUpon().addAll(*extra).build()
+        private val listeners = mutableMapOf<Player.Listener, Player.Listener>()
+
+        private fun Player.Commands.withQueueCommands(): Player.Commands = buildUpon().addAll(*extra).build()
+
+        override fun getAvailableCommands(): Player.Commands = super.getAvailableCommands().withQueueCommands()
 
         override fun isCommandAvailable(command: Int): Boolean =
             command in extra || super.isCommandAvailable(command)
+
+        @Synchronized
+        override fun addListener(listener: Player.Listener) {
+            val forwarding = listeners.getOrPut(listener) {
+                object : Player.Listener by listener {
+                    override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
+                        // Media3 controllers replace their command set with this update. The deck's playlist
+                        // is only a preload; it cannot decide which commands the web queue supports.
+                        listener.onAvailableCommandsChanged(availableCommands.withQueueCommands())
+                    }
+                }
+            }
+            super.addListener(forwarding)
+        }
+
+        @Synchronized
+        override fun removeListener(listener: Player.Listener) {
+            listeners.remove(listener)?.let { super.removeListener(it) }
+        }
 
         override fun hasNextMediaItem() = true
         override fun hasPreviousMediaItem() = true
