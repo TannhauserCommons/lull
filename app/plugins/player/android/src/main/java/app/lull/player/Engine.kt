@@ -147,8 +147,8 @@ object Engine {
         activeDeck().pause()
     }
 
+    /** A fade under way ends with it ([DeckListener.onPositionDiscontinuity]). */
     fun seek(seconds: Double) {
-        abandonFade()
         activeDeck().seekTo((seconds * 1000).toLong())
     }
 
@@ -390,6 +390,15 @@ object Engine {
             val item = current ?: return
             if (fade != null) return finishFade()
             emit("ended", JSObject().put("key", item.key).put("next", JSONObject.NULL))
+        }
+
+        /**
+         * Any seek of the playing song ends a fade under way: the web UI's, and the lock screen's or a headset's, which
+         * Media3 sends to this deck directly. Left running, the next song would go on fading in over the song from where
+         * the seek put it.
+         */
+        override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+            if (isActive && reason == Player.DISCONTINUITY_REASON_SEEK) abandonFade()
         }
 
         /** Gapless: the playlist moved into the next item, unless the current response was cut short. */
