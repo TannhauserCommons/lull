@@ -118,6 +118,8 @@ export default defineConfig({
     { name: 'queue-duplicates', testMatch: 'queue-duplicates.spec.mjs', fullyParallel: true, use: { viewport: { width: 1440, height: 900 } } },
     // Undo of Remove and Clear works on the entries they touched, and does nothing once the queue they belonged to is gone
     { name: 'queue-undo', testMatch: 'queue-undo.spec.mjs', fullyParallel: true, use: { viewport: { width: 1440, height: 900 } } },
+    // Back replays a song or goes to the one before with one song sounding, without gapless, with it and with a crossfade
+    { name: 'back-one-song', testMatch: 'back-one-song.spec.mjs', fullyParallel: true, use: { viewport: { width: 1440, height: 900 } } },
     // two quick Next presses while a radio queue tops up are one press
     { name: 'queue-radio-double-next', testMatch: 'queue-radio-double-next.spec.mjs', use: { viewport: { width: 1440, height: 900 } } },
     // Home's parts the hub fills: the first-run screen and its artists, a followed tag's "you might like"

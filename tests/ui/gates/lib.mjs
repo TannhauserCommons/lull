@@ -271,7 +271,7 @@ export async function restyleFanOut(browser, page) {
    Engine.kt) does: into the next item it was given (`ended` with next, gapless), or, with none, a `time` with playing
    false at the end and then `ended` with next null, after which it reports not playing until it is moved or loaded.
    With a crossfade set, it says one starts (`crossfade` with next) once the song is that close to its end, hands over
-   at the end as gapless does, and a pause abandons it (`crossfade` with next null), as the browser's output does.
+   at the end as gapless does, and a pause or a seek abandons it (`crossfade` with next null), as both outputs do.
    __out.at(s) moves the song on to s as playing would, __out.end() plays it to its end now, __out.system(playing, key)
    is a pause or play the system made (audio focus, headphones out: the `system` event, ADR-0041), on the song playing
    or the one `key` names; a pause on the song playing abandons a crossfade first, as an output that reports one has
@@ -317,7 +317,7 @@ export function fakeOutput() {
       load(item, o) { window.__out.keys.push(item.key); window.__out.urls.push(item.url); abandonFade(); cur = item; next = null; over = false; pos = (o && o.at) || 0; playing = !o || o.autoplay !== false; },
       play() { playing = true; },
       pause() { window.__out.pauses++; playing = false; abandonFade(); },
-      seek(s) { window.__out.seeks.push(s); pos = s; over = false; },
+      seek(s) { window.__out.seeks.push(s); abandonFade(); pos = s; over = false; },
       setVolume() {},
       setNext(item) { if (item) window.__out.keys.push(item.key); if (!item || !next || item.key !== next.key) abandonFade(); next = item; },
       crossfade(s) { xfade = s; if (!s) abandonFade(); },
