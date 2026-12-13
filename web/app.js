@@ -3504,7 +3504,9 @@
       /* where it stopped goes out at once, as a seek's landing does: the element's own `pause` event comes a task later,
          after the pause is drawn, and the paused time would move a moment after it showed */
       pause: function () { abandonSwitch(); halt(a.el); abandonFade(); if (a.item) time(a); return Promise.resolve(); },
-      seek: function (sec) { abandonSwitch(); a.el.currentTime = sec + shift(a); time(a); return Promise.resolve(); },
+      /* a seek ends a crossfade under way, as a pause does: left running, the next song would go on fading in over this
+         one from where the seek put it (Previous near a song's end would play both) */
+      seek: function (sec) { abandonSwitch(); abandonFade(); a.el.currentTime = sec + shift(a); time(a); return Promise.resolve(); },
       setVolume: function (v) { volume = v; levels(); return Promise.resolve(); },
       setNext: function (it) {
         if (it && b.item && b.item.key === it.key && b.item.url === it.url) return Promise.resolve();
