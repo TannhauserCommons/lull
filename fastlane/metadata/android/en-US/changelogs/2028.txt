@@ -1,0 +1,3 @@
+* End an Android crossfade on any seek of the playing song
+* End a crossfade when the song is sought, so Back plays one song
+* Keep Android lock-screen track controls available
