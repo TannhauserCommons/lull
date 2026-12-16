@@ -363,6 +363,9 @@ The state shape and methods are DESIGN.md 7.8; the insides:
   `assets/fallback-art-*.png`), `playbackState`, position state on track change and seek, handlers `play pause stop
   previoustrack nexttrack seekto`; `seekto` is kept or clamped like the seek bar's. No `seekbackward`/`seekforward`:
   with them iOS shows 10-second skips instead of the previous and next song (`gates/phone-background.spec.mjs`).
+  The handlers are set at start and again each time music is heard (`App.mediaActions`; Classic's Webamp calls it when
+  it plays): WebKit tells iOS only the actions set while the page has a media session (an element that has played),
+  so ones set only at start never reach the lock screen, which then shows its default skips of some seconds.
 
 ### Output interface (ADR-0006)
 

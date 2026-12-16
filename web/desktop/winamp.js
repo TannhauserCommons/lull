@@ -148,6 +148,9 @@
       ms.playbackState = !t ? 'none' : n.playing ? 'playing' : 'paused';
       if (t && n.duration && ms.setPositionState) ms.setPositionState({ duration: n.duration, playbackRate: 1, position: Math.min(n.pos, n.duration) });
     } catch (err) { console.warn('Media Session rejected an update', err); }
+    /* WebKit (the Linux app) passes on only the actions set while the page has a media session, which Webamp's <audio>
+       gets when it plays: set again then, as the app's (web/app.js, App.mediaActions) */
+    if (n.playing) wireMediaSession();
   }
   function wireMediaSession() {
     if (!('mediaSession' in navigator)) return;
