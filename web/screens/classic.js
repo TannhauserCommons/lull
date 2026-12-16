@@ -173,7 +173,10 @@
       handleLoadListEvent: importM3u
     });
     w.onWillClose(function (cancel) { if (closingByUs) return; cancel(); exit(); });   // its close button = leave Classic
-    var s = LullWebamp.session(w, { listen: App.recordPlay });
+    /* Webamp's own <audio> starting gives the page a media session: the lock screen's actions are set again for it
+       (App.mediaActions says why) */
+    var s = LullWebamp.session(w, { listen: App.recordPlay,
+      change: function () { if (w.getMediaStatus() === 'PLAYING') App.mediaActions(); } });
     LullWebamp.doubleSize(w, function () { App.classicSize.double(); });
     return w.renderInto(frameWin.document.getElementById('webamp-stage')).then(function () {
       webamp = w; session = s; shown = null;

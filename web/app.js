@@ -5014,20 +5014,30 @@
   }
   function setMetadata(t, art) { navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.artist, album: t.album, artwork: art }); }
   App.on('player', function (k) { if (k === 'seek' || k === 'status' || k === 'play') updateMediaSession(); });
-  function wireMediaSession() {
+  /* the player the keys drive: the app engine, or whatever App.hooks.media is set to (Classic mode: Webamp).
+     No seekbackward / seekforward: with them iOS puts 10-second skips where the previous and next song go (WebKit hands
+     them to the system as skip commands, and the lock screen shows those instead). A music player skips songs; seekto
+     keeps the lock screen's scrubber */
+  function mediaTarget() { return App.hooks.media || P; }
+  var MEDIA_ACTIONS = {
+    play: function () { mediaTarget().play(); }, pause: function () { mediaTarget().pause(); },
+    stop: function () { mediaTarget().pause(); mediaTarget().seek(0); },
+    previoustrack: function () { mediaTarget().prev(); }, nexttrack: function () { mediaTarget().next(); },
+    seekto: function (d) { mediaTarget().seek(d.seekTime); }              // the engine keeps or clamps it, like the seek bar's
+  };
+  /* The actions are set at start and again each time music is heard (App.mediaActions, also Classic's Webamp). WebKit
+     (iOS) tells the system only the actions set while the page has a media session, one an element gets when it plays:
+     its NowPlayingManager drops a command while it has no RemoteCommandListener, makes an empty one when the first
+     session comes, and loses it when the last one goes. Set only at start, before anything played, they never reached
+     the lock screen: it showed WebKit's default commands, skips of some seconds and no previous or next song */
+  function setMediaActions() {
     if (!('mediaSession' in navigator)) return;
-    /* the player the keys drive: the app engine, or whatever App.hooks.media is set to (Classic mode: Webamp) */
-    function T() { return App.hooks.media || P; }
-    /* no seekbackward / seekforward: with them iOS puts 10-second skips where the previous and next song go (WebKit
-       hands them to the system as skip commands, and the lock screen shows those instead). A music player skips songs;
-       seekto keeps the lock screen's scrubber */
-    var h = {
-      play: function () { T().play(); }, pause: function () { T().pause(); }, stop: function () { T().pause(); T().seek(0); },
-      previoustrack: function () { T().prev(); }, nexttrack: function () { T().next(); },
-      seekto: function (d) { T().seek(d.seekTime); }                      // the engine keeps or clamps it, like the seek bar's
-    };
-    Object.keys(h).forEach(function (k) { try { navigator.mediaSession.setActionHandler(k, h[k]); } catch (e) { /* unsupported action */ } });
+    Object.keys(MEDIA_ACTIONS).forEach(function (k) {
+      try { navigator.mediaSession.setActionHandler(k, MEDIA_ACTIONS[k]); } catch (e) { /* unsupported action */ }
+    });
   }
+  App.mediaActions = setMediaActions;
+  App.on('heard', function (heard) { if (heard) setMediaActions(); });
 
   /* =====================================================================
      14. Drag and drop: rows (draggable) onto [data-drop] = queue | play | playlist:<id>; files onto the window
@@ -5476,7 +5486,7 @@
 
   var booted = false;
   function boot() {
-    renderRegionSlots(); renderBrand(); renderRail(); renderTray(); wireHeader(); wireSearchTab(); wireThemeButtons(); layoutCtx(); renderCtx(); wireMediaSession();
+    renderRegionSlots(); renderBrand(); renderRail(); renderTray(); wireHeader(); wireSearchTab(); wireThemeButtons(); layoutCtx(); renderCtx(); setMediaActions();
     updateActivityBadge(); renderBar();
     window.addEventListener('online', refetchAll);
     var headsQueued = false;                                   // card heads survive any repaint (see ui.cardHeads)

@@ -54,6 +54,32 @@ function phone() {
   };
 }
 
+// The lock screen's buttons, as WebKit (iOS) makes them: NowPlayingManager drops a command the page sets while it has no
+// RemoteCommandListener; the first media element to play gives the page a session and an empty listener; the lock
+// screen then shows the commands set since, with play and pause, or while none are, RemoteCommandListenerCocoa's
+// defaults (skips of some seconds, no previous or next song). When the page's last session goes, so does the listener.
+// A press runs the page's handler, as MediaElementSession::didReceiveRemoteControlCommand does.
+function lockScreen() {
+  const ms = navigator.mediaSession, handlers = {};
+  if (!ms) return;
+  const DEFAULTS = ['pause', 'play', 'seekbackward', 'seekforward', 'seekto'];
+  let listener = null;
+  const set = ms.setActionHandler.bind(ms), play = HTMLMediaElement.prototype.play;
+  ms.setActionHandler = (action, fn) => {
+    handlers[action] = fn;
+    if (listener) { if (fn) listener.add(action); else listener.delete(action); }
+    return set(action, fn);
+  };
+  HTMLMediaElement.prototype.play = function () { if (!listener) listener = new Set(); return play.call(this); };
+  const buttons = () => (!listener ? [] : listener.size ? [...new Set([...listener, 'play', 'pause'])].sort() : DEFAULTS);
+  window.__lockScreen = {
+    buttons,
+    press: (action) => { if (!buttons().includes(action)) throw new Error('no ' + action + ' on the lock screen'); handlers[action]({ action }); },
+    sessionsGone: () => { listener = null; },
+  };
+}
+const playingId = (page) => page.evaluate(() => App.player.heard() && App.player.current() ? App.player.current().id : null);
+
 async function playSong(page) {
   await page.addInitScript(phone);
   await openScreen(page, '/home', { clock: false });
@@ -75,6 +101,29 @@ test('the lock screen offers the previous and next song, and no 10-second skips'
   test.skip(!(await page.evaluate(() => 'mediaSession' in navigator)), 'no Media Session in this browser');
   const actions = await page.evaluate(() => Object.keys(window.__actions).filter((a) => window.__actions[a]).sort());
   expect(actions).toEqual(['nexttrack', 'pause', 'play', 'previoustrack', 'seekto', 'stop']);
+});
+
+// A listener (2026-12, the installed web app on an iPhone): the lock screen's skip and previous song did nothing.
+test('the lock screen\'s next and previous song, as iOS shows them, move through the queue', async ({ page }) => {
+  await page.addInitScript(lockScreen);
+  await playSong(page);
+  test.skip(!(await page.evaluate(() => !!window.__lockScreen)), 'no Media Session in this browser');
+  const buttons = () => page.evaluate(() => window.__lockScreen.buttons());
+  expect(await buttons(), 'the lock screen once a song plays').toEqual(['nexttrack', 'pause', 'play', 'previoustrack', 'seekto', 'stop']);
+
+  const songs = await page.evaluate(() => { const s = App.player.state; return s.queue.slice(s.index, s.index + 2).map((e) => e.trackId); });
+  expect(await playingId(page)).toBe(songs[0]);
+  await page.evaluate(() => window.__lockScreen.press('nexttrack'));
+  await expect.poll(() => playingId(page), { message: 'Next plays the second song', timeout: 15000 }).toBe(songs[1]);
+  await page.evaluate(() => window.__lockScreen.press('previoustrack'));
+  await expect.poll(() => playingId(page), { message: 'Previous, at its start, plays the first again', timeout: 15000 }).toBe(songs[0]);
+
+  // the page's last media session went (WebKit drops the listener); the next song heard brings the buttons back
+  await page.evaluate(() => { window.__lockScreen.sessionsGone(); App.player.pause(); });
+  await page.waitForFunction(() => !App.player.heard());
+  await page.evaluate(() => App.player.play());
+  await page.waitForFunction(() => App.player.heard());
+  expect(await buttons(), 'the lock screen when music plays again').toEqual(['nexttrack', 'pause', 'play', 'previoustrack', 'seekto', 'stop']);
 });
 
 test('a song keeps sounding with the page out of sight', async ({ page }) => {
